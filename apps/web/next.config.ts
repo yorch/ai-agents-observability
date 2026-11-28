@@ -62,9 +62,13 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['keytar'],
   // Workspace packages ship TS sources; let Next compile them on demand.
   transpilePackages: [
+    '@ai-agents-observability/access',
+    '@ai-agents-observability/actions',
     '@ai-agents-observability/auth',
     '@ai-agents-observability/db',
     '@ai-agents-observability/github',
+    '@ai-agents-observability/oauth',
+    '@ai-agents-observability/queries',
   ],
 };
 

@@ -1,0 +1,26 @@
+{
+  "name": "@ai-agents-observability/queries",
+  "version": "3.1.1",
+  "private": true,
+  "description": "Read-side queries shared by apps/web and apps/mcp (no next, react or Bun)",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@ai-agents-observability/db": "workspace:*",
+    "@ai-agents-observability/schemas": "workspace:*",
+    "@aws-sdk/client-s3": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

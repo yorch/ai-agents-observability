@@ -21,11 +21,16 @@ COPY bun.lock package.json bunfig.toml ./
 COPY apps/github-app/package.json apps/github-app/
 COPY apps/hook/package.json apps/hook/
 COPY apps/ingest/package.json apps/ingest/
+COPY apps/mcp/package.json apps/mcp/
 COPY apps/site/package.json apps/site/
 COPY apps/web/package.json apps/web/
+COPY packages/access/package.json packages/access/
+COPY packages/actions/package.json packages/actions/
 COPY packages/auth/package.json packages/auth/
 COPY packages/db/package.json packages/db/
 COPY packages/github/package.json packages/github/
+COPY packages/oauth/package.json packages/oauth/
+COPY packages/queries/package.json packages/queries/
 COPY packages/redaction/package.json packages/redaction/
 COPY packages/schemas/package.json packages/schemas/
 # The root `postinstall` runs `prisma generate`, so the schema must be present
