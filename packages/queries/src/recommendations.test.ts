@@ -1,13 +1,13 @@
 import { deriveModelTiers, type ModelPolicySnapshot } from '@ai-agents-observability/schemas';
 import { describe, expect, it } from 'vitest';
-import type { FrictionSources } from '../src/lib/effectiveness-queries';
+import type { FrictionSources } from './effectiveness-queries';
 import type {
   McpUsageRow,
   ToolPerfRow,
   UserCacheSummaryRow,
   UserModelRoutingRow,
-} from '../src/lib/insights-queries';
-import { buildRecommendations } from '../src/lib/recommendations';
+} from './insights-queries';
+import { buildRecommendations } from './recommendations';
 
 const NO_FRICTION: FrictionSources = { abandonment: 0, denial: 0, error: 0, interrupt: 0 };
 

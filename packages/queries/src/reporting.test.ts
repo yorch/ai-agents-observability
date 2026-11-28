@@ -7,7 +7,7 @@ import {
   reportCsv,
   reportHtml,
   reportMarkdown,
-} from '../src/lib/reporting';
+} from './reporting';
 
 const report: ReportDigest = {
   generatedAt: '2026-08-27T00:00:00.000Z',

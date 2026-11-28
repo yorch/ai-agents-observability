@@ -155,6 +155,11 @@ describe('the attributed queries keep the visibility and run-kind guards', () =>
     ]) {
       expect(QUERY_FILES.some((path) => path.endsWith(expected))).toBe(true);
     }
+    // org-queries and team-queries moved into packages/queries (M06): the
+    // package root must be what supplies them, not a leftover copy in web.
+    for (const moved of ['org-queries.ts', 'team-queries.ts']) {
+      expect(QUERY_FILES.some((path) => path === join(QUERIES, moved))).toBe(true);
+    }
   });
 
   /**
