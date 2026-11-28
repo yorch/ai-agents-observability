@@ -1,11 +1,12 @@
 services:
   watchtower:
-    # containrrr/watchtower was archived in Dec 2025 (last image push Nov 2023).
-    # nickfedor/watchtower is the maintained community fork: same
-    # `com.centurylinklabs.watchtower.*` label namespace and the same
-    # WATCHTOWER_* environment variables, so the swap is drop-in. Pulled from
-    # GHCR and pinned exactly, per PLAN.md §4 "Pinning policy".
-    image: ghcr.io/nicholas-fedor/watchtower:1.21.0
+    # nickfedor/watchtower is the maintained fork of containrrr/watchtower
+    # (archived 2025-12-17; last release 1.7.1, Nov 2023) — same
+    # `com.centurylinklabs.watchtower.*` labels and WATCHTOWER_* variables, so
+    # the swap is drop-in. Exact tag only, never a floating tag: this container
+    # is root-equivalent on the host through docker.sock. See
+    # conventions/docker-deploy.md § Watchtower.
+    image: nickfedor/watchtower:1.24.2
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
