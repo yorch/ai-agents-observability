@@ -22,7 +22,7 @@ services needing the same schema state, migrate-on-boot in each would race.
 
 | Layer | Lives in | Applied by | Holds |
 |---|---|---|---|
-| 1. Relational | `prisma/migrations/20260814000000_init/` | `prisma migrate deploy` | Everything Prisma models |
+| 1. Relational | `prisma/migrations/20260814000000_init/` + later directories | `prisma migrate deploy` | Everything Prisma models |
 | 2. Custom SQL | `sql/migrations/NNNN_*.sql` | `applySqlMigrations()` (`src/sql-migrate.ts`) | Everything it can't |
 
 Layer 2 runs **after** layer 1, in filename order. Each file runs **once**:
@@ -50,11 +50,54 @@ silently ignored, and your local DB drifts from the schema with no error.
 > `ADMIN_JOB_TRIGGERED` (#210) and `ADMIN_JOB_CONFIG_CHANGED` (#239, shipped in
 > v2.5.0) were all added by editing the init migration, and every upgraded
 > install silently lacked them. `sql/migrations/0004_audit_action_catchup.sql`
-> repairs those. **If you add an enum value, add it there too** — the parity test
-> will fail if you forget. If you change anything else Prisma manages, a forward
-> repair is generally *not* possible and the change needs its own plan.
+> repairs those and is now **frozen**. **A new enum value (or any other Prisma
+> change) goes in a NEW Prisma migration directory — see "After the first
+> release" below — never in the init migration and never in `0004`.**
 
-So whenever `schema.prisma` changes, **reset your local database — don't patch it**:
+## After the first release: init + an append-only list of Prisma migrations
+
+The model is now **a squashed init plus an append-only list of Prisma migration
+directories**. Prisma tracks applied migrations by directory name, so a *new*
+directory runs exactly once on every fresh and every upgraded database, and
+`prisma migrate dev` keeps working. Rules:
+
+- A `schema.prisma` change after release = a new `prisma/migrations/<ts>_<name>/`
+  directory (`prisma migrate dev --create-only`, or `prisma migrate diff
+  --from-migrations ./prisma/migrations --to-schema ./prisma/schema.prisma
+  --script` when the engine download is blocked). Never edit the init migration
+  or any directory that has been applied anywhere.
+- **Hand-harden the generated SQL before it is ever applied**: `CREATE TABLE IF
+  NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS`, `ALTER TYPE ... ADD VALUE
+  IF NOT EXISTS`, and every foreign key inside a `DO $$ ... IF NOT EXISTS
+  (SELECT 1 FROM pg_constraint WHERE conname = '...') ... $$` block, keeping
+  Prisma's names. Do not *use* a new enum value in the same file. This is layer
+  1, so the layer-2 `parseSqlStatements` splitting limits do not apply.
+- New `AuditAction` values go in such a directory, appended at the end of the
+  enum. `test/audit-action-catchup.test.ts` checks `0004`'s frozen list followed
+  by every post-init directory's `ADD VALUE` list equals the enum in order, and
+  that every `ADD VALUE` has `IF NOT EXISTS`. On a database upgrading from before
+  `0004`, enum *order* can differ from a fresh install; nothing orders by it.
+- `prisma migrate diff --from-migrations ./prisma/migrations --to-schema
+  ./prisma/schema.prisma --exit-code` must exit 0 (empty). `test/oauth-migration.test.ts`
+  (DB-gated, part of `test:db`) asserts that, plus fresh vs upgraded vs
+  applied-twice convergence; `test/oauth-schema-parity.test.ts` is its text-only
+  guard.
+- First user: `20261128000000_mcp_oauth` (MCP/OAuth 2.1 server): `oauth_clients`,
+  `oauth_authorization_requests`, `oauth_authorization_codes`, `oauth_tokens`,
+  `oauth_consents`, `oauth_confirmations`, `audit_log_context` and eight
+  `AuditAction` values. `audit_log_context` is a **side table** keyed by
+  `audit_log.id` because adding columns to the Prisma-managed `audit_log` from
+  layer 2 is forbidden; every audit row written through MCP gets a context row
+  (channel, client, token jti, request id, tool) in the same transaction.
+  String columns (`kind`, `channel`) are validated in code: no Prisma enums, no
+  CHECK constraints (Prisma cannot model them).
+
+The reset procedure below is still the way to reset **your local database**, but
+a local database that already ran `db:deploy` does not need it for a change made
+as a new directory: `bun run db:deploy` applies the new directory.
+
+So whenever the **init migration** would have changed (it must not any more), or
+you want a clean local database, **reset it — don't patch it**:
 
 ```bash
 bun run docker:infra:down:v   # DESTRUCTIVE — wipes ./data volumes
