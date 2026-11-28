@@ -103,6 +103,41 @@ services:
       NODE_ENV: production
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_agents_observability}}
 
+  # MCP server + OAuth authorization server. ONE replica, always: sessions live in
+  # process memory, and the helm chart uses the same Recreate strategy. Behind
+  # Traefik (docker-compose.traefik.yml) the single trusted proxy is Traefik, hence
+  # TRUSTED_PROXY_COUNT=1; without a proxy, clients can spoof X-Forwarded-For.
+  mcp:
+    image: ${APP_IMAGE_MCP:-ghcr.io/yorch/ai-agents-observability/mcp:main}
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      object-store:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    ports:
+      - ${MCP_PORT:-5000}:5000
+    env_file:
+      - path: ${APP_ENV_FILE:-.env.production}
+        format: raw
+    environment:
+      PORT: "5000"
+      HOSTNAME: "0.0.0.0"
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_agents_observability}}
+      INGEST_URL: http://ingest:4000
+      S3_ENDPOINT: ${S3_ENDPOINT_OVERRIDE:-http://object-store:9000}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID_OVERRIDE:-${S3_ACCESS_KEY_ID:-${MINIO_ROOT_USER:-}}}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY_OVERRIDE:-${S3_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD:-}}}
+      S3_BUCKET: ${S3_BUCKET:-transcripts}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      TRUSTED_PROXY_COUNT: "1"
+
   migrations:
     image: ${APP_IMAGE_MIGRATIONS:-ghcr.io/yorch/ai-agents-observability/migrations-runner:main}
     pull_policy: always
