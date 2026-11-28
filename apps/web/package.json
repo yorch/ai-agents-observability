@@ -14,9 +14,13 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@ai-agents-observability/access": "workspace:*",
+    "@ai-agents-observability/actions": "workspace:*",
     "@ai-agents-observability/auth": "workspace:*",
     "@ai-agents-observability/db": "workspace:*",
     "@ai-agents-observability/github": "workspace:*",
+    "@ai-agents-observability/oauth": "workspace:*",
+    "@ai-agents-observability/queries": "workspace:*",
     "@aws-sdk/client-s3": "catalog:",
     "next": "catalog:",
     "pino": "catalog:",

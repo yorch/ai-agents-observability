@@ -1,0 +1,26 @@
+{
+  "name": "@ai-agents-observability/actions",
+  "version": "3.1.1",
+  "private": true,
+  "description": "Write-side domain actions (audit inside the transaction) shared by web and mcp",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@ai-agents-observability/access": "workspace:*",
+    "@ai-agents-observability/db": "workspace:*",
+    "@ai-agents-observability/schemas": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
