@@ -120,4 +120,19 @@ export class GitHubProvider implements IdentityProvider {
       team_slug: t.slug,
     }));
   }
+
+  // Org membership gate for GITHUB_ALLOWED_ORG. Throws when the token is
+  // missing or GitHub errors, so callers fail closed rather than open.
+  async isOrgMember(identity: ExternalIdentity, org: string): Promise<boolean> {
+    const token = accessTokenByIdentity.get(identity);
+    if (!token) {
+      throw new Error('no access token available for org membership check');
+    }
+    const client = this.clientFor(token);
+    const orgs = await client.paginate(client.rest.orgs.listForAuthenticatedUser, {
+      per_page: 100,
+    });
+    const wanted = org.toLowerCase();
+    return orgs.some((o) => o.login.toLowerCase() === wanted);
+  }
 }
