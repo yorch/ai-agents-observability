@@ -1,3 +1,4 @@
+import { validateAlertTarget } from '@ai-agents-observability/actions';
 import { createTransport, type Transporter } from 'nodemailer';
 
 import { type AlertPayload, severityLabel } from './payload';
@@ -59,6 +60,14 @@ export async function sendEmail(
   if (!to) {
     throw new Error('email channel: missing recipient (config.to)');
   }
+  // Send-time recheck: the stored recipient must still be one plain address
+  // (no list separators or header injection). The SMTP host is operator config,
+  // not channel data, so there is nothing to resolve here.
+  const verdict = await validateAlertTarget('email', to);
+  if (!verdict.ok) {
+    throw new Error(`email channel: refusing to send, recipient not allowed (${verdict.reason})`);
+  }
+  to = verdict.value;
   if (!config) {
     throw new Error(
       'email channel: SMTP transport not configured (set SMTP_HOST, SMTP_PORT, SMTP_FROM)',
