@@ -20,6 +20,7 @@
     "test:db": "RUN_DB_TESTS=1 vitest run --no-file-parallelism test/*.db.test.ts"
   },
   "dependencies": {
+    "@ai-agents-observability/actions": "workspace:*",
     "@ai-agents-observability/auth": "workspace:*",
     "@ai-agents-observability/db": "workspace:*",
     "@ai-agents-observability/github": "workspace:*",

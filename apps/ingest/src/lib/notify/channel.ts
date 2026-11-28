@@ -2,6 +2,7 @@ import type { Logger } from 'pino';
 
 import type { EmailConfig } from './email';
 import { sendEmail } from './email';
+import type { SendGuardOptions } from './guard';
 import type { AlertPayload } from './payload';
 import { sendSlack } from './slack';
 import { sendWebhook } from './webhook';
@@ -16,6 +17,9 @@ export type ChannelConfigRow = {
 // config (e.g. emailConfig) can be added without re-shuffling positional params.
 export type DispatchOptions = {
   emailConfig?: EmailConfig | undefined;
+  // Send-time SSRF guard overrides (dev override, test resolver/fetch). Production
+  // callers pass nothing: the strict policy is the default.
+  guard?: SendGuardOptions | undefined;
   logger?: Logger | undefined;
   // Injectable for tests to make the retry backoff instant.
   sleep?: (ms: number) => Promise<void>;
@@ -41,13 +45,14 @@ async function deliverOnce(
   config: unknown,
   payload: AlertPayload,
   emailConfig?: EmailConfig,
+  guard?: SendGuardOptions,
 ) {
   const c = asObject(config);
   switch (channelType) {
     case 'webhook':
-      return sendWebhook(String(c.url ?? ''), payload);
+      return sendWebhook(String(c.url ?? ''), payload, guard);
     case 'slack_webhook':
-      return sendSlack(String(c.webhookUrl ?? c.url ?? ''), payload);
+      return sendSlack(String(c.webhookUrl ?? c.url ?? ''), payload, guard);
     case 'email':
       return sendEmail(String(c.to ?? ''), payload, emailConfig);
     default:
@@ -67,7 +72,12 @@ export async function dispatchAlert(
   payload: AlertPayload,
   opts: DispatchOptions = {},
 ): Promise<void> {
-  const { emailConfig, logger, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = opts;
+  const {
+    emailConfig,
+    guard,
+    logger,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  } = opts;
   for (const ch of channels) {
     if (!ch.enabled) {
       continue;
@@ -76,7 +86,7 @@ export async function dispatchAlert(
     let success = false;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        await deliverOnce(ch.channelType, ch.config, payload, emailConfig);
+        await deliverOnce(ch.channelType, ch.config, payload, emailConfig, guard);
         success = true;
         lastError = null;
         break;
