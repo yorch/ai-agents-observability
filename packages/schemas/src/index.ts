@@ -111,6 +111,7 @@ export {
   parseJudgeVerdict,
   resolveJudgeRevision,
 } from './judge';
+export * from './mcp/index';
 export {
   admitsToMetadata,
   CONTENT_BEARING_KEYS,
