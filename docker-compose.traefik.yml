@@ -6,7 +6,8 @@
 # Assumes Traefik is already running with an external network named `traefik`
 # and a `websecure` entrypoint + `webcert` certificate resolver.
 # DOMAIN_APP → web, DOMAIN_INGEST → ingest, DOMAIN_GITHUB → GitHub webhooks,
-# and DOMAIN_GRAFANA → Grafana.
+# DOMAIN_MCP → the MCP server and its OAuth endpoints, and DOMAIN_GRAFANA → Grafana.
+# MCP_PUBLIC_URL must be https://${DOMAIN_MCP} (the OAuth issuer).
 services:
   postgres:
     ports: !reset []
@@ -110,6 +111,26 @@ services:
       - "traefik.http.middlewares.${TRAEFIK_NAME_GITHUB:-ai-agents-github}-ratelimit.ratelimit.average=${GITHUB_WEBHOOK_RATE_AVERAGE:-50}"
       - "traefik.http.middlewares.${TRAEFIK_NAME_GITHUB:-ai-agents-github}-ratelimit.ratelimit.burst=${GITHUB_WEBHOOK_RATE_BURST:-100}"
       - "traefik.http.routers.${TRAEFIK_NAME_GITHUB:-ai-agents-github}.middlewares=${TRAEFIK_NAME_GITHUB:-ai-agents-github}-ratelimit"
+
+  mcp:
+    # Reached only via Traefik in this overlay — clear the inherited host port
+    # mapping from docker-compose.prod.yml.
+    ports: !reset []
+    networks:
+      - default
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik"
+      - "traefik.http.services.${TRAEFIK_NAME_MCP:-ai-agents-mcp}.loadbalancer.server.port=5000"
+      # Allowlist: the health probe, OAuth discovery and token endpoints, and the
+      # MCP endpoint itself. /readyz (probes Postgres and S3), /metrics and every
+      # other path stay on the container network only.
+      - "traefik.http.routers.${TRAEFIK_NAME_MCP:-ai-agents-mcp}.rule=Host(`${DOMAIN_MCP:?DOMAIN_MCP must be set when using docker-compose.traefik.yml}`) && ((Method(`GET`) && Path(`/health`)) || PathPrefix(`/.well-known/`) || PathPrefix(`/oauth/`) || Path(`/mcp`))"
+      - "traefik.http.routers.${TRAEFIK_NAME_MCP:-ai-agents-mcp}.entrypoints=websecure"
+      - "traefik.http.routers.${TRAEFIK_NAME_MCP:-ai-agents-mcp}.tls=true"
+      - "traefik.http.routers.${TRAEFIK_NAME_MCP:-ai-agents-mcp}.tls.certResolver=webcert"
+      - "traefik.http.routers.${TRAEFIK_NAME_MCP:-ai-agents-mcp}.service=${TRAEFIK_NAME_MCP:-ai-agents-mcp}"
 
 networks:
   traefik:

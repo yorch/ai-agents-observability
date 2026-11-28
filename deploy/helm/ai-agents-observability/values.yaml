@@ -155,6 +155,39 @@ githubApp:
       memory: 256Mi
   env: {}
 
+# MCP server and OAuth 2.1 authorization server (docs/mcp/DESIGN.md). Off by
+# default: it refuses to start until publicUrl, webPublicUrl and the mcp*
+# secrets below are set, so enabling it is an explicit decision.
+#
+# Exactly ONE replica, always. MCP sessions live in process memory, so a second
+# pod would split them, and a rolling update would briefly run two. The template
+# hard-codes replicas: 1 with a Recreate strategy and fails rendering if
+# replicaCount is set above 1.
+mcp:
+  enabled: false
+  image:
+    repository: mcp
+    tag: ""
+    pullPolicy: ""
+  port: 5000
+  # Public origin of this service, which is the OAuth issuer. https, no trailing
+  # slash, e.g. https://mcp.example.com
+  publicUrl: ""
+  # Public origin of the web app, which hosts consent and login. e.g.
+  # https://observability.example.com
+  webPublicUrl: ""
+  # Reverse proxies in front of this service. 1 behind an ingress controller that
+  # sets X-Forwarded-For. Required: there is no default for the rate limiter.
+  trustedProxyCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 384Mi
+  env: {}
+
 migrations:
   image:
     repository: migrations-runner
@@ -184,6 +217,12 @@ secrets:
   # Admin secret for /admin/health and /admin/jobs/:name/run endpoints.
   # When set, these endpoints require a matching X-Admin-Secret header.
   adminSecret: ""
+  # MCP service (mcp.enabled). The keypair is the MCP's own: never reuse the web
+  # keypair, and only this service ever holds the private key.
+  mcpJwtPrivateKey: ""      # PEM PKCS8 — bun run gen:keys
+  mcpJwtPublicKey: ""       # PEM SPKI
+  mcpRetiredPublicKeys: ""  # optional JSON array of {kid, pem} during key rotation
+  mcpHmacKey: ""            # at least 32 characters — openssl rand -hex 32
 
 # ── Ingress ──────────────────────────────────────────────────────────────────
 # Configures Ingress for the web service. The GitHub App service is exposed
@@ -224,6 +263,26 @@ githubAppIngress:
         - path: /webhooks/github
           pathType: Exact
         - path: /health
+          pathType: Exact
+  tls: []
+
+# MCP ingress. Same allowlist discipline as githubAppIngress: only the routes an
+# MCP client or the OAuth flow calls. /readyz (it probes Postgres and S3), /metrics
+# and everything else stay on the cluster network. Widen only deliberately.
+mcpIngress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: mcp.example.com
+      paths:
+        - path: /health
+          pathType: Exact
+        - path: /.well-known
+          pathType: Prefix
+        - path: /oauth
+          pathType: Prefix
+        - path: /mcp
           pathType: Exact
   tls: []
 

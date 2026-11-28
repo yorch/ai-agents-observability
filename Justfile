@@ -54,6 +54,12 @@ dev-pr-loop-up:
     @./scripts/check-object-store.sh .env
     docker compose --env-file .env -f docker-compose.infra.yml -f docker-compose.app.yml --profile pr-loop up -d --build
 
+# Run the MCP server natively with hot reload (needs dev-infra-up and the MCP_*
+# keys in .env; `just dev-keys` generates the MCP keypair).
+dev-mcp:
+    @test -f .env || { echo "Missing .env; run 'just dev-init' first" >&2; exit 1; }
+    bun run --cwd apps/mcp dev
+
 # Stop the fully Dockerized development stack while preserving data.
 dev-down:
     docker compose --env-file .env -f docker-compose.infra.yml -f docker-compose.app.yml down

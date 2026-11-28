@@ -1,0 +1,195 @@
+{{- if .Values.mcp.enabled -}}
+{{- /*
+Exactly one replica. MCP sessions live in process memory (docs/mcp/DESIGN.md
+section 7): a second pod would split them, so this is enforced at render time,
+not left to whoever edits the values file.
+*/ -}}
+{{- if and .Values.mcp.replicaCount (gt (int .Values.mcp.replicaCount) 1) -}}
+{{- fail "mcp.replicaCount must be 1 or unset: MCP sessions are held in process memory, so a second replica would split them. The chart runs exactly one." -}}
+{{- end -}}
+{{- $publicUrl := required "mcp.publicUrl must be set when mcp.enabled is true (the OAuth issuer, e.g. https://mcp.example.com)" .Values.mcp.publicUrl -}}
+{{- $webUrl := required "mcp.webPublicUrl must be set when mcp.enabled is true (e.g. https://observability.example.com)" .Values.mcp.webPublicUrl -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ai-agents-observability.fullname" . }}-mcp
+  labels:
+    {{- include "ai-agents-observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  # One replica, and Recreate rather than RollingUpdate: a rolling update would
+  # briefly run two pods that each hold their own session table.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ai-agents-observability.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mcp
+  template:
+    metadata:
+      labels:
+        {{- include "ai-agents-observability.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: mcp
+    spec:
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "ai-agents-observability.serviceAccountName" . }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mcp
+          image: {{ include "ai-agents-observability.image" (list . .Values.mcp.image) }}
+          imagePullPolicy: {{ include "ai-agents-observability.pullPolicy" (list . .Values.mcp.image) }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.mcp.port }}
+              protocol: TCP
+          env:
+            - name: DATABASE_URL
+              value: {{ include "ai-agents-observability.databaseUrl" . | quote }}
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: {{ .Values.mcp.port | quote }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: MCP_PUBLIC_URL
+              value: {{ $publicUrl | quote }}
+            - name: WEB_PUBLIC_URL
+              value: {{ $webUrl | quote }}
+            - name: INGEST_URL
+              value: {{ printf "http://%s-ingest:%v" (include "ai-agents-observability.fullname" .) .Values.ingest.port | quote }}
+            - name: TRUSTED_PROXY_COUNT
+              value: {{ .Values.mcp.trustedProxyCount | int | quote }}
+            - name: S3_ENDPOINT
+              value: {{ include "ai-agents-observability.s3Endpoint" . | quote }}
+            - name: S3_ACCESS_KEY_ID
+              value: {{ include "ai-agents-observability.s3AccessKey" . | quote }}
+            - name: S3_SECRET_ACCESS_KEY
+              value: {{ include "ai-agents-observability.s3SecretKey" . | quote }}
+            - name: S3_BUCKET
+              value: {{ include "ai-agents-observability.s3Bucket" . | quote }}
+            - name: S3_REGION
+              value: {{ include "ai-agents-observability.s3Region" . | quote }}
+            - name: S3_FORCE_PATH_STYLE
+              value: {{ include "ai-agents-observability.s3ForcePathStyle" . | quote }}
+            - name: MCP_JWT_ED25519_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.secretName }}
+                  key: MCP_JWT_ED25519_PRIVATE_KEY
+            - name: MCP_JWT_ED25519_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.secretName }}
+                  key: MCP_JWT_ED25519_PUBLIC_KEY
+            - name: MCP_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.secretName }}
+                  key: MCP_HMAC_KEY
+            - name: MCP_JWT_RETIRED_PUBLIC_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.secretName }}
+                  key: MCP_JWT_RETIRED_PUBLIC_KEYS
+                  optional: true
+            {{- range $k, $v := .Values.mcp.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- with .Values.mcp.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ai-agents-observability.fullname" . }}-mcp
+  labels:
+    {{- include "ai-agents-observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.mcp.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "ai-agents-observability.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+{{- if .Values.mcpIngress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "ai-agents-observability.fullname" . }}-mcp
+  labels:
+    {{- include "ai-agents-observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+  {{- with .Values.mcpIngress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.mcpIngress.className }}
+  ingressClassName: {{ .Values.mcpIngress.className | quote }}
+  {{- end }}
+  {{- with .Values.mcpIngress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.mcpIngress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path | quote }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "ai-agents-observability.fullname" $ }}-mcp
+                port:
+                  number: {{ $.Values.mcp.port }}
+          {{- end }}
+    {{- end }}
+{{- end -}}
+{{- end -}}

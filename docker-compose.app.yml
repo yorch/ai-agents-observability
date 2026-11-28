@@ -64,6 +64,50 @@ services:
       - ./packages:/app/packages:ro
     restart: unless-stopped
 
+  # MCP server + OAuth authorization server. ONE replica only: sessions are held
+  # in memory, so a second instance would split them. Config is validated at boot;
+  # until the MCP_* keys are set (`just dev-keys` generates the pair) the process
+  # exits with the missing-key list and restart-loops until they are.
+  mcp:
+    build:
+      context: .
+      dockerfile: apps/mcp/Dockerfile
+      target: build
+    init: true
+    command: bun run --watch apps/mcp/src/index.ts
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      object-store:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_agents_observability}
+      GIT_SHA: ${GIT_SHA:-dev}
+      INGEST_URL: http://ingest:4000
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      MCP_HMAC_KEY: ${MCP_HMAC_KEY:-}
+      MCP_JWT_ED25519_PRIVATE_KEY: ${MCP_JWT_ED25519_PRIVATE_KEY:-}
+      MCP_JWT_ED25519_PUBLIC_KEY: ${MCP_JWT_ED25519_PUBLIC_KEY:-}
+      MCP_JWT_RETIRED_PUBLIC_KEYS: ${MCP_JWT_RETIRED_PUBLIC_KEYS:-}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:5000}
+      NODE_ENV: development
+      PORT: 5000
+      HOSTNAME: 0.0.0.0
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-${MINIO_ROOT_USER:-devaccesskey}}
+      S3_BUCKET: ${S3_BUCKET:-transcripts}
+      S3_ENDPOINT: http://object-store:9000
+      S3_FORCE_PATH_STYLE: "true"
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD:-devsecretkey-change-me}}
+      TRUSTED_PROXY_COUNT: "0"
+      WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-http://localhost:3000}
+    ports:
+      - "${MCP_PORT:-5000}:5000"
+    volumes:
+      - ./apps/mcp/src:/app/apps/mcp/src:ro
+      - ./packages:/app/packages:ro
+    restart: unless-stopped
+
   web:
     build:
       context: .
