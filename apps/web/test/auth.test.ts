@@ -76,6 +76,53 @@ describe('sanitizeNext', () => {
     expect(sanitizeNext(undefined)).toBeNull();
     expect(sanitizeNext(null)).toBeNull();
   });
+
+  it.each([
+    '/\\evil.example',
+    '/\\\\evil.example',
+    '\\evil.example',
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '/\r/evil.example',
+    '/\u0000/evil.example',
+    '/me\u007f',
+    '/\u2028evil',
+    '/%5Cevil.example',
+    '/%5cevil.example',
+    '/%255Cevil.example',
+    '/%2Fevil.example',
+    '/%2f%2fevil.example',
+    '/%252Fevil.example',
+    '/%09/evil.example',
+    '/%0a/evil.example',
+    '/%0D/evil.example',
+    '/%00',
+    '///evil.example',
+    '/ /evil.example'.replace(' ', '\t'),
+    'http:evil.example',
+    'https:/evil.example',
+    '//evil.example',
+    ' /me',
+    'data:text/html,x',
+    'me/x',
+    '?x=/me',
+  ])('rejects %j', async (value) => {
+    const { sanitizeNext } = await import('../src/lib/session-cookie.js');
+    expect(sanitizeNext(value)).toBeNull();
+  });
+
+  it.each([
+    '/me',
+    '/me?x=1&y=%20z',
+    '/me#frag',
+    '/team/a%20b',
+    '/a/b%2Fc',
+    '/me?next=%5C',
+    '/me?q=100%',
+  ])('keeps %j', async (value) => {
+    const { sanitizeNext } = await import('../src/lib/session-cookie.js');
+    expect(sanitizeNext(value)).toBe(value);
+  });
 });
 
 describe('clearOAuthCookies', () => {

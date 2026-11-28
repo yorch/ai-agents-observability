@@ -8,13 +8,48 @@ export { COOKIE_ACCESS, COOKIE_NEXT, COOKIE_REFRESH, COOKIE_STATE };
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Only same-origin absolute paths are accepted as post-login redirects.
-// `//evil.example` and `https://...` are common open-redirect vectors;
-// requiring a `/` prefix and rejecting `//` shuts them down.
+// Browsers normalise `\` to `/` and strip tab/CR/LF inside URLs, so `/\evil.example`,
+// `/\t/evil.example` and `/%5Cevil.example` can all resolve to another origin even
+// though they start with a single `/`. We therefore reject backslashes and control
+// characters (raw or percent-encoded, decoded repeatedly), a protocol-relative
+// prefix (raw or encoded), and finally confirm the value still parses as the same
+// origin as a placeholder base.
+const NEXT_BASE = 'http://next.invalid';
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control chars is the point
+const UNSAFE_NEXT_CHARS = /[\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+function percentDecodeBytes(input: string): string {
+  return input.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
+
 export function sanitizeNext(value: string | null | undefined): string | null {
   if (!value || typeof value !== 'string') {
     return null;
   }
-  if (!value.startsWith('/') || value.startsWith('//')) {
+  // Raw checks on the whole value.
+  if (UNSAFE_NEXT_CHARS.test(value) || !value.startsWith('/') || value.startsWith('//')) {
+    return null;
+  }
+  // Encoded checks on the path only (up to `?`/`#`), decoded repeatedly so
+  // double-encoding (`%255C`) cannot hide a backslash or a leading `//`.
+  let path = value.split(/[?#]/, 1)[0] ?? '';
+  for (let i = 0; i < 5; i++) {
+    const decoded = percentDecodeBytes(path);
+    if (UNSAFE_NEXT_CHARS.test(decoded) || decoded.startsWith('//')) {
+      return null;
+    }
+    if (decoded === path) {
+      break;
+    }
+    path = decoded;
+  }
+  try {
+    if (new URL(value, NEXT_BASE).origin !== NEXT_BASE) {
+      return null;
+    }
+  } catch {
     return null;
   }
   return value;

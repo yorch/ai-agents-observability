@@ -32,4 +32,8 @@ export class NoopProvider implements IdentityProvider {
   async fetchTeams(_identity: ExternalIdentity): Promise<TeamMembership[]> {
     return this.teams;
   }
+
+  async isOrgMember(_identity: ExternalIdentity, org: string): Promise<boolean> {
+    return this.teams.some((t) => t.org.toLowerCase() === org.toLowerCase());
+  }
 }
