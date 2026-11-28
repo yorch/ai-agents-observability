@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -36,6 +36,16 @@ import { describe, expect, it } from 'vitest';
  */
 
 const LIB = join(import.meta.dirname, '../src/lib');
+const QUERIES = join(import.meta.dirname, '../../../packages/queries/src');
+
+// A web shim holds only `export * from '@ai-agents-observability/queries/...'`,
+// so the real source of a moved module is in packages/queries/src. Resolve each
+// name to the package copy when one exists and fall back to web's lib, so the
+// scan follows a module across the extraction instead of reading a shim.
+function sourcePath(file: string): string {
+  const moved = join(QUERIES, file);
+  return existsSync(moved) ? moved : join(LIB, file);
+}
 
 /** Every routing read, and the file it lives in. Renaming one fails the scan. */
 const ROUTING_READS = [
@@ -48,7 +58,7 @@ const ROUTING_READS = [
 
 /** The body of one exported function, up to the next top-level export. */
 function functionBody(file: string, fn: string): string {
-  const src = readFileSync(join(LIB, file), 'utf8');
+  const src = readFileSync(sourcePath(file), 'utf8');
   const start = src.indexOf(`function ${fn}(`);
   expect(start, `${fn} not found in ${file}`).toBeGreaterThan(-1);
   const next = src.indexOf('\nexport ', start + 1);
@@ -142,8 +152,8 @@ describe('an unattributable routing figure stays absent', () => {
   it('types the routing rows as nullable so a caller has to decide', () => {
     // The compiler is the enforcement: `attributedCostUsd: number | null` makes
     // every consumer confront "not attributed" instead of adding a silent zero.
-    const org = readFileSync(join(LIB, 'org-queries.ts'), 'utf8');
-    const insights = readFileSync(join(LIB, 'insights-queries.ts'), 'utf8');
+    const org = readFileSync(sourcePath('org-queries.ts'), 'utf8');
+    const insights = readFileSync(sourcePath('insights-queries.ts'), 'utf8');
     expect(org).toMatch(/attributedCostUsd:\s*number\s*\|\s*null/);
     expect(insights).toMatch(/attributedCostUsd:\s*number\s*\|\s*null/);
     // The old non-nullable field name must not survive on either row type.
@@ -152,7 +162,7 @@ describe('an unattributable routing figure stays absent', () => {
 
   it('aggregates routing spend with addNullable, never with +', () => {
     for (const file of ['routing-queries.ts', 'recommendations.ts', 'org-queries.ts']) {
-      const src = readFileSync(join(LIB, file), 'utf8');
+      const src = readFileSync(sourcePath(file), 'utf8');
       expect(src, file).toContain('addNullable');
       expect(src, file).not.toMatch(/\+=\s*[\w.]*attributedCostUsd/);
     }

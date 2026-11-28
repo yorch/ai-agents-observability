@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureQueries } from './db';
 
 beforeEach(() => {
-  process.env.DATABASE_URL = 'postgresql://test:test@x:5432/x';
+  configureQueries({ databaseUrl: 'postgresql://test:test@x:5432/x' });
 });
 
 const mockPrisma = {
@@ -40,7 +41,7 @@ beforeEach(() => {
 
 describe('searchOwnTranscripts', () => {
   it('does not hit the DB for a too-short query', async () => {
-    const { searchOwnTranscripts } = await import('../src/lib/search-queries.js');
+    const { searchOwnTranscripts } = await import('./search-queries');
     const result = await searchOwnTranscripts('u1', 'a');
 
     expect(result).toEqual({ page: 1, pageSize: 20, sessions: [], total: 0 });
@@ -57,7 +58,7 @@ describe('searchOwnTranscripts', () => {
       mrow('B', 0),
     ]);
 
-    const { searchOwnTranscripts } = await import('../src/lib/search-queries.js');
+    const { searchOwnTranscripts } = await import('./search-queries');
     const result = await searchOwnTranscripts('u1', 'deploy');
 
     expect(result.total).toBe(2);
@@ -72,7 +73,7 @@ describe('searchOwnTranscripts', () => {
     const rows = Array.from({ length: 25 }, (_, i) => mrow(`s${String(i).padStart(2, '0')}`, 0));
     mockPrisma.$queryRaw.mockResolvedValueOnce(rows);
 
-    const { searchOwnTranscripts } = await import('../src/lib/search-queries.js');
+    const { searchOwnTranscripts } = await import('./search-queries');
     const result = await searchOwnTranscripts('u1', 'deploy', 2);
 
     expect(result.total).toBe(25);
@@ -83,7 +84,7 @@ describe('searchOwnTranscripts', () => {
   it('returns no sessions for a query with zero matches', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
 
-    const { searchOwnTranscripts } = await import('../src/lib/search-queries.js');
+    const { searchOwnTranscripts } = await import('./search-queries');
     const result = await searchOwnTranscripts('u1', 'nonsense');
 
     expect(result.total).toBe(0);
@@ -118,7 +119,7 @@ describe('transcript search run_kind scope', () => {
   it('does not filter own-data search by run_kind', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
 
-    const { searchOwnTranscripts } = await import('../src/lib/search-queries.js');
+    const { searchOwnTranscripts } = await import('./search-queries');
     await searchOwnTranscripts('u1', 'deploy');
 
     const sql = renderSql(mockPrisma.$queryRaw.mock.calls[0]?.[0]);
@@ -130,7 +131,7 @@ describe('transcript search run_kind scope', () => {
   it('filters org-wide search to interactive runs', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
 
-    const { searchTranscriptMatches } = await import('../src/lib/search-queries.js');
+    const { searchTranscriptMatches } = await import('./search-queries');
     await searchTranscriptMatches('deploy', {
       runKind: 'interactive-only',
       // biome-ignore lint/suspicious/noExplicitAny: the Prisma.Sql mock is structural.
