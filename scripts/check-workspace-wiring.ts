@@ -29,6 +29,7 @@ export const DOCKERFILES = [
   'apps/ingest/Dockerfile',
   'apps/github-app/Dockerfile',
   'infra/migrations-runner/Dockerfile',
+  'apps/mcp/Dockerfile',
 ];
 
 /**
