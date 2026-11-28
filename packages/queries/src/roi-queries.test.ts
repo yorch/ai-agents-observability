@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureQueries } from './db';
 
 beforeEach(() => {
-  process.env.DATABASE_URL = 'postgresql://test:test@x:5432/x';
+  configureQueries({ databaseUrl: 'postgresql://test:test@x:5432/x' });
 });
 
 const mockPrisma = {
@@ -38,7 +39,7 @@ describe('getOrgRoiSummary', () => {
       },
     ]);
 
-    const { getOrgRoiSummary } = await import('../src/lib/roi-queries.js');
+    const { getOrgRoiSummary } = await import('./roi-queries');
     const r = await getOrgRoiSummary(new Date('2026-01-01'));
 
     expect(r.totalSpendUsd).toBe(60);
@@ -63,7 +64,7 @@ describe('getOrgRoiSummary', () => {
       },
     ]);
 
-    const { getOrgRoiSummary } = await import('../src/lib/roi-queries.js');
+    const { getOrgRoiSummary } = await import('./roi-queries');
     const r = await getOrgRoiSummary(new Date('2026-01-01'));
 
     expect(r.costPerMergedPr).toBe(0);
@@ -78,7 +79,7 @@ describe('getCiCostCorrelation', () => {
       { clean_avg_cost: 1.5, clean_count: 20n, failed_avg_cost: 4.2, failed_count: 5n },
     ]);
 
-    const { getCiCostCorrelation } = await import('../src/lib/roi-queries.js');
+    const { getCiCostCorrelation } = await import('./roi-queries');
     const r = await getCiCostCorrelation(new Date('2026-01-01'));
 
     expect(r.cleanCount).toBe(20);
@@ -92,7 +93,7 @@ describe('getCiCostCorrelation', () => {
       { clean_avg_cost: null, clean_count: 0n, failed_avg_cost: null, failed_count: 0n },
     ]);
 
-    const { getCiCostCorrelation } = await import('../src/lib/roi-queries.js');
+    const { getCiCostCorrelation } = await import('./roi-queries');
     const r = await getCiCostCorrelation(new Date('2026-01-01'));
 
     expect(r.cleanAvgCost).toBe(0);
@@ -127,7 +128,7 @@ describe('getSpendByJiraKey', () => {
       },
     ]);
 
-    const { getSpendByJiraKey } = await import('../src/lib/roi-queries.js');
+    const { getSpendByJiraKey } = await import('./roi-queries');
     const rows = await getSpendByJiraKey(new Date('2026-01-01'));
 
     expect(rows).toHaveLength(2);
@@ -167,7 +168,7 @@ describe('getRoiByRepo', () => {
       },
     ]);
 
-    const { getRoiByRepo } = await import('../src/lib/roi-queries.js');
+    const { getRoiByRepo } = await import('./roi-queries');
     const rows = await getRoiByRepo(new Date('2026-01-01'));
 
     expect(rows).toHaveLength(1);

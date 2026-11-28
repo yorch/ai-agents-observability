@@ -26,7 +26,19 @@ import { describe, expect, it } from 'vitest';
  * connection or the text of the query itself can tell you. This checks the text.
  */
 
-const SRC = join(import.meta.dirname, '../src/lib');
+// SQL-bearing modules move from web to `packages/queries` over the extraction
+// (docs/mcp/DESIGN.md section 8), so the scan covers both roots: a module that
+// moves must not silently leave this guard.
+const WEB_LIB = join(import.meta.dirname, '../src/lib');
+const QUERIES_SRC = join(import.meta.dirname, '../../../packages/queries/src');
+const ROOTS = [WEB_LIB, QUERIES_SRC];
+
+function label(file: string): string {
+  const root = ROOTS.find((r) => file.startsWith(r));
+  return root === QUERIES_SRC
+    ? `queries/${file.slice(root.length + 1)}`
+    : file.slice(WEB_LIB.length + 1);
+}
 
 /**
  * A `date_trunc` whose second argument is an interpolation. Matches
@@ -62,14 +74,14 @@ function walk(dir: string): string[] {
 }
 
 describe('bound parameters reaching a polymorphic function carry a cast', () => {
-  const files = walk(SRC);
+  const files = ROOTS.flatMap(walk);
 
   it('has no uncast interpolation inside date_trunc', () => {
     const offenders = files.flatMap((f) => {
       const src = readFileSync(f, 'utf8');
       return [...src.matchAll(UNCAST_DATE_TRUNC)].map((m) => {
         const line = src.slice(0, m.index).split('\n').length;
-        return `${f.slice(SRC.length + 1)}:${line} — ${m[0].trim()}`;
+        return `${label(f)}:${line} — ${m[0].trim()}`;
       });
     });
 
@@ -83,7 +95,7 @@ describe('bound parameters reaching a polymorphic function carry a cast', () => 
         .filter((m) => UNCAST_INTERPOLATION.test(m[1] ?? ''))
         .map((m) => {
           const line = src.slice(0, m.index).split('\n').length;
-          return `${f.slice(SRC.length + 1)}:${line} — ${m[0].trim()}`;
+          return `${label(f)}:${line} — ${m[0].trim()}`;
         });
     });
 
@@ -92,6 +104,11 @@ describe('bound parameters reaching a polymorphic function carry a cast', () => 
 
   it('actually scans a plausible number of source files', () => {
     // Guards against the scan passing because it found nothing to read.
-    expect(files.length).toBeGreaterThan(20);
+    // Counted over the union of both roots so moving files between them cannot
+    // shrink it, and each root must contribute.
+    expect(files.length).toBeGreaterThan(100);
+    for (const root of ROOTS) {
+      expect(files.filter((f) => f.startsWith(root)).length, root).toBeGreaterThan(10);
+    }
   });
 });

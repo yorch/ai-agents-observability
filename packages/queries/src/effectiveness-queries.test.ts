@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureQueries } from './db';
 
 beforeEach(() => {
-  process.env.DATABASE_URL = 'postgresql://test:test@x:5432/x';
+  configureQueries({ databaseUrl: 'postgresql://test:test@x:5432/x' });
 });
 
 // ── Mock @ai-agents-observability/db ────────────────────────────────────────
@@ -53,7 +54,7 @@ describe('getUserEffectiveness', () => {
       row({ friction_score: 0.4, shape_label: 'debugging', tool_call_count: 5 }),
     ]);
 
-    const { getUserEffectiveness } = await import('../src/lib/effectiveness-queries.js');
+    const { getUserEffectiveness } = await import('./effectiveness-queries');
     const result = await getUserEffectiveness('u1', { since: new Date('2026-01-01') });
 
     expect(result.trend).toHaveLength(1);
@@ -75,7 +76,7 @@ describe('getUserEffectiveness', () => {
       }),
     ]);
 
-    const { getUserEffectiveness } = await import('../src/lib/effectiveness-queries.js');
+    const { getUserEffectiveness } = await import('./effectiveness-queries');
     const result = await getUserEffectiveness('u1', { since: new Date('2026-01-01') });
 
     expect(result.scoredSessionCount).toBe(1);
@@ -95,7 +96,7 @@ describe('getUserEffectiveness', () => {
       }),
     ]);
 
-    const { getUserEffectiveness } = await import('../src/lib/effectiveness-queries.js');
+    const { getUserEffectiveness } = await import('./effectiveness-queries');
     const result = await getUserEffectiveness('u1', { since: new Date('2026-01-01') });
 
     expect(result.sources.error).toBeCloseTo(0.15);
@@ -107,7 +108,7 @@ describe('getUserEffectiveness', () => {
   it('returns zeroed sources when there are no scored sessions', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
 
-    const { getUserEffectiveness } = await import('../src/lib/effectiveness-queries.js');
+    const { getUserEffectiveness } = await import('./effectiveness-queries');
     const result = await getUserEffectiveness('u1', { since: new Date('2026-01-01') });
 
     expect(result.sources).toEqual({ abandonment: 0, denial: 0, error: 0, interrupt: 0 });
@@ -119,7 +120,7 @@ describe('getUserEffectiveness', () => {
       row({ friction_score: null, tool_call_count: 0, user_message_count: 1 }),
     ]);
 
-    const { getUserEffectiveness } = await import('../src/lib/effectiveness-queries.js');
+    const { getUserEffectiveness } = await import('./effectiveness-queries');
     const result = await getUserEffectiveness('u1', { since: new Date('2026-01-01') });
 
     expect(result.trend).toHaveLength(0);
@@ -129,7 +130,7 @@ describe('getUserEffectiveness', () => {
   it('returns empty structures for an all-null, no-session dataset', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
 
-    const { getUserEffectiveness } = await import('../src/lib/effectiveness-queries.js');
+    const { getUserEffectiveness } = await import('./effectiveness-queries');
     const result = await getUserEffectiveness('u1', { since: new Date('2026-01-01') });
 
     expect(result.trend).toEqual([]);
@@ -149,7 +150,7 @@ describe('getOrgEffectivenessDistribution', () => {
         { count: 1n, shape_label: 'debugging' },
       ]);
 
-    const { getOrgEffectivenessDistribution } = await import('../src/lib/effectiveness-queries.js');
+    const { getOrgEffectivenessDistribution } = await import('./effectiveness-queries');
     const result = await getOrgEffectivenessDistribution({ since: new Date('2026-01-01') });
 
     expect(result.friction).toEqual({ p25: 0.1, p50: 0.3, p75: 0.6 });
@@ -164,7 +165,7 @@ describe('getOrgEffectivenessDistribution', () => {
       .mockResolvedValueOnce([{ count: 0n, p25: null, p50: null, p75: null }])
       .mockResolvedValueOnce([]);
 
-    const { getOrgEffectivenessDistribution } = await import('../src/lib/effectiveness-queries.js');
+    const { getOrgEffectivenessDistribution } = await import('./effectiveness-queries');
     const result = await getOrgEffectivenessDistribution({ since: new Date('2026-01-01') });
 
     expect(result.friction).toBeNull();
@@ -175,9 +176,7 @@ describe('getOrgEffectivenessDistribution', () => {
 
 describe('getTeamEffectivenessDistribution', () => {
   it('short-circuits to an empty distribution for an empty cohort (no SQL)', async () => {
-    const { getTeamEffectivenessDistribution } = await import(
-      '../src/lib/effectiveness-queries.js'
-    );
+    const { getTeamEffectivenessDistribution } = await import('./effectiveness-queries');
     const result = await getTeamEffectivenessDistribution([], { since: new Date('2026-01-01') });
 
     expect(result).toEqual({ friction: null, scoredSessions: 0, shapeMix: {} });
@@ -187,7 +186,7 @@ describe('getTeamEffectivenessDistribution', () => {
 
 describe('getTeamFrictionTrend', () => {
   it('short-circuits to an empty trend for an empty cohort (no SQL)', async () => {
-    const { getTeamFrictionTrend } = await import('../src/lib/effectiveness-queries.js');
+    const { getTeamFrictionTrend } = await import('./effectiveness-queries');
     const result = await getTeamFrictionTrend([], { since: new Date('2026-01-01') });
 
     expect(result).toEqual([]);
@@ -201,7 +200,7 @@ describe('getTeamFrictionTrend', () => {
       { median: 0.18, scored: 11n, week: new Date('2026-01-19T00:00:00Z') },
     ]);
 
-    const { getTeamFrictionTrend } = await import('../src/lib/effectiveness-queries.js');
+    const { getTeamFrictionTrend } = await import('./effectiveness-queries');
     const result = await getTeamFrictionTrend(['u1'], { since: new Date('2026-01-01') });
 
     expect(result).toEqual([

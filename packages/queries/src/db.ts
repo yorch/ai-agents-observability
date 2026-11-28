@@ -22,10 +22,14 @@ const globalForPrisma = globalThis as unknown as {
   _prismaGuarded?: PrismaClient;
 };
 
-let configuredUrl: string | undefined;
+let configuredUrl: string | (() => string) | undefined;
 
-/** Idempotent. The first URL wins; later calls are no-ops. */
-export function configureQueries(opts: { databaseUrl: string }): void {
+/**
+ * Idempotent. The first configuration wins; later calls are no-ops. A function
+ * is a lazy provider, resolved at first client construction (never at import or
+ * configure time), so a host can register before its environment is available.
+ */
+export function configureQueries(opts: { databaseUrl: string | (() => string) }): void {
   configuredUrl ??= opts.databaseUrl;
 }
 
@@ -34,7 +38,9 @@ function base(): PrismaClient {
     if (!configuredUrl) {
       throw new Error('queries: configureQueries({ databaseUrl }) must be called before first use');
     }
-    globalForPrisma._prismaAllRuns = createClient(configuredUrl);
+    globalForPrisma._prismaAllRuns = createClient(
+      typeof configuredUrl === 'function' ? configuredUrl() : configuredUrl,
+    );
   }
   return globalForPrisma._prismaAllRuns;
 }

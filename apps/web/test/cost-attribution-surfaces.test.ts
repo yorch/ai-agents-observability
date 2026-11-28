@@ -27,6 +27,10 @@ import { addNullable, sumAttributed } from '../src/lib/attribution-coverage';
  */
 
 const LIB = join(import.meta.dirname, '../src/lib');
+// Query modules move from web's lib into packages/queries over the extraction
+// (docs/mcp/DESIGN.md section 8). Every scan over query source covers both roots,
+// or moving a module would silently remove it from the guards below.
+const QUERIES = join(import.meta.dirname, '../../../packages/queries/src');
 const APP = join(import.meta.dirname, '../src/app');
 const COMPONENTS = join(import.meta.dirname, '../src/components');
 
@@ -43,7 +47,7 @@ function walk(dir: string): string[] {
   });
 }
 
-const ALL_SOURCES = [...walk(LIB), ...walk(APP), ...walk(COMPONENTS)];
+const ALL_SOURCES = [...walk(LIB), ...walk(QUERIES), ...walk(APP), ...walk(COMPONENTS)];
 
 describe('the two attributions are never summed together', () => {
   it('no SQL expression adds the two columns', () => {
@@ -77,6 +81,9 @@ describe('the two attributions are never summed together', () => {
   it('actually scans a plausible number of files', () => {
     // Guards against the two checks above passing because the walk found nothing.
     expect(ALL_SOURCES.length).toBeGreaterThan(50);
+    // The union must keep covering both query roots, whichever way files move.
+    expect(ALL_SOURCES.some((f) => f.startsWith(LIB))).toBe(true);
+    expect(ALL_SOURCES.some((f) => f.startsWith(QUERIES))).toBe(true);
     expect(
       ALL_SOURCES.filter((f) => readFileSync(f, 'utf8').includes(ATTR)).length,
     ).toBeGreaterThan(2);
@@ -128,9 +135,12 @@ describe('the attributed queries keep the visibility and run-kind guards', () =>
   // `attributedCostUsd` but contain no Prisma.sql at all — they are pure
   // functions over rows fetched elsewhere, so they carry no query to guard.
   // `attribution-coverage.ts` is checked separately below for the same reason.
-  const QUERY_FILES = readdirSync(LIB)
-    .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
-    .map((name) => join(LIB, name))
+  const QUERY_FILES = [LIB, QUERIES]
+    .flatMap((dir) =>
+      readdirSync(dir)
+        .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+        .map((name) => join(dir, name)),
+    )
     .filter((path) => attributedSqlBlocks(path).length > 0);
 
   it('discovers every file carrying attributed-cost SQL', () => {
@@ -179,7 +189,7 @@ describe('the attributed queries keep the visibility and run-kind guards', () =>
   });
 
   it('scopes the coverage read to an explicit user set too', () => {
-    const src = readFileSync(join(LIB, 'attribution-coverage.ts'), 'utf8');
+    const src = readFileSync(join(QUERIES, 'attribution-coverage.ts'), 'utf8');
 
     expect(src).toMatch(/FROM\s+interactive_events/);
     expect(src).toMatch(/user_id\s+IN\s*\(/);
@@ -231,7 +241,7 @@ describe('coverage is measured, not assumed', () => {
     // Counting sessions with a non-null cost would report 0% for a window whose
     // turns simply issued no tools — a different thing entirely from "this agent
     // does not report linkage".
-    const src = readFileSync(join(LIB, 'attribution-coverage.ts'), 'utf8');
+    const src = readFileSync(join(QUERIES, 'attribution-coverage.ts'), 'utf8');
 
     expect(src).toMatch(/FILTER\s*\(\s*WHERE\s+turn_number\s+IS\s+NOT\s+NULL\s*\)/);
     expect(src).not.toContain(ATTR);

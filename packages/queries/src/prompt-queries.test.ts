@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PROMPT_INTENTS } from '../src/lib/prompt-queries';
+import { PROMPT_INTENTS } from './prompt-queries';
 
 describe('PROMPT_INTENTS (E3)', () => {
   it('has unique ids', () => {

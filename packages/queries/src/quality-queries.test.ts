@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureQueries } from './db';
 
 beforeEach(() => {
-  process.env.DATABASE_URL = 'postgresql://test:test@x:5432/x';
+  configureQueries({ databaseUrl: 'postgresql://test:test@x:5432/x' });
 });
 
 const mockPrisma = {
@@ -40,7 +41,7 @@ describe('getOutcomesByFrictionBand', () => {
       },
     ]);
 
-    const { getOutcomesByFrictionBand } = await import('../src/lib/quality-queries.js');
+    const { getOutcomesByFrictionBand } = await import('./quality-queries');
     const rows = await getOutcomesByFrictionBand(new Date('2026-01-01'));
 
     expect(rows.map((r) => r.band)).toEqual(['low', 'medium', 'high']);
@@ -72,7 +73,7 @@ describe('getDefectAttributions', () => {
       },
     ]);
 
-    const { getDefectAttributions } = await import('../src/lib/quality-queries.js');
+    const { getDefectAttributions } = await import('./quality-queries');
     const rows = await getDefectAttributions(new Date('2026-01-01'));
 
     expect(rows).toEqual([
