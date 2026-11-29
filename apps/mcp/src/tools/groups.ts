@@ -18,8 +18,8 @@ export type ToolGroupModule = { tools: readonly RegisteredTool[] };
 
 export const TOOL_GROUPS: ReadonlyArray<() => Promise<ToolGroupModule>> = [
   () => import('./me/read'),
-  // M21: () => import('./team'),
-  // M21: () => import('./org'),
+  () => import('./team'),
+  () => import('./org'),
   () => import('./me/write'),
   () => import('./grants'),
   () => import('./admin'),
