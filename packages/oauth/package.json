@@ -1,0 +1,28 @@
+{
+  "name": "@ai-agents-observability/oauth",
+  "version": "3.1.1",
+  "private": true,
+  "description": "OAuth 2.1 server functions for apps/mcp (clients, codes, tokens, consent, confirmations)",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:db": "RUN_DB_TESTS=1 vitest run --passWithNoTests test/gc.db.test.ts test/concurrency.db.test.ts"
+  },
+  "dependencies": {
+    "@ai-agents-observability/auth": "workspace:*",
+    "@ai-agents-observability/db": "workspace:*",
+    "@ai-agents-observability/schemas": "workspace:*",
+    "jose": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

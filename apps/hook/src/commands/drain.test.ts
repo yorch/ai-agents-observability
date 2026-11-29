@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { newSessionId, writeTranscript } from '../lib/e2e-harness';
+import { MULTI_CHUNK_TEST_TIMEOUT_MS, newSessionId, writeTranscript } from '../lib/e2e-harness';
 import {
   claimDrainerSpawn,
   LEASE_TTL_MS,
@@ -172,46 +172,50 @@ describe('drainPass when it loses the lease', () => {
     expect(report.remainingEvents).toBe(150);
   });
 
-  it('stops between chunks of a transcript upload, keeping its progress for the next holder', async () => {
-    const id = newSessionId();
-    const transcript = join(home, 'projects', `${id}.jsonl`);
-    writeTranscript(transcript, id, home, 2, 1200); // ~1.5 MB compressed: two chunks
-    enqueue(1, id);
-    writeShipMarker(id, transcript, false);
+  it(
+    'stops between chunks of a transcript upload, keeping its progress for the next holder',
+    async () => {
+      const id = newSessionId();
+      const transcript = join(home, 'projects', `${id}.jsonl`);
+      writeTranscript(transcript, id, home, 2, 1200); // ~1.5 MB compressed: two chunks
+      enqueue(1, id);
+      writeShipMarker(id, transcript, false);
 
-    const chunks: string[] = [];
-    server = Bun.serve({
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === '/v1/events') {
-          return Response.json({ accepted: 1, deduped: 0, rejected: 0 });
-        }
-        if (path === `/v1/transcripts/${id}`) {
-          chunks.push(req.headers.get('content-range') ?? '');
-          if (chunks.length === 1) {
-            steal('transcripts');
+      const chunks: string[] = [];
+      server = Bun.serve({
+        fetch(req) {
+          const path = new URL(req.url).pathname;
+          if (path === '/v1/events') {
+            return Response.json({ accepted: 1, deduped: 0, rejected: 0 });
           }
-          return new Response('{}', { status: 202 });
-        }
-        return new Response('nope', { status: 404 });
-      },
-      port: 0,
-    });
-    setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
+          if (path === `/v1/transcripts/${id}`) {
+            chunks.push(req.headers.get('content-range') ?? '');
+            if (chunks.length === 1) {
+              steal('transcripts');
+            }
+            return new Response('{}', { status: 202 });
+          }
+          return new Response('nope', { status: 404 });
+        },
+        port: 0,
+      });
+      setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
 
-    const report = await drainPass({ capMs: 30_000 });
+      const report = await drainPass({ capMs: 30_000 });
 
-    expect(report.stop).toBe('lease_lost');
-    // The first chunk was already out; the second must never be sent.
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]).toStartWith('bytes 0-');
-    expect(report.remainingTranscripts).toBe(1);
-    // We stopped it; the transcript was not "refused", so the next holder is not made
-    // to wait 60 s as it would be after a network error.
-    const marker = JSON.parse(readFileSync(join(home, 'ship-queue', `${id}.json`), 'utf8'));
-    expect(marker.next_attempt_at).toBeUndefined();
-    expect(marker.attempts).toBeUndefined();
-  });
+      expect(report.stop).toBe('lease_lost');
+      // The first chunk was already out; the second must never be sent.
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toStartWith('bytes 0-');
+      expect(report.remainingTranscripts).toBe(1);
+      // We stopped it; the transcript was not "refused", so the next holder is not made
+      // to wait 60 s as it would be after a network error.
+      const marker = JSON.parse(readFileSync(join(home, 'ship-queue', `${id}.json`), 'utf8'));
+      expect(marker.next_attempt_at).toBeUndefined();
+      expect(marker.attempts).toBeUndefined();
+    },
+    MULTI_CHUNK_TEST_TIMEOUT_MS,
+  );
 });
 
 describe('the spawn claim a hook left for this drainer', () => {

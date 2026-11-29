@@ -8,6 +8,8 @@ Some `feat!:` releases require self-hosters to do something before the new versi
 
 - Bundled MinIO replaced by Garage: [migrate-from-minio.md](./migrate-from-minio.md). Call this out at the top of the GitHub Release notes for that version.
 
+- Releases that add the MCP server's tables (`20261128000000_mcp_oauth` and later): stop or scale to zero `web`, `ingest` and `mcp` before the migrations runner, because that first migration has no `lock_timeout` and waits behind writers; recover a failed run (`P3009`) with `prisma migrate resolve --rolled-back <dir>` and re-run (a directory is not atomic, but every statement is idempotent). Migrations from `20261130000000_oauth_fk_indexes` on carry a session-level `lock_timeout`. New required env: `MCP_HMAC_KEY` (now written by `gen:keys`) and `TRUSTED_PROXY_COUNT`; `MCP_BIND` defaults to `127.0.0.1`. Full steps: [mcp.md](./mcp.md#upgrading-an-existing-install). Call this out at the top of that version's release notes.
+
 ## How it works
 
 ```text

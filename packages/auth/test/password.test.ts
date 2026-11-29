@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { hashPassword, verifyPassword } from '../src/password';
+import { SCRYPT_TEST_TIMEOUT_MS } from './scrypt-timeout';
 
-describe('password hashing', () => {
+// Every test here runs real production-cost scrypt; see scrypt-timeout.ts.
+describe('password hashing', { timeout: SCRYPT_TEST_TIMEOUT_MS }, () => {
   it('hashes a password into the scrypt format', async () => {
     const hash = await hashPassword('correct horse battery staple');
     expect(hash).toMatch(/^\$scrypt\$N=\d+,r=\d+,p=\d+\$/);

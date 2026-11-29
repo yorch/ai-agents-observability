@@ -1,6 +1,7 @@
+import { listOwnHookTokens } from '@ai-agents-observability/queries/page-queries/me';
 import { TokenList } from '@/components/me/TokenList';
 import { currentUser, redirectToLogin } from '@/lib/auth';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,10 +11,7 @@ export default async function SettingsTokensPage() {
     return redirectToLogin();
   }
 
-  const tokens = await getPrisma().authToken.findMany({
-    orderBy: { createdAt: 'desc' },
-    where: { kind: 'HOOK', userId: user.id },
-  });
+  const tokens = await listOwnHookTokens(user.id);
 
   return (
     <div className="space-y-8 max-w-lg">

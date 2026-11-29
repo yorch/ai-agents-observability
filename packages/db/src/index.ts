@@ -1,18 +1,20 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from './generated/client/client';
+import { buildPoolConfig, type ClientOptions } from './pool-config';
 
 export { isUniqueViolation } from './errors';
 export type * from './generated/client/client';
 export * from './generated/client/enums';
 export { getJiraProjectAllowlist, resetJiraProjectAllowlistCache } from './jira-projects';
+export { buildPoolConfig, type ClientOptions } from './pool-config';
 export { computePRRollup, type RollupResult } from './pr-rollup';
 export { type GuardedOperation, withInteractiveOnly } from './run-kind-client';
 export { type ScoreUpsertRow, scoreUpsertSql } from './score-upsert';
 export { applySqlMigrations } from './sql-migrate';
 export { Prisma, PrismaClient };
 
-export function createClient(connectionString: string): PrismaClient {
-  const adapter = new PrismaPg({ connectionString });
+export function createClient(connectionString: string, opts: ClientOptions = {}): PrismaClient {
+  const adapter = new PrismaPg(buildPoolConfig(connectionString, opts));
   return new PrismaClient({ adapter });
 }
 

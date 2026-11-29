@@ -1,21 +1,14 @@
+import { listTeamsWithMemberCounts } from '@ai-agents-observability/queries/page-queries/org';
 import Link from 'next/link';
 import { EmptyState, PageHeader } from '@/components/ui';
-
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgViewer } from '@/lib/roles';
 export const dynamic = 'force-dynamic';
 
 export default async function OrgTeamsPage() {
   await requireOrgViewer();
 
-  const teams = await getPrisma().team.findMany({
-    include: {
-      _count: {
-        select: { members: { where: { leftAt: null } } },
-      },
-    },
-    orderBy: { name: 'asc' },
-  });
+  const teams = await listTeamsWithMemberCounts();
 
   return (
     <div className="space-y-6">

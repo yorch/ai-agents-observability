@@ -64,6 +64,9 @@ describe('sanitizeNext', () => {
   it('passes same-origin absolute paths', async () => {
     const { sanitizeNext } = await import('../src/lib/session-cookie.js');
     expect(sanitizeNext('/me/sessions/abc')).toBe('/me/sessions/abc');
+    // Normalised pathnames that start with // are protocol-relative downstream.
+    expect(sanitizeNext('/..//evil.com')).toBeNull();
+    expect(sanitizeNext('/a/..//evil.com/x?y=1')).toBeNull();
     expect(sanitizeNext('/')).toBe('/');
   });
 
@@ -75,6 +78,65 @@ describe('sanitizeNext', () => {
     expect(sanitizeNext('')).toBeNull();
     expect(sanitizeNext(undefined)).toBeNull();
     expect(sanitizeNext(null)).toBeNull();
+  });
+
+  it.each([
+    '/\\evil.example',
+    '/\\\\evil.example',
+    '\\evil.example',
+    '/\t/evil.example',
+    '/\n/evil.example',
+    '/\r/evil.example',
+    '/\u0000/evil.example',
+    '/me\u007f',
+    '/\u2028evil',
+    '/%5Cevil.example',
+    '/%5cevil.example',
+    '/%255Cevil.example',
+    '/%2Fevil.example',
+    '/%2f%2fevil.example',
+    '/%252Fevil.example',
+    '/%09/evil.example',
+    '/%0a/evil.example',
+    '/%0D/evil.example',
+    '/%00',
+    '///evil.example',
+    '/ /evil.example'.replace(' ', '\t'),
+    'http:evil.example',
+    'https:/evil.example',
+    '//evil.example',
+    ' /me',
+    'data:text/html,x',
+    'me/x',
+    '?x=/me',
+  ])('rejects %j', async (value) => {
+    const { sanitizeNext } = await import('../src/lib/session-cookie.js');
+    expect(sanitizeNext(value)).toBeNull();
+  });
+
+  it('fails closed when the path is still decoding after the max rounds (F6)', async () => {
+    const { sanitizeNext } = await import('../src/lib/session-cookie.js');
+    // `/` + 6 layers of encoding of "2F": still changing after 5 rounds.
+    let hidden = '%2F';
+    for (let i = 0; i < 5; i++) {
+      hidden = hidden.replace('%', '%25');
+    }
+    expect(sanitizeNext(`/${hidden}evil`)).toBeNull();
+    // Converges within the budget, nothing unsafe: still accepted.
+    expect(sanitizeNext('/a%2520b')).toBe('/a%2520b');
+  });
+
+  it.each([
+    '/me',
+    '/me?x=1&y=%20z',
+    '/me#frag',
+    '/team/a%20b',
+    '/a/b%2Fc',
+    '/me?next=%5C',
+    '/me?q=100%',
+  ])('keeps %j', async (value) => {
+    const { sanitizeNext } = await import('../src/lib/session-cookie.js');
+    expect(sanitizeNext(value)).toBe(value);
   });
 });
 

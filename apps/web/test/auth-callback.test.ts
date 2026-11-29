@@ -1,17 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  allowedOrg: undefined as string | undefined,
   clearOAuthCookies: vi.fn(),
   completeAuthorize: vi.fn(),
   consumeNextCookie: vi.fn(),
   ensureVisibilityPolicy: vi.fn(),
   fetchTeams: vi.fn(),
   getStateCookie: vi.fn(),
+  isOrgMember: vi.fn(),
   issueAccessToken: vi.fn(),
   issueRefreshToken: vi.fn(),
   requestId: '917ae065-bc20-4c85-8fe1-028bcb440839',
   setAuthCookies: vi.fn(),
   syncLoginTeams: vi.fn(),
+  userFindUnique: vi.fn(),
   userUpsert: vi.fn(),
 }));
 
@@ -30,11 +33,16 @@ vi.mock('@/lib/auth-provider', () => ({
   getProvider: () => ({
     completeAuthorize: mocks.completeAuthorize,
     fetchTeams: mocks.fetchTeams,
+    isOrgMember: mocks.isOrgMember,
   }),
 }));
 
 vi.mock('@/lib/config', () => ({
-  getConfig: () => ({ appBaseUrl: 'https://app.example.com', isProduction: true }),
+  getConfig: () => ({
+    appBaseUrl: 'https://app.example.com',
+    githubAllowedOrg: mocks.allowedOrg,
+    isProduction: true,
+  }),
 }));
 
 vi.mock('@/lib/ensure-visibility-policy', () => ({
@@ -53,7 +61,7 @@ vi.mock('@/lib/oauth-origin', () => ({
 }));
 
 vi.mock('@/lib/prisma', () => ({
-  getPrisma: () => ({ user: { upsert: mocks.userUpsert } }),
+  getPrisma: () => ({ user: { findUnique: mocks.userFindUnique, upsert: mocks.userUpsert } }),
 }));
 
 vi.mock('@/lib/request-context', () => ({
@@ -102,7 +110,10 @@ beforeEach(() => {
   mocks.issueRefreshToken.mockResolvedValue('refresh');
   mocks.setAuthCookies.mockResolvedValue(undefined);
   mocks.syncLoginTeams.mockResolvedValue(undefined);
-  mocks.userUpsert.mockResolvedValue({ id: 'user-id' });
+  mocks.userUpsert.mockResolvedValue({ deactivatedAt: null, id: 'user-id' });
+  mocks.userFindUnique.mockResolvedValue(null);
+  mocks.allowedOrg = undefined;
+  mocks.isOrgMember.mockResolvedValue(true);
 });
 
 describe('GitHub OAuth callback errors', () => {
@@ -144,6 +155,57 @@ describe('GitHub OAuth callback errors', () => {
     expect(response.headers.get('content-type')).toBeNull();
     expect(location.searchParams.get('auth_error')).toBe('unexpected');
     expect(location.href).not.toContain('database detail');
+    expect(mocks.clearOAuthCookies).toHaveBeenCalledOnce();
+  });
+});
+
+describe('GitHub OAuth callback access policy', () => {
+  const ok = () => GET(callbackRequest('?code=code&state=state'));
+
+  it('signs in without an org check when GITHUB_ALLOWED_ORG is unset', async () => {
+    const response = await ok();
+    expect(response.status).toBe(307);
+    expect(mocks.isOrgMember).not.toHaveBeenCalled();
+    expect(mocks.setAuthCookies).toHaveBeenCalledOnce();
+  });
+
+  it('signs in an org member', async () => {
+    mocks.allowedOrg = 'acme';
+    const response = await ok();
+    expect(mocks.isOrgMember).toHaveBeenCalledWith(expect.anything(), 'acme');
+    expect(response.headers.get('location')).toBe('https://app.example.com/me');
+    expect(mocks.setAuthCookies).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a non-member before creating a user or issuing tokens', async () => {
+    mocks.allowedOrg = 'acme';
+    mocks.isOrgMember.mockResolvedValue(false);
+    const location = errorLocation(await ok());
+    expect(location.searchParams.get('auth_error')).toBe('not_org_member');
+    expect(mocks.userUpsert).not.toHaveBeenCalled();
+    expect(mocks.issueAccessToken).not.toHaveBeenCalled();
+    expect(mocks.setAuthCookies).not.toHaveBeenCalled();
+    expect(mocks.clearOAuthCookies).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed when the membership check errors', async () => {
+    mocks.allowedOrg = 'acme';
+    mocks.isOrgMember.mockRejectedValue(new Error('github down'));
+    const location = errorLocation(await ok());
+    expect(location.searchParams.get('auth_error')).toBe('provider');
+    expect(mocks.userUpsert).not.toHaveBeenCalled();
+    expect(mocks.setAuthCookies).not.toHaveBeenCalled();
+  });
+
+  it('rejects a deactivated user without issuing tokens', async () => {
+    // F8: refused BEFORE the upsert, so lastSeenAt is not refreshed.
+    mocks.userFindUnique.mockResolvedValue({ deactivatedAt: new Date(), id: 'user-id' });
+    const location = errorLocation(await ok());
+    expect(location.searchParams.get('auth_error')).toBe('account_deactivated');
+    expect(mocks.userUpsert).not.toHaveBeenCalled();
+    expect(mocks.issueAccessToken).not.toHaveBeenCalled();
+    expect(mocks.issueRefreshToken).not.toHaveBeenCalled();
+    expect(mocks.setAuthCookies).not.toHaveBeenCalled();
     expect(mocks.clearOAuthCookies).toHaveBeenCalledOnce();
   });
 });

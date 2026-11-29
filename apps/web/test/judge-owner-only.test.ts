@@ -30,6 +30,16 @@ import { describe, expect, it } from 'vitest';
  */
 
 const SRC_DIR = join(import.meta.dirname, '../src');
+// Query modules live in packages/queries once extracted; scan them too or moving
+// a module would take it out of this guard.
+const QUERIES_DIR = join(import.meta.dirname, '../../../packages/queries/src');
+
+/** Repo-stable label: web files relative to src, package files under `queries/`. */
+function label(file: string): string {
+  return file.startsWith(QUERIES_DIR)
+    ? `queries/${relative(QUERIES_DIR, file)}`
+    : relative(SRC_DIR, file);
+}
 
 /** The judge scorer names, spelled out — the point is to catch the string. */
 const JUDGE_SCORER_PATTERN = /judge_task_completion|judge_plan_coherence/;
@@ -39,10 +49,12 @@ const JUDGE_SCORER_PATTERN = /judge_task_completion|judge_plan_coherence/;
  *  - `lib/judge-queries.ts` reads only through the owner-verifying accessor.
  *    (It no longer spells the names out — they are derived from `SCORERS` — so
  *    it is listed here for the day someone needs to name one again.)
+ *    Its real source is now `queries/judge-queries.ts`; the web path is a shim.
  *  - the `/me/sessions/[id]` page and its card render for the owner alone.
  */
 const ALLOWED = new Set([
   'lib/judge-queries.ts',
+  'queries/judge-queries.ts',
   'components/me/SessionJudgeCard.tsx',
   'app/me/sessions/[id]/page.tsx',
 ]);
@@ -58,12 +70,12 @@ function walk(dir: string): string[] {
 }
 
 describe('judge output is owner-visible only', () => {
-  const files = walk(SRC_DIR);
+  const files = [...walk(SRC_DIR), ...walk(QUERIES_DIR)];
 
   it('is named by no module outside the owner-scoped allowlist', () => {
     const offenders = files
       .filter((file) => JUDGE_SCORER_PATTERN.test(readFileSync(file, 'utf8')))
-      .map((file) => relative(SRC_DIR, file))
+      .map((file) => label(file))
       .filter((rel) => !ALLOWED.has(rel));
 
     expect(offenders).toEqual([]);
@@ -75,9 +87,11 @@ describe('judge output is owner-visible only', () => {
     // literal names: the owner's card, which maps each scorer to its heading.
     const found = files
       .filter((file) => JUDGE_SCORER_PATTERN.test(readFileSync(file, 'utf8')))
-      .map((file) => relative(SRC_DIR, file));
+      .map((file) => label(file));
 
     expect(found).toContain('components/me/SessionJudgeCard.tsx');
+    // And the union must still include the package root.
+    expect(files.some((file) => file.startsWith(QUERIES_DIR))).toBe(true);
   });
 
   it('has no team or org route reading the scorers', () => {

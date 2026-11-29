@@ -1,6 +1,9 @@
 export const OAUTH_ERROR_MESSAGES = {
+  account_deactivated: 'This account has been deactivated. Contact your administrator.',
   invalid_request: 'GitHub did not return the information needed to sign you in. Please try again.',
   invalid_state: 'Your sign-in session expired or could not be verified. Please try again.',
+  not_org_member:
+    'Your GitHub account is not a member of the organization authorized for this deployment.',
   provider: 'GitHub sign-in could not be completed. Please try again.',
   unexpected: 'We could not complete your sign-in. Please try again.',
 } as const;

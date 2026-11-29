@@ -1,3 +1,4 @@
+import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import {
@@ -18,7 +19,7 @@ import {
 import { fmtDateTime, fmtUsdSession } from '@/lib/fmt';
 import { searchSessions, searchTranscripts } from '@/lib/org-queries';
 import { parsePageParam } from '@/lib/pagination';
-import { getAllRunsPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 export const dynamic = 'force-dynamic';
 
@@ -61,47 +62,7 @@ export default async function OrgSearchPage({
   }
 
   // Load filter options for dropdowns
-  // run-kind-exempt: these are the search *facets* — the counts beside each
-  // filter option. They must match what the search itself can return, and
-  // org search's run-kind scope is the caller's choice (see search-queries).
-  const prisma = getAllRunsPrisma('search facet counts mirror the search scope');
-  // Facet dropdowns must respect visibility: a user who opted out of org metadata
-  // sharing must not surface their models/shapes/agents in the org facet lists.
-  const orgVisibleSession = {
-    user: {
-      deactivatedAt: null,
-      OR: [{ visibilityPolicy: { shareMetadataWithOrg: true } }, { visibilityPolicy: null }],
-    },
-  };
-  const [teams, repos, models, shapeFacets, agentFacets] = await Promise.all([
-    prisma.team.findMany({
-      orderBy: { name: 'asc' },
-      select: { githubSlug: true, id: true, name: true },
-      take: 100,
-    }),
-    prisma.repo.findMany({
-      orderBy: { githubName: 'asc' },
-      select: { githubName: true, githubOwner: true, id: true },
-      take: 100,
-    }),
-    prisma.session.groupBy({
-      by: ['primaryModel'],
-      orderBy: { _count: { primaryModel: 'desc' } },
-      take: 20,
-      where: { ...orgVisibleSession, primaryModel: { not: null } },
-    }),
-    // Available effectiveness/agent facets, visibility-scoped (single GROUP BY each).
-    prisma.session.groupBy({
-      _count: { _all: true },
-      by: ['shapeLabel'],
-      where: { ...orgVisibleSession, shapeLabel: { not: null } },
-    }),
-    prisma.session.groupBy({
-      _count: { _all: true },
-      by: ['agentType'],
-      where: orgVisibleSession,
-    }),
-  ]);
+  const { agentFacets, models, repos, shapeFacets, teams } = await getOrgSearchFacets();
 
   // Session search (faceted)
   const sessionResults = canView

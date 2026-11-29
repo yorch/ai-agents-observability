@@ -1,3 +1,4 @@
+import { getJobConfigsAndRecentRuns } from '@ai-agents-observability/queries/page-queries/admin';
 import {
   ActionForm,
   Badge,
@@ -14,7 +15,7 @@ import {
 import { CONFIGURABLE_JOBS } from '@/lib/configurable-jobs';
 import { fmtUsd } from '@/lib/fmt';
 import { getJudgeSpend } from '@/lib/judge-queries';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 
 import { triggerJob, updateJobConfig } from './actions';
@@ -37,15 +38,8 @@ export const dynamic = 'force-dynamic';
 export default async function AdminJobsPage() {
   await requireOrgAdmin();
 
-  const db = getPrisma();
-
-  const [configs, recentRuns, judgeSpend] = await Promise.all([
-    db.jobConfig.findMany({ orderBy: { jobName: 'asc' } }),
-    db.jobRun.findMany({
-      distinct: ['jobName'],
-      orderBy: { startedAt: 'desc' },
-      select: { finishedAt: true, jobName: true, startedAt: true, status: true },
-    }),
+  const [{ configs, recentRuns }, judgeSpend] = await Promise.all([
+    getJobConfigsAndRecentRuns(),
     // P13-009: the platform's own eval bill, beside the switch that turns the
     // spending on. Aggregate money only — no session, no developer, no label.
     getJudgeSpend(),

@@ -335,6 +335,22 @@ export function newSessionId(): string {
   return crypto.randomUUID();
 }
 
+/**
+ * Timeout for an in-process test that ships a multi-chunk transcript (`writeTranscript`
+ * with `padKb` of about 1200).
+ *
+ * The work is real and fixed: generate ~2.4 MB of random words, redact it, zstd it
+ * (~1.4 MB, so two 1 MiB upload chunks) and sit out the upload's bandwidth-pacing sleep
+ * (~200 ms). That is ~0.4 s on a quiet machine, but it is single-threaded CPU, so it
+ * scales with contention: pinned to one core beside 16 busy loops it takes ~4 s, beside
+ * 20 it passes 5 s, which is bun's default test timeout. CI runs this workspace beside
+ * every other workspace's tests on 2 vCPUs, and one run took 6.4 s. The timeout is a
+ * ceiling, not a wait: nothing here polls or sleeps on it, so a healthy run still ends
+ * in well under a second. 60 s leaves ~100x the quiet-machine cost and still fails a
+ * genuine hang.
+ */
+export const MULTI_CHUNK_TEST_TIMEOUT_MS = 60_000;
+
 function randomWords(chars: number): string {
   const out: string[] = [];
   for (let n = 0; n < chars; n += 65_536) {

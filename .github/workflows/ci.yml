@@ -51,8 +51,8 @@ jobs:
       - name: Test
         run: bun run test
 
-  # The three DB-gated suites (packages/db/test/schema.test.ts,
-  # apps/ingest/test/*.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
+  # The DB-gated suites (packages/db schema/oauth-migration, apps/ingest/test/*.db.test.ts,
+  # packages/{oauth,actions}, apps/mcp/test/auth/live.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
   # Their explicit test:db scripts set the opt-in, so this is the only job where
   # they execute.
   # See tasks/P14-014-db-test-isolation.md for why they were never wired up
@@ -112,3 +112,16 @@ jobs:
       # re-running the ~30 non-DB ingest files a second time.
       - name: Test (DB-gated suites)
         run: bun run --cwd packages/db test:db && bun run --cwd apps/ingest test:db
+
+      # The remaining DB-gated suites, each behind its own `test:db` script (which sets
+      # RUN_DB_TESTS=1): packages/oauth (gc.db + concurrency.db: real row locking and the
+      # idle-client GC), packages/actions (locking.db: actor/admin lock ordering) and
+      # apps/mcp (auth/live.db: assertLiveInTx). The in-memory fakes used by the plain
+      # `ci` job serialise transactions and cannot show any of this. The schema was
+      # applied above by `db:deploy`, so Layer 2 / Timescale SQL is exercised too.
+      # These suites delete rows: the service container is the only valid target.
+      - name: Test (oauth, actions, mcp DB-gated)
+        run: |
+          bun run --cwd packages/oauth test:db
+          bun run --cwd packages/actions test:db
+          bun run --cwd apps/mcp test:db

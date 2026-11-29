@@ -421,7 +421,7 @@ jobs:
             require_asset "aiot-${target}"
           done
 
-          for component in web ingest github-app migrations-runner; do
+          for component in web ingest github-app mcp migrations-runner; do
             require_asset "${component}-${TAG}.tar"
             require_asset "${component}-${TAG}.tar.sha256"
             require_asset "sbom-${component}-${TAG}.json"
@@ -458,7 +458,7 @@ jobs:
           fi
 
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          for component in web ingest github-app migrations-runner; do
+          for component in web ingest github-app mcp migrations-runner; do
             for image_tag in "${IMAGE_TAGS[@]}"; do
               image="ghcr.io/${GITHUB_REPOSITORY}/${component}:${image_tag}"
               echo "Verifying ${image}"

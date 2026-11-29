@@ -1,6 +1,7 @@
 'use server';
+import { updateProfile } from '@ai-agents-observability/actions';
 import { currentUser } from '@/lib/auth';
-import { getPrisma } from '@/lib/prisma';
+import { webActionCtx } from '@/lib/web-action-ctx';
 
 export type ProfileUpdateResult = { ok: true } | { ok: false; error: string };
 
@@ -13,27 +14,14 @@ export async function saveProfile(formData: FormData): Promise<ProfileUpdateResu
   const displayName = (formData.get('displayName') as string | null)?.trim() ?? '';
   const email = (formData.get('email') as string | null)?.trim() ?? '';
 
-  if (displayName.length > 120) {
-    return { error: 'Display name must be 120 characters or fewer.', ok: false };
-  }
-
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { error: 'Enter a valid email address.', ok: false };
-  }
-
   try {
-    await getPrisma().user.update({
-      data: {
-        displayName: displayName || null,
-        email: email || null,
-      },
-      where: { id: user.id },
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('Unique constraint') || msg.includes('unique constraint')) {
-      return { error: 'That email is already used by another account.', ok: false };
+    // Email is passed here because this is the web channel; the domain
+    // function refuses it on any other channel.
+    const out = await updateProfile(await webActionCtx(user.id), { displayName, email });
+    if (!out.ok) {
+      return { error: out.message, ok: false };
     }
+  } catch {
     return { error: 'Failed to save. Please try again.', ok: false };
   }
 

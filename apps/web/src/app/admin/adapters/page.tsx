@@ -1,6 +1,7 @@
+import { getAdapterHealthData } from '@ai-agents-observability/queries/page-queries/admin';
 import { ADAPTER_AGENT_TYPES, agentDisplayName } from '@ai-agents-observability/schemas';
 import { Badge, Card, CardEmpty, Cell, PageHeader, Row, Table } from '@/components/ui';
-import { getAllRunsPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
@@ -49,49 +50,8 @@ const BADGE_TONE = {
 export default async function AdaptersPage() {
   await requireOrgAdmin();
 
-  // run-kind-exempt: adapter inventory is about the fleet, not about people —
-  // "which agents are reporting at all" must count a CI runner's sessions too,
-  // or a rollout that only runs in CI reads as an adapter that never shipped.
-  const db = getAllRunsPrisma('adapter inventory counts every run, including CI');
-  const now = new Date();
-  const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  const since7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-  const since30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-
-  const [counts7d, counts24h, crashes7d, lastSeenRows, versionRows] = await Promise.all([
-    db.session.groupBy({
-      _count: { _all: true },
-      by: ['agentType'],
-      where: { startedAt: { gte: since7d } },
-    }),
-    db.session.groupBy({
-      _count: { _all: true },
-      by: ['agentType'],
-      where: { startedAt: { gte: since24h } },
-    }),
-    db.session.groupBy({
-      _count: { _all: true },
-      by: ['agentType'],
-      where: { startedAt: { gte: since7d }, status: 'CRASHED' },
-    }),
-    db.session.groupBy({
-      _max: { startedAt: true },
-      by: ['agentType'],
-    }),
-    // Client version mix (last 30d): which CLI / agent versions are in the field.
-    // COALESCE(agent_version, claude_code_version) — agent_version supersedes the
-    // legacy per-session claude_code_version alias (DESIGN_DOC §5.2).
-    db.$queryRaw<{ agent_type: string; session_count: bigint; version: string | null }[]>`
-      SELECT agent_type,
-             COALESCE(agent_version, claude_code_version) AS version,
-             COUNT(*) AS session_count
-      FROM sessions
-      WHERE started_at >= ${since30d}
-      GROUP BY agent_type, COALESCE(agent_version, claude_code_version)
-      ORDER BY agent_type, session_count DESC
-    `,
-  ]);
+  const { counts24h, counts7d, crashes7d, lastSeenRows, versionRows } =
+    await getAdapterHealthData();
 
   const byAgent = (rows: { _count: { _all: number }; agentType: string }[]) =>
     new Map(rows.map((r) => [r.agentType, r._count._all]));

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -23,17 +23,41 @@ import { AuditAction } from '../src/index';
 
 const CATCHUP_SQL = join(import.meta.dirname, '../sql/migrations/0004_audit_action_catchup.sql');
 
-function valuesInCatchup(): string[] {
-  const sql = readFileSync(CATCHUP_SQL, 'utf8');
-  // Only ALTER statements — the file's comment block names several values in
-  // prose, and matching those would let a value "pass" by being mentioned.
+const PRISMA_MIGRATIONS = join(import.meta.dirname, '../prisma/migrations');
+const INIT_DIR = '20260814000000_init';
+
+function addValues(sql: string): string[] {
+  // Only ALTER statements — comment blocks name several values in prose, and
+  // matching those would let a value "pass" by being mentioned.
   return [...sql.matchAll(/ALTER TYPE "AuditAction" ADD VALUE IF NOT EXISTS '([^']+)';/g)].map(
     (m) => m[1] as string,
   );
 }
 
+/** Post-init Prisma migration files, lexical order (= Prisma's apply order). */
+function postInitMigrationFiles(): string[] {
+  return readdirSync(PRISMA_MIGRATIONS, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name > INIT_DIR)
+    .map((d) => d.name)
+    .sort()
+    .map((name) => join(PRISMA_MIGRATIONS, name, 'migration.sql'));
+}
+
+/** 0004's frozen list, then every post-init Prisma migration's ADD VALUEs. */
+function valuesInCatchup(): string[] {
+  return [
+    ...addValues(readFileSync(CATCHUP_SQL, 'utf8')),
+    ...postInitMigrationFiles().flatMap((f) => addValues(readFileSync(f, 'utf8'))),
+  ];
+}
+
 describe('AuditAction catch-up migration', () => {
-  it('lists every value in the Prisma enum', () => {
+  it('0004 stays frozen: its own list is a prefix of the enum', () => {
+    const own = addValues(readFileSync(CATCHUP_SQL, 'utf8'));
+    expect(Object.keys(AuditAction).slice(0, own.length)).toEqual(own);
+  });
+
+  it('0004 plus every post-init Prisma migration lists every value in the Prisma enum', () => {
     expect(new Set(valuesInCatchup())).toEqual(new Set(Object.keys(AuditAction)));
   });
 
@@ -62,8 +86,12 @@ describe('AuditAction catch-up migration', () => {
     // one. `IF NOT EXISTS` is also what makes the file safe to re-run after a
     // crash mid-transaction, which is the belt-and-braces reason AGENTS.md
     // gives for every file in this layer.
-    const sql = readFileSync(CATCHUP_SQL, 'utf8');
-    const alters = [...sql.matchAll(/^ALTER TYPE .*$/gm)].map((m) => m[0]);
+    //
+    // Covers 0004 AND every post-init Prisma migration: those can also meet a
+    // database that already carries the value (hand-applied, earlier branch).
+    const alters = [CATCHUP_SQL, ...postInitMigrationFiles()].flatMap((f) =>
+      [...readFileSync(f, 'utf8').matchAll(/^ALTER TYPE .*$/gm)].map((m) => m[0]),
+    );
     expect(alters.length).toBeGreaterThan(0);
     expect(alters.filter((s) => !s.includes('IF NOT EXISTS'))).toEqual([]);
   });

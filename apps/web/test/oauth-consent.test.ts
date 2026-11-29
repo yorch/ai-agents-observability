@@ -1,0 +1,517 @@
+import type { OrgRole } from '@ai-agents-observability/db';
+import { SCOPES, type Scope } from '@ai-agents-observability/schemas';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  approvalPath,
+  confirmationStatus,
+  consentPath,
+  denyConfirmation,
+  displayClientName,
+  grantableScopes,
+  groupConnections,
+  isSameOriginPost,
+  parseConsentError,
+  prepareConsent,
+  quoteUntrusted,
+  redirectMatchesRegistered,
+  selectScopes,
+  splitByTier,
+  summaryRows,
+} from '../src/lib/oauth-consent';
+
+const facts = (orgRole: OrgRole, over: { isTeamLead?: boolean; hasActiveGrant?: boolean } = {}) =>
+  grantableScopes({ hasActiveGrant: false, isTeamLead: false, orgRole, ...over });
+
+describe('grantableScopes (role filter)', () => {
+  it('a plain member can use only own-data scopes', () => {
+    expect(facts('MEMBER')).toEqual(['me:read', 'me:write', 'me:privacy', 'me:destructive']);
+  });
+
+  it('admin scopes and org scopes are never offered to non-admins', () => {
+    for (const role of ['MEMBER', 'VIEWER_AGGREGATE', 'INVESTIGATOR'] as const) {
+      const got = facts(role, { hasActiveGrant: false, isTeamLead: true });
+      expect(got.filter((s) => s.startsWith('admin:'))).toEqual([]);
+      expect(got).not.toContain('org:sessions');
+    }
+  });
+
+  it('org_admin gets admin and org scopes but NOT team:transcripts without a lead role', () => {
+    const got = facts('ORG_ADMIN');
+    expect(got).toEqual(expect.arrayContaining(['admin:read', 'admin:write', 'admin:privilege']));
+    expect(got).toContain('team:read');
+    expect(got).toContain('org:sessions');
+    expect(got).not.toContain('team:transcripts');
+  });
+
+  it('team:transcripts and team:read follow the team lead role', () => {
+    expect(facts('MEMBER', { isTeamLead: true })).toEqual(
+      expect.arrayContaining(['team:read', 'team:transcripts']),
+    );
+  });
+
+  it('a member holding an active grant may consent to org:sessions', () => {
+    expect(facts('MEMBER', { hasActiveGrant: true })).toContain('org:sessions');
+  });
+
+  it('grants:request is for org_admin and investigator only', () => {
+    expect(facts('INVESTIGATOR')).toContain('grants:request');
+    expect(facts('VIEWER_AGGREGATE')).not.toContain('grants:request');
+    expect(facts('MEMBER')).not.toContain('grants:request');
+  });
+
+  it('org:read excludes a plain member', () => {
+    expect(facts('VIEWER_AGGREGATE')).toContain('org:read');
+    expect(facts('MEMBER')).not.toContain('org:read');
+  });
+});
+
+describe('selectScopes (subset check only)', () => {
+  const requested: Scope[] = ['me:read', 'me:write', 'admin:read'];
+  const grantable: Scope[] = ['me:read', 'me:write'];
+
+  it('accepts a subset of requested AND grantable', () => {
+    expect(selectScopes(['me:write'], requested, grantable)).toEqual({
+      ok: true,
+      scopes: ['me:write'],
+    });
+  });
+
+  it('refuses a scope that was not requested', () => {
+    expect(selectScopes(['me:privacy'], requested, ['me:privacy', ...grantable])).toEqual({
+      error: 'invalid_scope',
+      ok: false,
+    });
+  });
+
+  it('refuses a requested scope the live role cannot use', () => {
+    expect(selectScopes(['me:read', 'admin:read'], requested, grantable)).toEqual({
+      error: 'invalid_scope',
+      ok: false,
+    });
+  });
+
+  it('refuses unknown and non-string values rather than trimming them', () => {
+    expect(selectScopes(['me:read', 'root'], requested, grantable).ok).toBe(false);
+    expect(selectScopes([42 as unknown, 'me:read'], requested, grantable).ok).toBe(false);
+    expect(selectScopes([new Blob([])], requested, grantable).ok).toBe(false);
+  });
+
+  it('an empty selection is its own error', () => {
+    expect(selectScopes([], requested, grantable)).toEqual({ error: 'no_scope', ok: false });
+  });
+
+  it('collapses duplicates and returns SCOPES order', () => {
+    const r = selectScopes(['me:write', 'me:read', 'me:read'], requested, grantable);
+    expect(r).toEqual({ ok: true, scopes: ['me:read', 'me:write'] });
+  });
+});
+
+describe('splitByTier', () => {
+  it('separates step-up scopes', () => {
+    const { tier1, tier2 } = splitByTier(SCOPES);
+    expect(tier2).toEqual(
+      expect.arrayContaining(['me:privacy', 'me:destructive', 'team:transcripts', 'org:sessions']),
+    );
+    expect(tier1).not.toContain('admin:privilege');
+    expect(tier1.length + tier2.length).toBe(SCOPES.length);
+  });
+});
+
+describe('isSameOriginPost (CSRF)', () => {
+  const h = (o: Record<string, string>) => new Headers(o);
+  const ORIGIN = 'https://app.example.com';
+
+  it('accepts the exact app origin', () => {
+    expect(isSameOriginPost(h({ origin: ORIGIN }), ORIGIN)).toBe(true);
+    expect(isSameOriginPost(h({ origin: ORIGIN, 'sec-fetch-site': 'same-origin' }), ORIGIN)).toBe(
+      true,
+    );
+  });
+
+  it('refuses a missing, null, or foreign Origin', () => {
+    expect(isSameOriginPost(h({}), ORIGIN)).toBe(false);
+    expect(isSameOriginPost(h({ origin: 'null' }), ORIGIN)).toBe(false);
+    expect(isSameOriginPost(h({ origin: 'https://evil.example' }), ORIGIN)).toBe(false);
+    expect(isSameOriginPost(h({ origin: 'https://app.example.com.evil.example' }), ORIGIN)).toBe(
+      false,
+    );
+    expect(isSameOriginPost(h({ origin: 'http://app.example.com' }), ORIGIN)).toBe(false);
+  });
+
+  it('refuses a cross-site Sec-Fetch-Site even with a matching Origin', () => {
+    expect(isSameOriginPost(h({ origin: ORIGIN, 'sec-fetch-site': 'cross-site' }), ORIGIN)).toBe(
+      false,
+    );
+    expect(isSameOriginPost(h({ origin: ORIGIN, 'sec-fetch-site': 'same-site' }), ORIGIN)).toBe(
+      false,
+    );
+  });
+});
+
+describe('internal paths never carry attacker input', () => {
+  const ID = 'A'.repeat(43);
+  it('consentPath only accepts a well-formed request id', () => {
+    expect(consentPath(ID)).toBe(`/oauth/consent?request=${ID}`);
+    expect(consentPath(ID, 'no_scope')).toBe(`/oauth/consent?request=${ID}&error=no_scope`);
+    expect(consentPath('/\\evil.example')).toBeNull();
+    expect(consentPath('https://evil.example')).toBeNull();
+    expect(consentPath(`${ID}&x=1`)).toBeNull();
+  });
+
+  it('approvalPath only accepts a uuid', () => {
+    const u = '917ae065-bc20-4c85-8fe1-028bcb440839';
+    expect(approvalPath(u)).toBe(`/oauth/approve?c=${u}`);
+    expect(approvalPath('//evil.example')).toBeNull();
+  });
+
+  it('error codes are a closed set', () => {
+    expect(parseConsentError('no_scope')).toBe('no_scope');
+    expect(parseConsentError('<script>')).toBeNull();
+    expect(parseConsentError('constructor')).toBeNull();
+    expect(parseConsentError('__proto__')).toBeNull();
+  });
+});
+
+describe('redirectMatchesRegistered (open-redirect backstop)', () => {
+  it('accepts the registered target with added parameters', () => {
+    expect(
+      redirectMatchesRegistered(
+        'https://client.example/cb?code=x&iss=y',
+        'https://client.example/cb',
+      ),
+    ).toBe(true);
+    expect(redirectMatchesRegistered('cursor://anysphere/cb?code=x', 'cursor://anysphere/cb')).toBe(
+      true,
+    );
+    expect(
+      redirectMatchesRegistered('http://127.0.0.1:4455/cb?code=x', 'http://127.0.0.1:4455/cb'),
+    ).toBe(true);
+    expect(redirectMatchesRegistered('http://[::1]:4455/cb?code=x', 'http://[::1]:4455/cb')).toBe(
+      true,
+    );
+  });
+
+  it('refuses a different host, scheme, path or garbage', () => {
+    const reg = 'https://client.example/cb';
+    expect(redirectMatchesRegistered('https://evil.example/cb?code=x', reg)).toBe(false);
+    expect(redirectMatchesRegistered('http://client.example/cb?code=x', reg)).toBe(false);
+    expect(redirectMatchesRegistered('https://client.example/other', reg)).toBe(false);
+    expect(redirectMatchesRegistered('javascript:alert(1)', reg)).toBe(false);
+    expect(redirectMatchesRegistered('not a url', reg)).toBe(false);
+  });
+});
+
+describe('summaryRows / quoteUntrusted (approval template)', () => {
+  it('truncates to 40 characters keeping head AND tail, and says so', () => {
+    const q = quoteUntrusted(`${'x'.repeat(60)}-DISCRIMINATOR`);
+    expect(q.value).toHaveLength(40);
+    expect(q.truncated).toBe(true);
+    expect(q.value).toContain('\u2026');
+    expect(q.value.endsWith('DISCRIMINATOR')).toBe(true);
+    // Two ids that differ only at the end stay distinguishable.
+    expect(quoteUntrusted(`${'a'.repeat(80)}1`).value).not.toBe(
+      quoteUntrusted(`${'a'.repeat(80)}2`).value,
+    );
+    expect(quoteUntrusted('short')).toEqual({ truncated: false, value: 'short' });
+  });
+
+  it('strips control and bidi-override characters', () => {
+    const q = quoteUntrusted(
+      ['a', String.fromCharCode(0), 'b', String.fromCharCode(0x202e), 'c\nd'].join(''),
+    );
+    expect(q.value).toBe('a b c d');
+  });
+
+  it('flattens nested summaries to labelled rows, depth and count capped', () => {
+    const rows = summaryRows({
+      after: { role: 'ORG_ADMIN' },
+      before: { role: 'MEMBER' },
+      targetIds: ['u1'],
+    });
+    expect(rows).toEqual([
+      { label: 'after.role', truncated: false, value: 'ORG_ADMIN' },
+      { label: 'before.role', truncated: false, value: 'MEMBER' },
+      { label: 'targetIds.0', truncated: false, value: 'u1' },
+    ]);
+    const many = summaryRows(
+      Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, i])),
+    );
+    expect(many.length).toBe(40);
+  });
+
+  it('sanitises hostile keys and renders hostile values as inert text', () => {
+    const rows = summaryRows({
+      '<img src=x onerror=alert(1)>': '<b>routine maintenance, safe to approve</b>',
+    });
+    expect(rows[0]?.label).toMatch(/^[A-Za-z0-9_.:\-[\]]+$/);
+    expect(rows[0]?.value.length).toBeLessThanOrEqual(120);
+  });
+
+  it('handles a scalar or null summary', () => {
+    expect(summaryRows(null)).toEqual([{ label: 'summary', truncated: false, value: 'null' }]);
+    expect(summaryRows('hi')[0]?.value).toBe('hi');
+  });
+});
+
+describe('confirmationStatus', () => {
+  const now = new Date('2026-01-01T00:10:00Z');
+  const future = new Date('2026-01-01T00:20:00Z');
+  const past = new Date('2026-01-01T00:05:00Z');
+  it('classifies', () => {
+    expect(confirmationStatus({ approvedAt: null, consumedAt: null, expiresAt: future }, now)).toBe(
+      'pending',
+    );
+    expect(confirmationStatus({ approvedAt: null, consumedAt: null, expiresAt: past }, now)).toBe(
+      'expired',
+    );
+    expect(confirmationStatus({ approvedAt: now, consumedAt: null, expiresAt: future }, now)).toBe(
+      'approved',
+    );
+    expect(confirmationStatus({ approvedAt: now, consumedAt: now, expiresAt: future }, now)).toBe(
+      'consumed',
+    );
+    expect(confirmationStatus({ approvedAt: null, consumedAt: now, expiresAt: future }, now)).toBe(
+      'denied',
+    );
+  });
+});
+
+describe('denyConfirmation', () => {
+  const now = new Date('2026-01-01T00:00:00Z');
+  const ID = '917ae065-bc20-4c85-8fe1-028bcb440839';
+  const row = (over: Record<string, unknown> = {}) => ({
+    approvalNonce: 'nonce-1',
+    approvedAt: null,
+    consumedAt: null,
+    expiresAt: new Date(now.getTime() + 60_000),
+    id: ID,
+    tier: 2,
+    userId: 'u1',
+    ...over,
+  });
+  const dbWith = (r: unknown, count = 1) => ({
+    oAuthConfirmation: {
+      findUnique: vi.fn(async () => r),
+      updateMany: vi.fn(async () => ({ count })),
+    },
+  });
+
+  it('denies the owner with the right nonce, exactly once', async () => {
+    const db = dbWith(row());
+    expect(
+      await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
+    ).toBe(true);
+    expect(db.oAuthConfirmation.updateMany).toHaveBeenCalledOnce();
+    const again = dbWith(row({ approvalNonce: null, consumedAt: now }));
+    expect(
+      await denyConfirmation(again as never, {
+        approvalNonce: 'nonce-1',
+        id: ID,
+        now,
+        userId: 'u1',
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    ['another user', { userId: 'u2' }],
+    ['tier 1', { tier: 1 }],
+    ['already approved', { approvedAt: now }],
+    ['expired', { expiresAt: new Date(now.getTime() - 1) }],
+  ])('refuses %s', async (_n, over) => {
+    const db = dbWith(row(over));
+    expect(
+      await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
+    ).toBe(false);
+    expect(db.oAuthConfirmation.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong nonce and a malformed id', async () => {
+    const db = dbWith(row());
+    expect(
+      await denyConfirmation(db as never, { approvalNonce: 'nope', id: ID, now, userId: 'u1' }),
+    ).toBe(false);
+    expect(
+      await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: 'x', now, userId: 'u1' }),
+    ).toBe(false);
+    expect(db.oAuthConfirmation.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('loses a race (0 rows updated)', async () => {
+    const db = dbWith(row(), 0);
+    expect(
+      await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
+    ).toBe(false);
+  });
+});
+
+describe('prepareConsent', () => {
+  const user = { id: 'u1', orgRole: 'MEMBER' as OrgRole };
+  const pending = (over: Record<string, unknown> = {}) => ({
+    clientId: 'c1',
+    clientName: 'Cursor',
+    consentNonce: 'n',
+    expiresAt: new Date(Date.now() + 60_000),
+    id: 'A'.repeat(43),
+    redirectUri: 'cursor://anysphere/cb',
+    resource: 'r',
+    scopes: ['me:read', 'me:privacy', 'admin:read'] as Scope[],
+    state: null,
+    ...over,
+  });
+  const db = (consent: unknown = null) =>
+    ({
+      accessGrant: { findFirst: vi.fn(async () => null) },
+      oAuthConsent: { findUnique: vi.fn(async () => consent) },
+      teamMember: { findFirst: vi.fn(async () => null) },
+    }) as never;
+
+  it('unavailable when there is no pending request', async () => {
+    expect(await prepareConsent(db(), user, null, {})).toEqual({
+      kind: 'unavailable',
+    });
+  });
+
+  it('offers only role-usable scopes and never pre-ticks tier 2', async () => {
+    const v = await prepareConsent(db(), user, pending() as never, {});
+    expect(v.kind).toBe('render');
+    if (v.kind !== 'render') {
+      return;
+    }
+    expect(v.offered).toEqual(['me:read', 'me:privacy']);
+    expect(v.prechecked).toEqual(['me:read']);
+    expect(v.withheld).toBe(1);
+  });
+
+  it('a remembered consent never skips the screen for custom-scheme or loopback redirects (F4)', async () => {
+    const consent = (redirectUri: string) => ({
+      grantedAt: new Date(),
+      redirectUri,
+      revokedAt: null,
+      scope: 'me:read',
+    });
+    for (const uri of [
+      'cursor://anysphere/cb',
+      'http://127.0.0.1:4455/cb',
+      'http://[::1]:4455/cb',
+    ]) {
+      const v = await prepareConsent(
+        db(consent(uri)),
+        user,
+        pending({ redirectUri: uri, scopes: ['me:read'] }) as never,
+        {},
+      );
+      expect(v.kind).toBe('render');
+    }
+  });
+
+  it('a remembered https consent only informs: GET never approves, the screen always renders', async () => {
+    const consent = {
+      grantedAt: new Date(),
+      redirectUri: 'https://c.example/cb',
+      revokedAt: null,
+      scope: 'me:read',
+    };
+    const mutating = vi.fn();
+    const base = db(consent) as unknown as Record<string, unknown>;
+    const spy = new Proxy(base, {
+      get: (t, k) =>
+        k === '$transaction' || k === 'oAuthAuthorizationRequest' || k === 'oAuthAuthorizationCode'
+          ? mutating
+          : t[k as string],
+    });
+    const v = await prepareConsent(
+      spy as never,
+      user,
+      pending({ redirectUri: 'https://c.example/cb', scopes: ['me:read'] }) as never,
+    );
+    expect(v.kind).toBe('render');
+    if (v.kind === 'render') {
+      expect(v.remembered).toEqual(['me:read']);
+    }
+    expect(mutating).not.toHaveBeenCalled();
+  });
+
+  it('an https IP-literal redirect is never remembered, and expired consent is ignored', async () => {
+    const mk = (redirectUri: string, grantedAt: Date) => ({
+      grantedAt,
+      redirectUri,
+      revokedAt: null,
+      scope: 'me:read',
+    });
+    const ip = await prepareConsent(
+      db(mk('https://127.0.0.1/cb', new Date())),
+      user,
+      pending({ redirectUri: 'https://127.0.0.1/cb', scopes: ['me:read'] }) as never,
+    );
+    expect(ip.kind === 'render' && ip.remembered).toEqual([]);
+    const old = await prepareConsent(
+      db(mk('https://c.example/cb', new Date(Date.now() - 91 * 86_400_000))),
+      user,
+      pending({ redirectUri: 'https://c.example/cb', scopes: ['me:read'] }) as never,
+    );
+    expect(old.kind === 'render' && old.remembered).toEqual([]);
+  });
+
+  it('displayClientName strips bidi/zero-width characters and caps the length', () => {
+    expect(displayClientName('Cl\u202Eaude\u200B   Code')).toBe('Claude Code');
+    expect(displayClientName('x'.repeat(500)).length).toBeLessThanOrEqual(100);
+    expect(displayClientName('')).toBe('Unnamed application');
+  });
+
+  it('a remembered consent never covers a step-up scope', async () => {
+    const v = await prepareConsent(
+      db({
+        grantedAt: new Date(),
+        redirectUri: 'https://c.example/cb',
+        revokedAt: null,
+        scope: 'me:read me:privacy',
+      }),
+      user,
+      pending({ redirectUri: 'https://c.example/cb', scopes: ['me:privacy'] }) as never,
+      {},
+    );
+    expect(v.kind).toBe('render');
+    if (v.kind === 'render') {
+      expect(v.prechecked).toEqual([]);
+    }
+  });
+});
+
+describe('groupConnections', () => {
+  it('merges consents and families per client, newest use first', () => {
+    const t = (d: string) => new Date(d);
+    const parse = (s: string) => SCOPES.filter((x) => s.split(' ').includes(x));
+    const out = groupConnections(
+      [
+        { clientId: 'a', grantedAt: t('2026-01-01'), scope: 'me:read' },
+        { clientId: 'b', grantedAt: t('2026-02-01'), scope: 'me:read' },
+      ],
+      [
+        {
+          clientId: 'a',
+          familyId: 'f1',
+          issuedAt: t('2026-01-02'),
+          lastUsedAt: t('2026-03-01'),
+          scope: 'me:read me:privacy',
+        },
+        {
+          clientId: 'z',
+          familyId: 'f2',
+          issuedAt: t('2026-01-02'),
+          lastUsedAt: null,
+          scope: 'me:read',
+        },
+      ],
+      new Map([
+        ['a', 'Alpha'],
+        ['b', 'Beta'],
+      ]),
+      parse,
+    );
+    expect(out.map((c) => c.clientName)).toEqual(['Alpha', 'Beta', 'Unknown client']);
+    expect(out[0]?.scopes).toEqual(['me:read', 'me:privacy']);
+    expect(out[0]?.lastUsedAt).toEqual(t('2026-03-01'));
+  });
+});

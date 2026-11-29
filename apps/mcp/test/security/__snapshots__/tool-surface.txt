@@ -1,0 +1,63 @@
+me_get_profile | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_get_usage_summary | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_list_sessions | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_get_session | read | tier=1 | access=owner | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_get_session_transcript | read | tier=1 | access=owner | scopes=[me:read] | bypass=[] | audit=none:- | rate=transcript/65536 | hints=readOnlyHint,idempotentHint
+me_search_transcripts | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+me_get_insights | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+me_get_trends | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+me_get_report | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+me_list_pull_requests | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_get_pull_request | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_get_audit_log | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_get_privacy_settings | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_list_cli_tokens | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+me_update_profile | write | tier=1 | access=any | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=idempotentHint
+me_submit_session_feedback | write | tier=1 | access=owner | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=idempotentHint
+me_link_session_pull_request | write | tier=1 | access=owner | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=idempotentHint
+me_unlink_session_pull_request | write | tier=1 | access=owner | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=destructiveHint,idempotentHint
+me_update_privacy_settings | write | tier=2 | access=any | scopes=[me:privacy] | bypass=[] | audit=in_tx:PRIVACY_POLICY_CHANGED | rate=write/102400 | hints=idempotentHint
+me_share_session | write | tier=2 | access=owner | scopes=[me:privacy] | bypass=[] | audit=in_tx:GRANT_APPROVED | rate=write/102400 | hints=
+me_revoke_session_share | write | tier=2 | access=owner | scopes=[me:privacy] | bypass=[] | audit=in_tx:GRANT_REVOKED | rate=write/102400 | hints=destructiveHint,idempotentHint
+me_revoke_cli_token | write | tier=2 | access=owner | scopes=[me:destructive] | bypass=[] | audit=in_tx:HOOK_TOKEN_REVOKED | rate=write/102400 | hints=destructiveHint,idempotentHint
+me_request_account_deletion | write | tier=2 | access=any | scopes=[me:destructive] | bypass=[] | audit=in_tx:DELETE_REQUEST | rate=write/102400 | hints=destructiveHint,idempotentHint
+team_list | read | tier=1 | access=lead | scopes=[team:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+team_get_overview | read | tier=1 | access=lead | scopes=[team:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+team_get_metrics | read | tier=1 | access=lead | scopes=[team:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+team_get_trends | read | tier=1 | access=lead | scopes=[team:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+team_get_report | read | tier=1 | access=lead | scopes=[team:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+team_get_roster | read | tier=1 | access=lead | scopes=[team:read] | bypass=[org:sessions] | audit=before_read:EXPORT_TEAM | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+team_list_sessions | read | tier=1 | access=lead | scopes=[team:read] | bypass=[org:sessions] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+team_get_member | read | tier=1 | access=lead | scopes=[team:read] | bypass=[org:sessions] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+team_get_session | read | tier=1 | access=lead | scopes=[team:read] | bypass=[org:sessions] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+team_get_member_session_transcript | read | tier=2 | access=lead_strict | scopes=[team:transcripts] | bypass=[] | audit=before_read:VIEW_TRANSCRIPT | rate=transcript/65536 | hints=readOnlyHint,idempotentHint
+team_list_active_sessions | read | tier=1 | access=lead | scopes=[team:read] | bypass=[org:sessions] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+org_get_overview | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_get_metrics | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_get_report | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_list_teams | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+org_simulate_model_routing | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_search_sessions | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_search_transcripts | read | tier=2 | access=viewer | scopes=[org:read org:sessions] | bypass=[] | audit=before_read:VIEW_TRANSCRIPT | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_get_session | read | tier=2 | access=org_session | scopes=[org:sessions] | bypass=[] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+org_compare_sessions | read | tier=2 | access=org_session | scopes=[org:sessions] | bypass=[] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+org_get_session_transcript | read | tier=2 | access=org_session | scopes=[org:sessions] | bypass=[] | audit=before_read:VIEW_TRANSCRIPT | rate=transcript/65536 | hints=readOnlyHint,idempotentHint
+grants_list_mine | read | tier=1 | access=requester | scopes=[grants:request] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+grants_request | write | tier=1 | access=requester | scopes=[grants:request] | bypass=[] | audit=in_tx:GRANT_REQUESTED | rate=write/102400 | hints=
+admin_get_settings | read | tier=1 | access=admin | scopes=[admin:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
+admin_set_alert_rule_enabled | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ALERT_RULE_CHANGED | rate=write/102400 | hints=idempotentHint | dynamic: nonsecurity=[admin:write]/t1 security=[admin:write admin:privilege]/t2
+admin_update_budget_threshold | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ALERT_RULE_CHANGED | rate=write/102400 | hints=idempotentHint | dynamic: nonsecurity=[admin:write]/t1 security=[admin:write admin:privilege]/t2
+admin_acknowledge_alert | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ALERT_ACKNOWLEDGED | rate=write/102400 | hints=idempotentHint | dynamic: nonsecurity=[admin:write]/t1 security=[admin:write admin:privilege]/t2
+admin_silence_alert_rule | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ALERT_SILENCED | rate=write/102400 | hints=idempotentHint | dynamic: nonsecurity=[admin:write]/t1 security=[admin:write admin:privilege]/t2
+admin_unsilence_alert_rule | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ALERT_RULE_CHANGED | rate=write/102400 | hints=idempotentHint
+admin_set_model_policy | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:MODEL_POLICY_CHANGED | rate=write/102400 | hints=idempotentHint
+admin_update_job_config | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ADMIN_JOB_CONFIG_CHANGED | rate=write/102400 | hints=idempotentHint | dynamic: nonsecurity=[admin:write]/t1 security=[admin:write]/t1
+admin_trigger_job | write | tier=1 | access=admin | scopes=[admin:write] | bypass=[] | audit=in_tx:ADMIN_JOB_TRIGGERED | rate=write/102400 | hints= | dynamic: nonsecurity=[admin:write]/t1 security=[admin:write]/t1
+admin_add_alert_channel | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:ALERT_CHANNEL_CHANGED | rate=write/102400 | hints=
+admin_set_alert_channel_enabled | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:ALERT_CHANNEL_CHANGED | rate=write/102400 | hints=idempotentHint
+admin_delete_alert_channel | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:ALERT_CHANNEL_CHANGED | rate=write/102400 | hints=destructiveHint,idempotentHint
+admin_set_org_role | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:ROLE_GRANT | rate=write/102400 | hints=idempotentHint
+admin_set_team_role | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:ROLE_GRANT | rate=write/102400 | hints=idempotentHint
+admin_approve_grants | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:GRANT_APPROVED | rate=write/102400 | hints=idempotentHint
+admin_revoke_grant | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:GRANT_REVOKED | rate=write/102400 | hints=destructiveHint,idempotentHint
+admin_set_team_retention | write | tier=2 | access=admin | scopes=[admin:privilege] | bypass=[] | audit=in_tx:RETENTION_OVERRIDE_CHANGED | rate=write/102400 | hints=destructiveHint,idempotentHint

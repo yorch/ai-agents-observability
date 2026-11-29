@@ -463,3 +463,19 @@ Six product features selected from the business-value assessment, implemented an
 **E3** adds a prompt pattern mining page at `/org/prompts` that clusters user prompts by intent (10-intent taxonomy matched via Postgres full-text search) and shows session reach, cost, and friction per cluster. The query drives from `interactive_sessions` with `EXISTS` subqueries so cost/friction are per-session, not multiplied by matching prompt rows. Same trust model as `/org/knowledge`: aggregate, visibility-scoped, small-n suppressed, no conversation content shown.
 
 **E4** adds a real-time SSE endpoint at `/api/team/[slug]/sessions/stream` that polls the DB every 3s for `status='ACTIVE'` sessions and streams snapshots to team leads. The client component (`ActiveSessionStream`) uses `EventSource` with a circuit breaker (5 consecutive errors → close + 10s back-off) to prevent 403/500 reconnect storms. Stream start is audit-logged with `VIEW_SESSION` and `targetTeamId`.
+
+---
+
+## Phase 16 (continued) — MCP server
+
+The MCP workstream: an MCP endpoint and OAuth 2.1 authorization server (`apps/mcp`), with
+the read, decision and write logic it shares with web extracted into `packages/*`. Built on
+the `P16` numbering after the v2.3.0 features above; design in
+[`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md). All rows are `review` until the MCP PR merges.
+
+| ID | Title | Status | Owner | Est | Depends on |
+|---|---|---|---|---|---|
+| [P16-001](./P16-001-mcp-oauth-authorization-server.md) | MCP OAuth 2.1 authorization server (apps/mcp oauth + packages/oauth) | review | claude | L | P1-014, P1-016 |
+| [P16-002](./P16-002-mcp-server-core-and-pipeline.md) | MCP server core, transport and tool pipeline | review | claude | L | P16-001 |
+| [P16-003](./P16-003-shared-packages-extraction.md) | Extract shared queries, access, actions and schemas packages | review | claude | XL | P16-001 |
+| [P16-004](./P16-004-mcp-tool-catalogue-and-docs.md) | MCP tool catalogue (63 tools), capability manifest, and docs | review | claude | L | P16-002, P16-003 |

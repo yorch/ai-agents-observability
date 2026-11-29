@@ -1,3 +1,4 @@
+import { listAccessGrants } from '@ai-agents-observability/queries/page-queries/admin';
 import {
   ActionForm,
   Badge,
@@ -11,7 +12,7 @@ import {
 } from '@/components/ui';
 import { fmtDateTime } from '@/lib/fmt';
 import { isGrantExpiringSoon } from '@/lib/grant-policy';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { approveAllPending, approveGrant, revokeGrant } from './actions';
 
@@ -68,6 +69,7 @@ function HoursInput({ id }: { id: string }) {
         type="number"
         name="hours"
         min={1}
+        max={720}
         placeholder="48"
         className="w-20 text-right"
       />
@@ -122,10 +124,7 @@ function GrantCard({ g }: { g: Grant }) {
 export default async function AccessGrantsPage() {
   await requireOrgAdmin();
 
-  const grants = await getPrisma().accessGrant.findMany({
-    orderBy: { requestedAt: 'desc' },
-    take: 100,
-  });
+  const grants = await listAccessGrants();
 
   const pending = grants.filter((g) => status(g) === 'pending');
   const rest = grants.filter((g) => status(g) !== 'pending');

@@ -38,7 +38,7 @@ permissions:
 jobs:
   # The only per-repo edit: the publishable components. migrations-runner is a
   # one-shot job image (prisma migrate deploy + SQL); web is Next (node runtime),
-  # ingest/github-app are bun services.
+  # ingest/github-app/mcp are bun services.
   setup:
     runs-on: ubuntu-latest
     outputs:
@@ -50,6 +50,7 @@ jobs:
             {"component":"web","dockerfile":"apps/web/Dockerfile"},
             {"component":"ingest","dockerfile":"apps/ingest/Dockerfile"},
             {"component":"github-app","dockerfile":"apps/github-app/Dockerfile"},
+            {"component":"mcp","dockerfile":"apps/mcp/Dockerfile"},
             {"component":"migrations-runner","dockerfile":"infra/migrations-runner/Dockerfile"}
           ]}' | tr -d '\n')
           echo "matrix=${MATRIX}" >> "${GITHUB_OUTPUT}"

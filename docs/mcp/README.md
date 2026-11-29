@@ -1,0 +1,186 @@
+# The MCP server
+
+The MCP server lets an AI client (an assistant, an IDE, a CLI that speaks the Model
+Context Protocol) read and, where you are allowed, change data in this observability
+stack on your behalf. It exposes the same capabilities as the web app, through tools,
+and enforces the same role rules. Every call is checked against the scopes you granted
+and your role at the moment of the call, and audit-logged.
+
+It is a separate service on its own hostname. Its design is in
+[`DESIGN.md`](DESIGN.md); the operator setup is in [`../deploy/mcp.md`](../deploy/mcp.md).
+
+## Connecting a client
+
+1. In your client, add a remote MCP server with the URL `https://<mcp host>/mcp`
+   (ask your operator for the host). Clients that support remote MCP with OAuth discover
+   the rest automatically.
+2. The client registers itself with the server and opens a browser window.
+3. Sign in to the web app if you are not already signed in (GitHub or your password
+   login, whichever your install uses).
+4. The **consent screen** appears (see below). Review it and choose **Allow** or **Deny**.
+5. The browser returns you to the client, which now holds a short-lived access token.
+
+Access tokens last 10 minutes and refresh silently. Refresh tokens last up to 30 days of
+inactivity, with absolute caps described under "Scopes and tiers".
+
+**Refresh tokens are strictly single use.** Every refresh returns a NEW refresh token and
+the old one dies. If a rotated token is ever presented a second time, at any time and from
+anywhere, the server treats it as theft: it revokes the whole connection (every token of
+that family) and records a security audit event (`MCP_TOKEN_REUSE_DETECTED`). There is no
+grace window. The cost is on the client: it must **persist the new refresh token before it
+uses it**, and several processes must not share one credential file and refresh
+concurrently. A client that loses a refresh response to a network error and retries with
+the same, already-rotated token will revoke its own connection and the user must
+authorize again.
+
+### What the consent screen shows
+
+- The **client name**, labelled as an unverified application. The name is self-asserted
+  by the client; the server cannot verify it.
+- The **redirect host**: where the browser will return you after approval.
+- Your **identity** (the web account you are signed in as).
+- Each **requested scope** in plain language, with a tier badge. Scopes your role can
+  never use are not offered at all.
+- Step-up scopes (tier 2) are **unticked** by default and carry a warning.
+
+Approval is per user and per client. If the client redirects to a loopback address
+(`127.0.0.1` or `[::1]`) or to a custom app scheme, the screen is shown every time,
+because a local app can claim the same scheme. For `https` clients you approved before,
+the screen pre-ticks the scopes you granted, but you always click Approve: nothing is
+approved by simply visiting a link. A remembered approval expires after 90 days.
+
+### Redirect addresses
+
+Clients must use `http://127.0.0.1:<port>/…` or `http://[::1]:<port>/…` for local
+callbacks. **`http://localhost` is rejected** at registration; this is the RFC 8252
+recommendation, which avoids name-resolution ambiguity.
+
+## Scopes and tiers
+
+Scopes are an upper bound. A scope never grants more than your role allows, and your
+role is checked on every call.
+
+| Scope | Tier | What it allows (in addition to your role) |
+|---|---|---|
+| `me:read` | 1 | Read your own sessions, usage, settings, audit log, PRs |
+| `me:write` | 1 | Reversible changes to your own data: display name, feedback, PR links |
+| `me:privacy` | 2 | Change privacy settings; share or revoke a session share |
+| `me:destructive` | 2 | Revoke a CLI token; request deletion of your account data |
+| `team:read` | 1 | Aggregates for teams you lead |
+| `team:transcripts` | 2 | Read a team member's transcript, only if you lead the team and they opted in |
+| `org:read` | 1 | Organisation-wide aggregates |
+| `org:sessions` | 2 | Read another user's session detail and transcript, where your role or an access grant allows |
+| `grants:request` | 1 | List your access grants and request one |
+| `admin:read` | 1 | Read admin settings |
+| `admin:write` | 1 | Reversible, non-security admin configuration |
+| `admin:privilege` | 2 | Roles, grant approval and revocation, retention, alert channels, security-control alert rules |
+
+**Tier 1** scopes are ordinary: the screen pre-ticks what you approved before (you still click Approve).
+
+**Tier 2** scopes are step-up: never remembered, so every new authorization asks again.
+Their tokens expire faster, and their refresh families are capped at **8 hours**
+absolute. Tier-2 **writes** also need approval in the web app (below). Tier-2 **reads**
+(transcripts and other people's sessions) do not need per-call approval; they rely on the
+scope, your live role, a short token lifetime, and an audit row for each open.
+
+A deployment with an allowed GitHub organisation caps refresh families at **30 days**
+absolute, because membership is not re-checked after sign-in. Otherwise the cap is 90
+days.
+
+Scopes you did not consent to are never granted, and `admin:*` scopes are offered only to
+organisation admins.
+
+## Web approval for sensitive writes
+
+Some writes are sensitive enough that a client cannot complete them alone, even if the
+client, or the assistant driving it, asks. For these:
+
+1. The client previews the change. The server responds with the preview and an
+   **approval link** on your web app.
+2. Open the link in the browser where you are signed in to the web app as the same user.
+   The page shows a fixed summary: the tool, the target identifiers, and the before and
+   after values in quotes (truncated). Free text such as names is shown as data and is
+   never written as instructions.
+3. Click **Approve** (or **Deny**). Approval lasts **10 minutes**.
+4. Return to the client and ask it to confirm. The write happens only then, and only once.
+
+Tier-2 writes include changing privacy settings, sharing sessions, revoking CLI tokens,
+requesting account deletion, managing alert channels, changing roles, and changing
+security-control alert rules. The client cannot approve on your behalf: the approval
+page requires your web session, not the client's token.
+
+Replayed refresh tokens or authorization codes revoke the whole token family and now alert admins: the `mcp_token_reuse` security alert rule (enabled by default) fires on `MCP_TOKEN_REUSE_DETECTED` audit rows, and disabling or loosening it is tier 2.
+
+Tier-1 writes (for example, a display name or feedback) need only the client's
+confirmation step: the preview must be confirmed once, with an exact match of the change
+you saw.
+
+## Revoking a connection
+
+Open **Settings → Connections** in the web app (`/me/settings/connections`). Each connected
+client is listed with its scopes and when it was last used. **Revoke** ends that client's
+access immediately: its access tokens stop working on the next call, and it cannot refresh.
+Revocation is recorded in your audit log.
+
+Deactivating your account, or a change to your role, also takes effect on the next call
+without waiting for a token to expire.
+
+## Tool groups
+
+The server exposes 63 tools (the catalogue is in `packages/schemas/src/mcp/tools/`). Each
+tool is available only if your scopes and role allow it; the client lists only what you
+can call.
+
+| Group | Tools | Covers |
+|---|---|---|
+| `me_*` | 23 | Your profile, usage, sessions and transcripts, search, insights, trends, reports, PRs, audit log, privacy, CLI tokens; writes for profile, feedback, PR links, privacy, sharing, token revocation, deletion request |
+| `team_*` | 11 | Team roster, overview, metrics, trends, reports, sessions, member transcripts (tier 2) |
+| `org_*` | 10 | Organisation overview, metrics, reports, teams, routing simulation, session search and detail, transcript search (tier 2) |
+| `grants_*` | 2 | List your access grants; request one |
+| `admin_*` | 17 | Settings, alert rules and channels, budgets, model policy, jobs, roles, team retention; the sensitive writes are tier 2 |
+
+Hook-token minting is not available through MCP, and neither is changing your email
+address, password, or sign-in method.
+
+## Security model
+
+- **Authentication.** OAuth 2.1 with PKCE (S256 only) for public clients. No client
+  secrets. Tokens are bound to the MCP server as their only audience and are never passed
+  on to other services.
+- **Authorization.** Scope (an upper bound) and live role (checked per call and again
+  inside every write). Role changes and deactivation take effect immediately.
+- **Writes.** Single-use confirmation tokens bind a write to the exact change you previewed.
+  Tier-2 writes also need web approval. Each write is audited in the same transaction.
+- **Reads of sensitive content.** Transcript and other-user reads are audited before the
+  data is returned. If the audit cannot be written, no data is returned.
+- **Untrusted content.** Recorded text (transcripts, titles, names, paths, notes) is
+  marked as data in every response and fenced, so instructions inside it are not treated as
+  instructions. This reduces the risk of prompt injection; it does not eliminate it.
+- **Revocation.** Connections can be revoked at any time. Presenting an already-rotated
+  refresh token again (strict rotation, no grace window) revokes the whole family and is
+  audited as `MCP_TOKEN_REUSE_DETECTED`.
+- **Logs.** Tokens, codes and verifiers are never logged.
+
+## Known limitations
+
+- **One replica.** The server keeps MCP sessions in memory. A restart ends sessions;
+  clients reconnect and start a new session. Pending approvals survive a restart, because
+  they are stored in the database.
+- **Rate limits and the transcript-search daily cap are per process.** They reset on restart.
+- **No Client ID Metadata Documents.** Clients register dynamically; the server cannot verify
+  a client's identity beyond what the consent screen shows.
+- **Residual DNS risk for alert channels.** When an admin adds a Slack or email channel,
+  the host is resolved and checked for public addresses, and then the request is made, which
+  resolves the host again. A DNS answer that changes between the two lookups could point a
+  channel at an internal address. Admin-only alert channels are tier 2 and are restricted to
+  specific sinks; this is a residual risk, not a closed one.
+- **Reversible writes can be steered.** A model holding `me:write` or `admin:write` can be
+  led by injected content to make reversible changes (feedback, PR links, display name,
+  non-security configuration). Tier-2 writes are not reachable this way.
+- **Tier-2 reads have no per-call approval.** A client holding `team:transcripts` or
+  `org:sessions` can read what your role allows during the token's lifetime. Keep those
+  scopes off unless you need them.
+- **No elicitation as a control.** Clients may show their own prompts; the server does not
+  rely on them.
+- **Loopback redirects need a visible consent each time.** This is intentional.
+- **Redirect addresses.** Use `127.0.0.1` or `[::1]`; `localhost` is rejected.

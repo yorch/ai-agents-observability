@@ -8,16 +8,64 @@ export { COOKIE_ACCESS, COOKIE_NEXT, COOKIE_REFRESH, COOKIE_STATE };
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Only same-origin absolute paths are accepted as post-login redirects.
-// `//evil.example` and `https://...` are common open-redirect vectors;
-// requiring a `/` prefix and rejecting `//` shuts them down.
+// Browsers normalise `\` to `/` and strip tab/CR/LF inside URLs, so `/\evil.example`,
+// `/\t/evil.example` and `/%5Cevil.example` can all resolve to another origin even
+// though they start with a single `/`. We therefore reject backslashes and control
+// characters (raw or percent-encoded, decoded repeatedly), a protocol-relative
+// prefix (raw or encoded), and finally confirm the value still parses as the same
+// origin as a placeholder base.
+const NEXT_BASE = 'http://next.invalid';
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control chars is the point
+const UNSAFE_NEXT_CHARS = /[\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+function percentDecodeBytes(input: string): string {
+  return input.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
+
+const NEXT_DECODE_ROUNDS = 5;
+
 export function sanitizeNext(value: string | null | undefined): string | null {
   if (!value || typeof value !== 'string') {
     return null;
   }
-  if (!value.startsWith('/') || value.startsWith('//')) {
+  // Raw checks on the whole value.
+  if (UNSAFE_NEXT_CHARS.test(value) || !value.startsWith('/') || value.startsWith('//')) {
     return null;
   }
-  return value;
+  // Encoded checks on the path only (up to `?`/`#`), decoded repeatedly so
+  // double-encoding (`%255C`) cannot hide a backslash or a leading `//`.
+  let path = value.split(/[?#]/, 1)[0] ?? '';
+  let converged = false;
+  for (let i = 0; i < NEXT_DECODE_ROUNDS; i++) {
+    const decoded = percentDecodeBytes(path);
+    if (UNSAFE_NEXT_CHARS.test(decoded) || decoded.startsWith('//')) {
+      return null;
+    }
+    if (decoded === path) {
+      converged = true;
+      break;
+    }
+    path = decoded;
+  }
+  // F6: fail closed. A value still changing after the last round hides more
+  // encoding layers than we are willing to inspect.
+  if (!converged) {
+    return null;
+  }
+  try {
+    const u = new URL(value, NEXT_BASE);
+    // `/..//evil.com` normalises to pathname `//evil.com`: anything that rebuilds a
+    // Location from the pathname would emit a protocol-relative URL. Reject, and
+    // return the NORMALISED form so what is stored is what was checked.
+    if (u.origin !== NEXT_BASE || u.pathname.startsWith('//')) {
+      return null;
+    }
+    return u.pathname + u.search + u.hash;
+  } catch {
+    return null;
+  }
 }
 
 export function hashState(state: string): string {

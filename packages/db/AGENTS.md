@@ -22,7 +22,7 @@ services needing the same schema state, migrate-on-boot in each would race.
 
 | Layer | Lives in | Applied by | Holds |
 |---|---|---|---|
-| 1. Relational | `prisma/migrations/20260814000000_init/` | `prisma migrate deploy` | Everything Prisma models |
+| 1. Relational | `prisma/migrations/20260814000000_init/` + later directories | `prisma migrate deploy` | Everything Prisma models |
 | 2. Custom SQL | `sql/migrations/NNNN_*.sql` | `applySqlMigrations()` (`src/sql-migrate.ts`) | Everything it can't |
 
 Layer 2 runs **after** layer 1, in filename order. Each file runs **once**:
@@ -50,11 +50,130 @@ silently ignored, and your local DB drifts from the schema with no error.
 > `ADMIN_JOB_TRIGGERED` (#210) and `ADMIN_JOB_CONFIG_CHANGED` (#239, shipped in
 > v2.5.0) were all added by editing the init migration, and every upgraded
 > install silently lacked them. `sql/migrations/0004_audit_action_catchup.sql`
-> repairs those. **If you add an enum value, add it there too** — the parity test
-> will fail if you forget. If you change anything else Prisma manages, a forward
-> repair is generally *not* possible and the change needs its own plan.
+> repairs those and is now **frozen**. **A new enum value (or any other Prisma
+> change) goes in a NEW Prisma migration directory — see "After the first
+> release" below — never in the init migration and never in `0004`.**
 
-So whenever `schema.prisma` changes, **reset your local database — don't patch it**:
+## After the first release: init + an append-only list of Prisma migrations
+
+The model is now **a squashed init plus an append-only list of Prisma migration
+directories**. Prisma tracks applied migrations by directory name, so a *new*
+directory runs exactly once on every fresh and every upgraded database, and
+`prisma migrate dev` keeps working. Rules:
+
+- A `schema.prisma` change after release = a new `prisma/migrations/<ts>_<name>/`
+  directory (`prisma migrate dev --create-only`, or `prisma migrate diff
+  --from-migrations ./prisma/migrations --to-schema ./prisma/schema.prisma
+  --script` when the engine download is blocked). Never edit the init migration
+  or any directory that has been applied anywhere.
+- **Hand-harden the generated SQL before it is ever applied**: `CREATE TABLE IF
+  NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS`, `ALTER TYPE ... ADD VALUE
+  IF NOT EXISTS`, and every foreign key inside a `DO $$ ... IF NOT EXISTS
+  (SELECT 1 FROM pg_constraint WHERE conname = '...') ... $$` block, keeping
+  Prisma's names. Do not *use* a new enum value in the same file. This is layer
+  1, so the layer-2 `parseSqlStatements` splitting limits do not apply.
+- New `AuditAction` values go in such a directory, appended at the end of the
+  enum. `test/audit-action-catchup.test.ts` checks `0004`'s frozen list followed
+  by every post-init directory's `ADD VALUE` list equals the enum in order, and
+  that every `ADD VALUE` has `IF NOT EXISTS`. On a database upgrading from before
+  `0004`, enum *order* can differ from a fresh install; nothing orders by it.
+- `prisma migrate diff --from-migrations ./prisma/migrations --to-schema
+  ./prisma/schema.prisma --exit-code` must exit 0 (empty). `test/oauth-migration.test.ts`
+  (DB-gated, part of `test:db`) asserts that, plus fresh vs upgraded vs
+  applied-twice convergence; `test/oauth-schema-parity.test.ts` is its text-only
+  guard.
+- First user: `20261128000000_mcp_oauth` (MCP/OAuth 2.1 server): `oauth_clients`,
+  `oauth_authorization_requests`, `oauth_authorization_codes`, `oauth_tokens`,
+  `oauth_consents`, `oauth_confirmations`, `audit_log_context` and eight
+  `AuditAction` values. `audit_log_context` is a **side table** keyed by
+  `audit_log.id` because adding columns to the Prisma-managed `audit_log` from
+  layer 2 is forbidden; every audit row written through MCP gets a context row
+  (channel, client, token jti, request id, tool) in the same transaction.
+  String columns (`kind`, `channel`) are validated in code: no Prisma enums, no
+  CHECK constraints (Prisma cannot model them).
+
+- Second user: `20261129000000_grant_denied_audit` adds `AuditAction.GRANT_DENIED`
+  (a refused/denied access grant, e.g. refused self-approval; before this it was
+  mis-audited as `GRANT_REQUESTED`). `test/grant-denied-migration.test.ts` is its
+  text guard. One `ADD VALUE IF NOT EXISTS` and nothing else: the template for a
+  future enum-only change.
+
+- Third user: `20261130000000_oauth_fk_indexes` (REVIEW-db B1/M5): `client_id`
+  indexes on the OAuth child tables (all `ON DELETE CASCADE` from `oauth_clients`;
+  without them every deleted client scanned each child table and OAuth GC wedged),
+  plus `oauth_authorization_codes(user_id)`. Index-only, `CREATE INDEX IF NOT EXISTS`,
+  and it starts with a session-level `SET lock_timeout`/`statement_timeout` and ends with
+  `RESET`s (see below). `test/oauth-fk-indexes-migration.test.ts` is its text guard;
+  `oauth-migration.test.ts` (e)/(e2) drive the real `prisma migrate deploy` behind a
+  writer lock and prove it fails fast (and that `SET LOCAL` would not).
+
+- Fourth user: `20261201000000_oauth_token_absolute_expiry` adds
+  `oauth_tokens.absolute_expires_at` (NOT NULL, the family's absolute end copied onto
+  every row at mint). It lets OAuth GC delete each expired row on the existing
+  `expires_at` index instead of keeping every row of a live family as a deadline anchor
+  (REVIEW-final N1).
+
+### Applied migrations are pinned (REVIEW-db M4)
+
+`test/migration-checksums.test.ts` compares the sha256 of every
+`prisma/migrations/*/migration.sql` with `test/fixtures/migration-checksums.json`. Editing
+an applied directory (which Prisma silently ignores on upgraded databases, and which
+`migrate diff` does not catch because the schema then matches) now fails the test. A
+**new** directory fails it too until you pin it, on purpose, in the same diff:
+
+```bash
+bun run packages/db/scripts/update-migration-checksums.ts
+```
+
+If that changes an EXISTING entry, you edited an applied migration: revert it and put
+the change in a new directory.
+
+### Upgrade locking (REVIEW-db M5, REVIEW-final N3)
+
+**A Prisma migration directory is NOT one transaction.** Prisma 7 applies the statements
+of a `migration.sql` without an enclosing transaction (verified: a probe directory
+`CREATE TABLE probe; SELECT 1/0;` fails with P3018 and leaves `probe` behind). Consequences:
+
+- **`SET LOCAL` is a silent no-op** there (Postgres only warns "can only be used in
+  transaction blocks"). Use session-level `SET lock_timeout = '10s'` /
+  `SET statement_timeout = ...` at the top and `RESET` them at the end. The runner applies
+  a directory on one connection, so the session setting holds (proven against the real
+  `prisma migrate deploy` in `test/oauth-migration.test.ts` (e), with (e2) as the control
+  showing `SET LOCAL` waits behind the lock). Never test this by feeding the SQL to
+  `$executeRawUnsafe`: a multi-statement simple query is an implicit transaction and passes
+  vacuously.
+- **Every statement must be idempotent** (`IF NOT EXISTS`, guarded `DO` blocks,
+  `UPDATE ... WHERE col IS NULL`), because a failure part-way leaves the earlier
+  statements applied and the retry re-runs them all.
+
+`migrations-runner` runs **before** the services are recreated, so the old
+`web`/`ingest`/`mcp` are still writing. New directories that take table locks (index
+builds, FK adds, `ALTER TABLE`) begin with the session-level `lock_timeout`, so an upgrade
+fails fast instead of queueing behind a long writer and, in turn, queueing every later
+writer behind itself. A failed attempt is recorded as failed; later deploys then refuse
+with **P3009** until a human runs:
+
+```bash
+prisma migrate resolve --rolled-back <directory>   # then re-run migrations-runner
+```
+
+Hardened migrations are safe to retry. Operator guidance (for `docs/deploy/mcp.md` and
+`docs/deploy/release-process.md`): for a release that adds the MCP tables, stop or scale
+to zero `web`, `ingest` and `mcp` before running the runner, or retry after the
+`P3009` recovery above. `20261128000000_mcp_oauth` has no `lock_timeout`; it takes
+`SHARE ROW EXCLUSIVE` on `users` and `audit_log`, so quiesce writers for that one.
+
+The MCP directories `20261128` (comment only) and `20261130` (the `SET LOCAL` fix) were unreleased when
+they were corrected; their pinned checksums were
+regenerated with `bun run packages/db/scripts/update-migration-checksums.ts`. Once a
+release ships them that is no longer allowed: a later fix is a new directory.
+
+The reset procedure below is still the way to reset **your local database**, but
+a local database that already ran `db:deploy` does not need it for a change made
+as a new directory: `bun run db:deploy` applies the new directory.
+
+So whenever the **init migration** would have changed (it must not any more), or
+you want a clean local database, **reset it — don't patch it**:
 
 ```bash
 bun run docker:infra:down:v   # DESTRUCTIVE — wipes ./data volumes
@@ -80,7 +199,7 @@ the custom layer — not folded into the Prisma migration, where the next
 regeneration would drop it. The custom layer started as one file and **grows by
 appending a new numbered file**; `0001_init.sql` is closed.
 
-Current files — **four**:
+Current files — **five**:
 
 - `0001_init.sql` — everything Prisma cannot model, in one file: the `events`
   hypertable (all columns, including `run_kind`, `notification_kind`,
@@ -101,6 +220,9 @@ Current files — **four**:
   fold into `0001_init.sql`, because `0001` is closed.
 - `0003_team_spend_spike_rule.sql` — seeds the `team_spend_spike` alert rule
   (Phase 16 C2), disabled by default. Same rationale as `0002`.
+- `0005_mcp_token_reuse_rule.sql` — seeds the `mcp_token_reuse` security alert rule
+  (M37; fires on `MCP_TOKEN_REUSE_DETECTED` audit rows), **enabled** by default,
+  threshold 1 over 24 h. Same forward-only rationale as `0002`.
 - `0004_audit_action_catchup.sql` — **the repair for this file's own trap.**
   Three `AuditAction` values were added by editing the squashed init migration
   *after* this schema had shipped (`HOOK_TOKEN_REVOKED` and

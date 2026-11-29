@@ -61,6 +61,11 @@ services:
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.scope=${WATCHTOWER_SCOPE:-ai-agents-observability}"
 
+  mcp:
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=${WATCHTOWER_SCOPE:-ai-agents-observability}"
+
   migrations:
     labels:
       - "com.centurylinklabs.watchtower.enable=true"

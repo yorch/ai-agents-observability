@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { TOOL_CATEGORIES } from '@ai-agents-observability/schemas';
@@ -30,7 +30,17 @@ import { describe, expect, it } from 'vitest';
  * scanning for it — it cannot silently go empty.
  */
 
-const WEB_LIB = join(import.meta.dirname, '../src/lib');
+const LIB = join(import.meta.dirname, '../src/lib');
+const QUERIES = join(import.meta.dirname, '../../../packages/queries/src');
+
+// A web shim holds only `export * from '@ai-agents-observability/queries/...'`,
+// so the real source of a moved module is in packages/queries/src. Resolve each
+// name to the package copy when one exists and fall back to web's lib, so the
+// scan follows a module across the extraction instead of reading a shim.
+function sourcePath(file: string): string {
+  const moved = join(QUERIES, file);
+  return existsSync(moved) ? moved : join(LIB, file);
+}
 
 /** Literal `tool_category = '...'` / `!= '...'` comparisons found in source. */
 function categoryLiteralComparisons(src: string): string[] {
@@ -52,7 +62,7 @@ describe('the sub-agent queries only filter tool_category on values producers ca
 
   for (const file of ['org-queries.ts', 'team-queries.ts']) {
     it(`${file} names no tool_category literal outside the emittable set`, () => {
-      const src = readFileSync(join(WEB_LIB, file), 'utf8');
+      const src = readFileSync(sourcePath(file), 'utf8');
       const offenders = categoryLiteralComparisons(src).filter((v) => !emittable.has(v));
       expect(offenders).toEqual([]);
     });
@@ -65,7 +75,7 @@ describe('sub-agent spawns are identified by subagent_type, not tool_category', 
     ['team-queries.ts', 'getTeamSubagentStats'],
   ] as const) {
     it(`${fn} (${file}) filters on subagent_type IS NOT NULL`, () => {
-      const src = readFileSync(join(WEB_LIB, file), 'utf8');
+      const src = readFileSync(sourcePath(file), 'utf8');
       const start = src.indexOf(`function ${fn}`);
       expect(start).toBeGreaterThan(-1);
       const nextFn = src.indexOf('\nexport ', start + 1);

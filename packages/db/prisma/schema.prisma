@@ -64,6 +64,18 @@ enum AuditAction {
   // Appended, never reordered — the init migration's CREATE TYPE fixes the
   // on-disk order.
   ADMIN_JOB_CONFIG_CHANGED
+  // MCP / OAuth (docs/mcp/DESIGN.md 2.1). Appended in a NEW Prisma migration
+  // directory, never in the init migration and never in 0004 (drift trap; see
+  // packages/db/AGENTS.md).
+  MCP_CONSENT_GRANTED
+  MCP_TOKEN_REVOKED
+  MCP_TOKEN_REUSE_DETECTED
+  MCP_TOKEN_REFRESH_RACE
+  MCP_STEPUP_APPROVED
+  PRIVACY_POLICY_CHANGED
+  ALERT_RULE_CHANGED
+  ALERT_CHANNEL_CHANGED
+  GRANT_DENIED
 }
 
 enum GrantScope {
@@ -150,6 +162,10 @@ model User {
   pullRequests      PullRequest[]
   deletionRequests  DeletionRequest[]
   accessGrants      AccessGrant[]     @relation("GrantGrantee")
+  oauthAuthorizationCodes OAuthAuthorizationCode[]
+  oauthTokens             OAuthToken[]
+  oauthConsents           OAuthConsent[]
+  oauthConfirmations      OAuthConfirmation[]
 
   @@index([lastSeenAt])
   @@map("users")
@@ -242,6 +258,7 @@ model AuditLog {
   actor      User? @relation("AuditActor", fields: [actorUserId], references: [id])
   targetUser User? @relation("AuditTarget", fields: [targetUserId], references: [id])
   targetTeam Team? @relation(fields: [targetTeamId], references: [id])
+  context    AuditLogContext?
 
   @@index([targetUserId, ts(sort: Desc)])
   @@index([actorUserId, ts(sort: Desc)])
@@ -884,7 +901,6 @@ model Projection {
   @@map("projections")
 }
 
-
 // P10-002 model policy: one row per agent_type carrying the org's overrides on
 // top of the tiers derived from that agent's price table (see
 // packages/schemas/src/model-policy.ts). Both the /org/models recommendations
@@ -903,4 +919,170 @@ model ModelPolicy {
   updatedByUserId String?   @map("updated_by_user_id") @db.Uuid
 
   @@map("model_policy")
+}
+
+// ── OAuth 2.1 authorization server / MCP (docs/mcp/DESIGN.md 2.1) ────────────
+//
+// String columns validated in code, no Prisma enums and no CHECK constraints
+// (Prisma cannot model CHECKs). Added by the `*_mcp_oauth` migration directory,
+// NOT by editing the init migration.
+
+model OAuthClient {
+  id              String    @id @default(uuid()) @db.Uuid // = client_id
+  clientName      String    @map("client_name")
+  redirectUris    String[]  @map("redirect_uris")
+  grantTypes      String[]  @map("grant_types")
+  scope           String? // registered ceiling
+  clientUri       String?   @map("client_uri")
+  logoUri         String?   @map("logo_uri")
+  softwareId      String?   @map("software_id")
+  softwareVersion String?   @map("software_version")
+  registrationIp  String?   @map("registration_ip")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastUsedAt      DateTime? @map("last_used_at") @db.Timestamptz(6)
+  disabledAt      DateTime? @map("disabled_at") @db.Timestamptz(6)
+
+  authorizationRequests OAuthAuthorizationRequest[]
+  authorizationCodes    OAuthAuthorizationCode[]
+  tokens                OAuthToken[]
+  consents              OAuthConsent[]
+  confirmations         OAuthConfirmation[]
+
+  @@map("oauth_clients")
+}
+
+model OAuthAuthorizationRequest {
+  id            String    @id @db.Char(43) // random base64url 256-bit; NOT a uuid
+  clientId      String    @map("client_id") @db.Uuid
+  redirectUri   String    @map("redirect_uri")
+  scope         String
+  state         String?
+  codeChallenge String    @map("code_challenge")
+  resource      String
+  consentNonce  String    @map("consent_nonce")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  completedAt   DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([clientId])
+  @@map("oauth_authorization_requests")
+}
+
+model OAuthAuthorizationCode {
+  id            String    @id @default(uuid()) @db.Uuid
+  codeHash      String    @unique @map("code_hash")
+  clientId      String    @map("client_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  redirectUri   String    @map("redirect_uri")
+  codeChallenge String    @map("code_challenge")
+  resource      String
+  scope         String
+  familyId      String    @map("family_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt    DateTime? @map("consumed_at") @db.Timestamptz(6)
+
+  client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([clientId])
+  @@index([userId])
+  @@map("oauth_authorization_codes")
+}
+
+// Access rows are keyed by jti (`id`); refresh rows carry `tokenHash`.
+model OAuthToken {
+  id            String    @id @default(uuid()) @db.Uuid // jti for ACCESS
+  kind          String // 'ACCESS' | 'REFRESH' (validated in code)
+  familyId      String    @map("family_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  clientId      String    @map("client_id") @db.Uuid
+  tokenHash     String?   @unique @map("token_hash") // refresh only
+  scope         String
+  audience      String
+  parentId      String?   @map("parent_id") @db.Uuid
+  issuedAt      DateTime  @default(now()) @map("issued_at") @db.Timestamptz(6)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  // End of the whole refresh family (issue time of its first row + the absolute cap),
+  // copied onto every row at mint. Rotation reads it from the presented row, so no row
+  // has to outlive its own expiry to anchor the family, and GC is a plain
+  // `expires_at < cutoff` range delete (REVIEW-final N1).
+  absoluteExpiresAt DateTime @map("absolute_expires_at") @db.Timestamptz(6)
+  usedAt        DateTime? @map("used_at") @db.Timestamptz(6)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokedReason String?   @map("revoked_reason")
+  lastUsedAt    DateTime? @map("last_used_at") @db.Timestamptz(6)
+
+  client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@index([clientId])
+  @@map("oauth_tokens")
+}
+
+model OAuthConsent {
+  userId      String    @map("user_id") @db.Uuid
+  clientId    String    @map("client_id") @db.Uuid
+  redirectUri String    @map("redirect_uri")
+  scope       String
+  grantedAt   DateTime  @default(now()) @map("granted_at") @db.Timestamptz(6)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@id([userId, clientId])
+  @@index([clientId])
+  @@map("oauth_consents")
+}
+
+// Single-use write confirmations (DESIGN 4.3).
+model OAuthConfirmation {
+  id            String    @id @default(uuid()) @db.Uuid
+  tokenHash     String    @unique @map("token_hash") // sha256 of the opaque confirm token
+  userId        String    @map("user_id") @db.Uuid
+  clientId      String    @map("client_id") @db.Uuid
+  familyId      String    @map("family_id") @db.Uuid
+  mcpSessionId  String?   @map("mcp_session_id")
+  tool          String
+  argsHash      String    @map("args_hash") // canonical-args hash
+  beforeHash    String?   @map("before_hash") // before-image hash
+  tier          Int
+  summary       Json // server-rendered ids/quoted values shown on the approval page
+  approvalNonce String?   @map("approval_nonce") // tier 2 only
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  approvedAt    DateTime? @map("approved_at") @db.Timestamptz(6)
+  consumedAt    DateTime? @map("consumed_at") @db.Timestamptz(6)
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([clientId])
+  @@map("oauth_confirmations")
+}
+
+// Side table rather than columns on audit_log: patching a Prisma-managed table
+// from layer 2 is forbidden (packages/db/AGENTS.md). One row per audit row
+// written through MCP, in the same transaction.
+model AuditLogContext {
+  auditLogId BigInt  @id @map("audit_log_id")
+  channel    String // 'WEB' | 'MCP'
+  clientId   String? @map("client_id")
+  tokenJti   String? @map("token_jti")
+  requestId  String? @map("request_id")
+  toolName   String? @map("tool_name")
+
+  auditLog AuditLog @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+  @@map("audit_log_context")
 }

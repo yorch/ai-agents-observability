@@ -20,6 +20,9 @@ export {
   ERROR_RATE_MIN_CALLS,
   ERROR_RATE_WARN,
   ERROR_RATE_WINDOW_DAYS,
+  MCP_TOKEN_REUSE_DEFAULT_THRESHOLD,
+  MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS,
+  MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT,
   parseBudgetThresholdParams,
   ROUTING_WASTE_CRITICAL_MULTIPLE,
   ROUTING_WASTE_DEFAULT_USD,
@@ -111,6 +114,7 @@ export {
   parseJudgeVerdict,
   resolveJudgeRevision,
 } from './judge';
+export * from './mcp/index';
 export {
   admitsToMetadata,
   CONTENT_BEARING_KEYS,

@@ -1,9 +1,10 @@
+import { listOwnAccessGrants } from '@ai-agents-observability/queries/page-queries/me';
 import Link from 'next/link';
 import { ArrowRightIcon } from '@/components/icons';
 import { buttonClasses, Card, EmptyState, PageHeader } from '@/components/ui';
 import { fmtDate, fmtDateTime } from '@/lib/fmt';
 import { isGrantExpiringSoon } from '@/lib/grant-policy';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireGrantRequester } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
@@ -49,11 +50,7 @@ export default async function GrantsPage() {
   const { orgRole, user } = await requireGrantRequester();
   const isAdmin = orgRole === 'ORG_ADMIN';
 
-  const rawGrants = await getPrisma().accessGrant.findMany({
-    orderBy: { requestedAt: 'desc' },
-    take: 100,
-    where: { granteeUserId: user.id },
-  });
+  const rawGrants = await listOwnAccessGrants(user.id);
 
   const grants: Grant[] = rawGrants.map((g: Grant & { scope: unknown }) => ({
     expiresAt: g.expiresAt,

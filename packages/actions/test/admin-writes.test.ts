@@ -1,0 +1,451 @@
+import { WEB_CHANNEL } from '@ai-agents-observability/access';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  type ActionCtx,
+  approveAllPending,
+  approveGrant,
+  requestAccountDeletion,
+  requestGrant,
+  revokeGrant,
+  setOrgRole,
+  setTeamRetention,
+  setTeamRole,
+  webActionPolicy,
+  wouldOrphanAdmins,
+} from '../src';
+
+type Row = Record<string, unknown>;
+
+type Opts = {
+  /** Live role row for the FOR NO KEY UPDATE actor read; null = no such user. */
+  actor?: { orgRole: string; deactivatedAt?: Date | null } | null;
+  /** Rows returned by the admin FOR UPDATE lock. */
+  admins?: { id: string }[];
+  /** Row returned by the target FOR UPDATE read. */
+  target?: { orgRole: string } | null;
+  pending?: Row[];
+  grant?: Row | null;
+  updateCount?: number;
+};
+
+const ACTOR = '00000000-0000-4000-8000-0000000000a1';
+const OTHER = '00000000-0000-4000-8000-0000000000b2';
+
+function harness(opts: Opts = {}, policy = webActionPolicy()) {
+  const audits: Row[] = [];
+  const calls: string[] = [];
+  const tx = {
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('?');
+      calls.push(sql.replace(/\s+/g, ' ').trim());
+      if (sql.includes("org_role = 'ORG_ADMIN'")) {
+        return opts.admins ?? [{ id: ACTOR }];
+      }
+      if (
+        sql.includes('WHERE id =') &&
+        sql.includes('FOR NO KEY UPDATE') &&
+        !sql.includes('deactivated_at')
+      ) {
+        return opts.target === null ? [] : [opts.target ?? { orgRole: 'MEMBER' }];
+      }
+      const a = opts.actor === undefined ? { orgRole: 'ORG_ADMIN' } : opts.actor;
+      return a ? [{ deactivatedAt: null, ...a }] : [];
+    }),
+    accessGrant: {
+      create: vi.fn(async () => ({ id: 'g-new' })),
+      findFirst: vi.fn(async () => (opts.grant === undefined ? null : opts.grant)),
+      findMany: vi.fn(async () => opts.pending ?? []),
+      updateMany: vi.fn(async (_a: { data: Row; where: Row }) => ({
+        count: opts.updateCount ?? 1,
+      })),
+    },
+    auditLog: {
+      create: vi.fn(async ({ data }: { data: Row }) => {
+        audits.push(data);
+      }),
+    },
+    deletionRequest: { create: vi.fn(async () => ({})) },
+    team: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
+    teamMember: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
+    user: { update: vi.fn(async () => ({})) },
+  };
+  const db = { $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) };
+  const ctx = {
+    actor: { channel: WEB_CHANNEL, userId: ACTOR },
+    allRunsDb: () => db,
+    db,
+    meta: { ip: '1.2.3.4', userAgent: 'ua' },
+    now: () => new Date('2026-01-01T00:00:00Z'),
+    policy,
+  } as unknown as ActionCtx;
+  return { audits, calls, ctx, tx };
+}
+
+const mcpPolicy = () => ({ ...webActionPolicy(), allowOrgAdminPromotion: false });
+
+describe('live in-transaction role re-check (F8)', () => {
+  it('refuses a demoted actor and writes nothing', async () => {
+    const h = harness({ actor: { orgRole: 'MEMBER' }, grant: { granteeUserId: OTHER } });
+    const r = await approveGrant(h.ctx, { id: 'g1' });
+    expect(r).toMatchObject({ code: 'forbidden', ok: false });
+    expect(h.tx.accessGrant.updateMany).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
+    expect(h.calls[0]).toContain('FOR NO KEY UPDATE');
+  });
+
+  it('refuses a deactivated actor', async () => {
+    const h = harness({ actor: { deactivatedAt: new Date(), orgRole: 'ORG_ADMIN' } });
+    expect(await revokeGrant(h.ctx, { id: 'g1' })).toMatchObject({ code: 'forbidden' });
+  });
+
+  it('requestGrant needs ORG_ADMIN or INVESTIGATOR live', async () => {
+    const ok = harness({ actor: { orgRole: 'INVESTIGATOR' } });
+    const input = { justification: 'audit', scope: 'USER_SESSIONS' as const, targetUserId: OTHER };
+    expect(await requestGrant(ok.ctx, input)).toMatchObject({ ok: true });
+    expect(ok.audits[0]).toMatchObject({ action: 'GRANT_REQUESTED' });
+    const no = harness({ actor: { orgRole: 'VIEWER_AGGREGATE' } });
+    expect(await requestGrant(no.ctx, input)).toMatchObject({ code: 'forbidden' });
+    expect(no.tx.accessGrant.create).not.toHaveBeenCalled();
+  });
+
+  it('requestGrant keeps legacy validation messages', async () => {
+    const h = harness();
+    expect(await requestGrant(h.ctx, { justification: 'x', scope: 'USER_SESSIONS' })).toEqual({
+      code: 'invalid_input',
+      message: 'Justification must be at least 3 characters.',
+      ok: false,
+    });
+    expect(
+      await requestGrant(h.ctx, { justification: 'abc', scope: 'SINGLE_SESSION' }),
+    ).toMatchObject({
+      message: 'Single-session scope requires a target session id.',
+    });
+    expect(h.tx.accessGrant.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('grant approval', () => {
+  const pendingGrant = {
+    granteeUserId: OTHER,
+    id: 'g1',
+    targetSessionId: null,
+    targetUserId: 'u9',
+  };
+
+  it("approves another user's request and audits in the transaction", async () => {
+    const h = harness({ grant: pendingGrant });
+    const r = await approveGrant(h.ctx, { hours: 24, id: 'g1' });
+    expect(r.ok).toBe(true);
+    expect(h.audits).toHaveLength(1);
+    expect(h.audits[0]).toMatchObject({ action: 'GRANT_APPROVED', actorUserId: ACTOR });
+    expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
+      new Date('2026-01-02T00:00:00Z'),
+    );
+  });
+
+  it('REFUSES self-approval and records an audited denial', async () => {
+    const h = harness({ grant: { ...pendingGrant, granteeUserId: ACTOR } });
+    const r = await approveGrant(h.ctx, { id: 'g1' });
+    expect(r).toMatchObject({ code: 'self_action_refused', ok: false });
+    expect(h.tx.accessGrant.updateMany).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(1);
+    expect(String(h.audits[0]?.justification)).toMatch(/^Refused: self-approval/);
+  });
+
+  it('refuses self-approval over mcp too (audit row carries the mcp context)', async () => {
+    const h = harness({ grant: { ...pendingGrant, granteeUserId: ACTOR } }, mcpPolicy());
+    (h.ctx.actor as { channel: unknown }).channel = {
+      clientId: 'c1',
+      familyId: 'f',
+      jti: 'j',
+      kind: 'mcp',
+      scopes: new Set(),
+    };
+    expect(await approveGrant(h.ctx, { id: 'g1' })).toMatchObject({ code: 'self_action_refused' });
+    expect(h.audits[0]).toHaveProperty('context');
+    // F2: the refusal is its own action, not a phantom request, and it commits.
+    expect(h.audits[0]).toMatchObject({ action: 'GRANT_DENIED' });
+    expect(h.audits.some((a) => a.action === 'GRANT_REQUESTED')).toBe(false);
+  });
+
+  it('accepts exactly maxGrantHours', async () => {
+    const h = harness({ grant: pendingGrant });
+    await approveGrant(h.ctx, { hours: 720, id: 'g1' });
+    expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
+      new Date(Date.UTC(2026, 0, 1) + 720 * 3_600_000),
+    );
+  });
+
+  it('REJECTS hours above maxGrantHours (F8), writing nothing', async () => {
+    const h = harness({ grant: pendingGrant, pending: [pendingGrant] });
+    expect(await approveGrant(h.ctx, { hours: 721, id: 'g1' })).toEqual({
+      code: 'invalid_input',
+      message: "Grant duration can't exceed 720 hours.",
+      ok: false,
+    });
+    expect(await approveAllPending(h.ctx, { hours: 100000 })).toMatchObject({
+      code: 'invalid_input',
+      ok: false,
+    });
+    expect(h.tx.accessGrant.updateMany).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
+  });
+
+  it('defaults to 48h and reports a stale grant as conflict', async () => {
+    const h = harness({ grant: pendingGrant });
+    await approveGrant(h.ctx, { id: 'g1' });
+    expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
+      new Date('2026-01-03T00:00:00Z'),
+    );
+    const stale = harness({ grant: null });
+    expect(await approveGrant(stale.ctx, { id: 'g1' })).toMatchObject({
+      code: 'conflict',
+      message: 'Grant is no longer pending — refresh and try again.',
+    });
+  });
+
+  it("approveAll skips the actor's own pending requests and audits each approved one", async () => {
+    const h = harness({
+      pending: [
+        { granteeUserId: ACTOR, id: 'own' },
+        { granteeUserId: OTHER, id: 'a' },
+        { granteeUserId: OTHER, id: 'b' },
+      ],
+    });
+    const r = await approveAllPending(h.ctx, { hours: 720 });
+    expect(r).toMatchObject({ ok: true, value: { approved: 2, skippedOwn: 1 } });
+    const ids = h.tx.accessGrant.updateMany.mock.calls.map((c) => c[0].where.id);
+    expect(ids).toEqual(['a', 'b']);
+    // Deadlock avoidance (REVIEW-db m5): pending rows are read in a stable id order.
+    expect(h.tx.accessGrant.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: { id: 'asc' } }),
+    );
+    expect(h.audits).toHaveLength(2);
+    expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
+      new Date(Date.UTC(2026, 0, 1) + 720 * 3_600_000),
+    );
+  });
+
+  it('approveAll with only own requests approves nothing', async () => {
+    const h = harness({ pending: [{ granteeUserId: ACTOR, id: 'own' }] });
+    expect(await approveAllPending(h.ctx, {})).toMatchObject({ code: 'conflict', ok: false });
+    expect(h.tx.accessGrant.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('revoke audits GRANT_REVOKED', async () => {
+    const h = harness({ grant: pendingGrant });
+    expect(await revokeGrant(h.ctx, { id: 'g1' })).toMatchObject({ ok: true });
+    expect(h.audits[0]).toMatchObject({ action: 'GRANT_REVOKED' });
+  });
+});
+
+describe('last-admin guard (F4)', () => {
+  it('wouldOrphanAdmins fires only when the target is the sole locked admin', () => {
+    expect(wouldOrphanAdmins([{ id: ACTOR }], ACTOR)).toBe(true);
+    expect(wouldOrphanAdmins([{ id: ACTOR }, { id: OTHER }], ACTOR)).toBe(false);
+    expect(wouldOrphanAdmins([{ id: ACTOR }], OTHER)).toBe(false);
+  });
+});
+
+describe('setOrgRole', () => {
+  it('locks admins FOR NO KEY UPDATE (not FOR UPDATE: F3) and audits the change', async () => {
+    const h = harness({ admins: [{ id: ACTOR }], target: { orgRole: 'MEMBER' } });
+    const r = await setOrgRole(h.ctx, { role: 'INVESTIGATOR', userId: OTHER });
+    expect(r).toMatchObject({ ok: true });
+    expect(h.calls[0]).toMatch(/ORG_ADMIN.*ORDER BY id FOR NO KEY UPDATE/);
+    expect(h.calls.join('\n')).not.toMatch(/FOR UPDATE/);
+    // lock order: admins (by id), then the target row.
+    expect(h.calls[1]).toMatch(/WHERE id = .* FOR NO KEY UPDATE/);
+    expect(h.tx.user.update).toHaveBeenCalledWith({
+      data: { orgRole: 'INVESTIGATOR' },
+      where: { id: OTHER },
+    });
+    expect(h.audits[0]).toMatchObject({
+      action: 'ROLE_GRANT',
+      justification: 'Set org role to INVESTIGATOR',
+    });
+  });
+
+  it('refuses when the actor is no longer a locked admin', async () => {
+    const h = harness({ admins: [{ id: OTHER }] });
+    expect(await setOrgRole(h.ctx, { role: 'MEMBER', userId: OTHER })).toMatchObject({
+      code: 'forbidden',
+    });
+    expect(h.tx.user.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses self role change on web with the legacy message', async () => {
+    const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }], target: { orgRole: 'ORG_ADMIN' } });
+    expect(await setOrgRole(h.ctx, { role: 'MEMBER', userId: ACTOR })).toEqual({
+      code: 'self_action_refused',
+      message: "You can't remove your own admin role — ask another admin.",
+      ok: false,
+    });
+    expect(h.tx.user.update).not.toHaveBeenCalled();
+  });
+
+  it('enforces the last-admin guard under the lock', async () => {
+    const h = harness(
+      { admins: [{ id: ACTOR }], target: { orgRole: 'ORG_ADMIN' } },
+      { ...webActionPolicy(), allowSelfRoleChange: true },
+    );
+    expect(await setOrgRole(h.ctx, { role: 'MEMBER', userId: ACTOR })).toMatchObject({
+      code: 'last_admin',
+      ok: false,
+    });
+    expect(h.tx.user.update).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
+  });
+
+  it('allows demoting another admin while one remains', async () => {
+    const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }], target: { orgRole: 'ORG_ADMIN' } });
+    expect(await setOrgRole(h.ctx, { role: 'MEMBER', userId: OTHER })).toMatchObject({ ok: true });
+  });
+
+  it('honours the mcp policy: no ORG_ADMIN promotion, no changing an admin', async () => {
+    const promote = harness({ target: { orgRole: 'MEMBER' } }, mcpPolicy());
+    expect(await setOrgRole(promote.ctx, { role: 'ORG_ADMIN', userId: OTHER })).toMatchObject({
+      code: 'policy_denied',
+    });
+    const demote = harness(
+      { admins: [{ id: ACTOR }, { id: OTHER }], target: { orgRole: 'ORG_ADMIN' } },
+      mcpPolicy(),
+    );
+    expect(await setOrgRole(demote.ctx, { role: 'MEMBER', userId: OTHER })).toMatchObject({
+      code: 'policy_denied',
+    });
+    expect(promote.tx.user.update).not.toHaveBeenCalled();
+    expect(demote.tx.user.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unassignable role and a missing target', async () => {
+    const bad = harness();
+    expect(await setOrgRole(bad.ctx, { role: 'NOPE' as never, userId: OTHER })).toMatchObject({
+      code: 'invalid_input',
+      message: 'Choose a valid role.',
+    });
+    const missing = harness({ target: null });
+    expect(await setOrgRole(missing.ctx, { role: 'MEMBER', userId: OTHER })).toMatchObject({
+      code: 'conflict',
+    });
+  });
+});
+
+describe('setTeamRole', () => {
+  it('sets a role and audits with the team target', async () => {
+    const h = harness();
+    expect(await setTeamRole(h.ctx, { role: 'LEAD', teamId: 't1', userId: OTHER })).toMatchObject({
+      ok: true,
+    });
+    expect(h.tx.teamMember.updateMany).toHaveBeenCalledWith({
+      data: { roleInTeam: 'LEAD' },
+      where: { leftAt: null, teamId: 't1', userId: OTHER },
+    });
+    expect(h.audits[0]).toMatchObject({ action: 'ROLE_GRANT', targetTeamId: 't1' });
+  });
+
+  it('refuses making yourself LEAD (F15), on web policy', async () => {
+    const h = harness();
+    expect(await setTeamRole(h.ctx, { role: 'LEAD', teamId: 't1', userId: ACTOR })).toMatchObject({
+      code: 'self_action_refused',
+    });
+    expect(h.tx.teamMember.updateMany).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
+  });
+
+  it('rejects MAINTAINER and reports a missing member as conflict', async () => {
+    const h = harness();
+    expect(
+      await setTeamRole(h.ctx, { role: 'MAINTAINER', teamId: 't1', userId: OTHER }),
+    ).toMatchObject({ code: 'invalid_input', message: 'Missing member or role.' });
+    const none = harness({ updateCount: 0 });
+    expect(
+      await setTeamRole(none.ctx, { role: 'LEAD', teamId: 't1', userId: OTHER }),
+    ).toMatchObject({
+      code: 'conflict',
+      message: 'Active member not found — refresh and try again.',
+    });
+    expect(none.audits).toHaveLength(0);
+  });
+
+  it('re-checks the actor live', async () => {
+    const h = harness({ actor: { orgRole: 'MEMBER' } });
+    expect(await setTeamRole(h.ctx, { role: 'LEAD', teamId: 't1', userId: OTHER })).toMatchObject({
+      code: 'forbidden',
+    });
+  });
+});
+
+describe('setTeamRetention', () => {
+  it('sets, clears and audits', async () => {
+    const h = harness();
+    expect(await setTeamRetention(h.ctx, { retentionDays: 90, teamId: 't1' })).toMatchObject({
+      ok: true,
+      value: { retentionDays: 90 },
+    });
+    expect(h.audits[0]).toMatchObject({
+      action: 'RETENTION_OVERRIDE_CHANGED',
+      justification: 'Set retention override to 90 days',
+    });
+    const c = harness();
+    await setTeamRetention(c.ctx, { retentionDays: null, teamId: 't1' });
+    expect(c.audits[0]?.justification).toBe(
+      'Cleared retention override (revert to global default)',
+    );
+  });
+
+  it('enforces the policy floor and whole numbers', async () => {
+    const h = harness({}, { ...webActionPolicy(), minRetentionDays: 30 });
+    expect(await setTeamRetention(h.ctx, { retentionDays: 7, teamId: 't1' })).toMatchObject({
+      code: 'invalid_input',
+      message: 'Retention must be a whole number of days (30 or more).',
+    });
+    expect(await setTeamRetention(h.ctx, { retentionDays: 1.5, teamId: 't1' })).toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(h.tx.team.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('reports a missing team as conflict without auditing', async () => {
+    const h = harness({ updateCount: 0 });
+    expect(await setTeamRetention(h.ctx, { retentionDays: 5, teamId: 't1' })).toMatchObject({
+      code: 'conflict',
+    });
+    expect(h.audits).toHaveLength(0);
+  });
+});
+
+describe('requestAccountDeletion', () => {
+  it('creates the request and DELETE_REQUEST audit in one transaction', async () => {
+    const h = harness({ actor: { orgRole: 'MEMBER' } });
+    expect(await requestAccountDeletion(h.ctx, { reason: 'bye' })).toMatchObject({ ok: true });
+    expect(h.tx.deletionRequest.create).toHaveBeenCalledWith({
+      data: { reason: 'bye', userId: ACTOR },
+    });
+    expect(h.audits[0]).toMatchObject({
+      action: 'DELETE_REQUEST',
+      ip: '1.2.3.4',
+      justification: 'User requested data deletion',
+      targetUserId: ACTOR,
+    });
+    expect(h.ctx.db.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults the reason and refuses a deactivated user', async () => {
+    const h = harness();
+    await requestAccountDeletion(h.ctx);
+    expect(h.tx.deletionRequest.create).toHaveBeenCalledWith({
+      data: { reason: 'user_requested', userId: ACTOR },
+    });
+    const gone = harness({ actor: { deactivatedAt: new Date(), orgRole: 'MEMBER' } });
+    expect(await requestAccountDeletion(gone.ctx)).toMatchObject({ code: 'forbidden' });
+    expect(gone.tx.deletionRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('rolls back (propagates) when the in-tx audit fails', async () => {
+    const h = harness();
+    h.tx.auditLog.create.mockRejectedValueOnce(new Error('db down'));
+    await expect(requestAccountDeletion(h.ctx)).rejects.toThrow('db down');
+  });
+});

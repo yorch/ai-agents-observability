@@ -1,0 +1,92 @@
+# packages/actions — agent notes
+
+> `CLAUDE.md` here is a symlink to this file. Edit `AGENTS.md`.
+>
+> **Root rules still apply.** Claude Code concatenates this file with the repo-root
+> [`AGENTS.md`](../../AGENTS.md); some other agents load only the *nearest* file.
+> The invariants most expensive to lose, restated here:
+> - **Audit is written inside the same transaction as the change.** A change without its
+>   audit row is a bug, not a degraded mode.
+> - **The actor's role is re-read inside the transaction** (`FOR NO KEY UPDATE`, never `FOR SHARE`: two SHARE holders that both upgrade deadlock). A role carried
+>   in from a preview or a token is never trusted for a write.
+> - **Only `queries` may be imported from the read side, and nothing here may import
+>   `apps/*`, `next/*` or `Bun.*`.** `apps/mcp` and web both call these functions.
+
+The write side of the domain: every state change that web server actions and `apps/mcp`
+tools perform (grants, roles, alert rules and channels, privacy, retention, model policy,
+jobs, profile, feedback, PR links, CLI tokens, deletion requests, projections). Each
+function is `(ctx, input) -> ActionOutcome`.
+
+## What it owns
+
+- **`ctx.ts`**: `ActionCtx` = `{ db, allRunsDb(reason), actor, meta, now, policy }`.
+  `ActorRef` carries **only** `{ userId, channel }`. No role goes in.
+- **`errors.ts`**: `ActionError` codes and the `ActionOutcome` shape. Messages are fixed
+  text from our code.
+- **`roles.ts`**: org and team role changes. Actor re-read under `FOR NO KEY UPDATE` (`lockActor`; org admins take the ordered admin-set lock `lockActiveAdmins`, by id); the last-admin
+  guard runs over locked rows (`FOR NO KEY UPDATE`, which still serialises concurrent
+  demotions and does not block FK inserts).
+- **`live-admin.ts`**: the last-admin count and its locking helper.
+- **`alert-target.ts`**: `validateAlertTarget(type, value)`. Requires https, no
+  userinfo, and resolves the host and refuses non-public addresses. Used by web and by
+  the MCP `admin_add_alert_channel` path. Ingest re-validates at send time.
+- **`grants.ts`, `privacy.ts`, `share.ts`, `retention.ts`, `alerts.ts`, `jobs.ts`,
+  `model-policy.ts`, `profile.ts`, `feedback.ts`, `pr-link.ts`, `cli-token.ts`,
+  `deletion.ts`**: one module per domain area.
+- **`projections.ts`**: `registerProjections`. This is a **write** (insert-on-render) and
+  is called only from web page renders. MCP read tools never call it.
+
+It depends on `access` (decisions), `queries` (scores and projection reads), `db`
+(types and the client) and `schemas`. Nothing here imports `queries` *back*.
+
+## Policy: one shape, two presets
+
+`ActionPolicy` fields are fixed where the user decided them:
+
+| Field | Web (`webActionPolicy()`) | MCP (`mcpActionPolicy()`, in `apps/mcp/src/server/pipeline.ts`) |
+|---|---|---|
+| `allowSelfApproval` | `false` | `false` (type-fixed) |
+| `allowSelfRoleChange` | `false` | `false` |
+| `allowOrgAdminPromotion` | `true` | `false` |
+| `maxGrantHours` | `720` | `720` |
+| `minRetentionDays` | `1` | `30` |
+| `allowedAlertSinks` | `email`, `slack_webhook`, `webhook` | `email`, `slack_webhook` (no generic webhook) |
+
+Self-approval is refused on both channels. `approveAllPending` is not exposed on MCP,
+and on web it skips the actor's own pending requests.
+
+## The `ActionCtx` / in-tx audit / live re-check pattern
+
+Every write function follows the same shape:
+
+1. Open `ctx.db.$transaction`.
+2. Re-read the actor (`FOR NO KEY UPDATE`, first; for org admins the admin rows locked in id order via `lockActiveAdmins`) and the target rows (locked, in a stable `id` order when iterating, e.g. `approveAllPending`). `inTransaction` retries the whole transaction once on 40P01 / 40001 / P2034 (`withTxRetry`). Confirm the actor is still
+   active and still holds the role the decision needs. A demotion between preview and
+   write is refused.
+3. Make the change.
+4. Write the audit row(s) in the same transaction. Failure rolls back the change.
+5. Return an `ActionOutcome`; the caller maps errors with `ACTION_ERROR_TO_TOOL_ERROR`
+   in `apps/mcp` or the web equivalent.
+
+Callers never pass a role in. `assertLiveInTx` in `apps/mcp/src/auth/live.ts` does the same
+re-verification for the token and family on the MCP side before the action runs.
+
+## Working here
+
+- New write: a function here, the decision in `access`, an audit action in
+  `packages/db` (new `AuditAction` values go in a new migration directory, see
+  `packages/db/AGENTS.md`), tests against a fake DB asserting the audit row shares the
+  transaction and that a demotion between preview and write is refused.
+- `validateAlertTarget` is security code. Changes need the corpus tests (metadata IPs,
+  decimal/hex/octal IPs, IPv4-mapped IPv6, `localhost`, credentials in URLs).
+- **Known residual risk.** `validateAlertTarget` resolves the host and checks the
+  addresses, then the caller fetches the URL, which resolves the host again. The
+  fetched address is not pinned to the checked one, so a DNS rebinding answer between
+  the two lookups is not covered at this layer. See `docs/mcp/README.md` (limitations).
+
+## Tests
+
+`vitest` in `src/*.test.ts` and `test/` (run `bun run --cwd packages/actions test`).
+Cover: audit in the same transaction, in-tx role re-check, self-approval refusal on both
+policy presets, the grant cap, last-admin under concurrent demotions, ORG_ADMIN promotion
+blocked on MCP, retention floor, and the alert-target corpus.

@@ -1,7 +1,8 @@
 import { TeamRole } from '@ai-agents-observability/db';
+import { listTeamsWithActiveMembers } from '@ai-agents-observability/queries/page-queries/admin';
 import { ActionForm, Button, Card, CardEmpty, ConfirmButton, PageHeader } from '@/components/ui';
 import { cx } from '@/components/ui/cx';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { LEAD_ROLES, requireOrgAdmin } from '@/lib/roles';
 
 import { setTeamRole } from './actions';
@@ -26,17 +27,7 @@ const TEAM_ROLE_LABEL: Record<TeamRole, { description: string; label: string }> 
 export default async function TeamRolesAdminPage() {
   await requireOrgAdmin();
 
-  const db = getPrisma();
-  const teams = await db.team.findMany({
-    include: {
-      members: {
-        include: { user: { select: { displayName: true, githubLogin: true, id: true } } },
-        orderBy: { roleInTeam: 'asc' },
-        where: { leftAt: null },
-      },
-    },
-    orderBy: { name: 'asc' },
-  });
+  const teams = await listTeamsWithActiveMembers();
 
   return (
     <div className="space-y-6">

@@ -5,13 +5,52 @@ import type { Logger } from 'pino';
 import { purgeJudgeRationales } from '../lib/judge-rationales';
 
 /**
+ * The database half of an erasure, in ONE transaction (docs/mcp/REVIEW-db.md m7).
+ *
+ * The user row is locked `FOR NO KEY UPDATE` first, the same lock `assertLiveInTx`
+ * (apps/mcp) takes: an MCP write in flight either commits before this transaction (and
+ * its audit rows are then deleted below) or waits and is refused once the user is gone,
+ * so no audit row (and no `audit_log_context` row naming the client / token) can land
+ * between the audit delete and the user delete. The account is also deactivated and
+ * every consent and token revoked up front, mirroring `revokeAllForUser`
+ * (packages/oauth/src/revocation.ts; apps/ingest does not depend on that package, and
+ * the rows below it would cascade away anyway). Then:
+ *  - audit rows where the user is the actor are deleted (actor FK is RESTRICT);
+ *    `audit_log_context` rows go with them (ON DELETE CASCADE);
+ *  - the user is deleted, which cascades sessions, events, PR links and every OAuth row
+ *    (tokens, codes, authorization requests, consents, confirmations). Audit rows where
+ *    the user is only the TARGET keep their actor's context (the actor's client and
+ *    token, not this user's) and have `target_user_id` set NULL.
+ */
+export async function eraseUserRows(db: PrismaClient, userId: string): Promise<void> {
+  await db.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
+      const now = new Date();
+      await tx.user.update({ data: { deactivatedAt: now }, where: { id: userId } });
+      await tx.oAuthConsent.updateMany({
+        data: { revokedAt: now },
+        where: { revokedAt: null, userId },
+      });
+      await tx.oAuthToken.updateMany({
+        data: { revokedAt: now, revokedReason: 'user_deleted' },
+        where: { revokedAt: null, userId },
+      });
+      await tx.auditLog.deleteMany({ where: { actorUserId: userId } });
+      await tx.user.delete({ where: { id: userId } });
+    },
+    { maxWait: 10_000, timeout: 600_000 },
+  );
+}
+
+/**
  * Processes pending DeletionRequest rows.
  * For each request:
  *  1. Deletes S3 transcript objects (best-effort; errors are logged and skipped).
- *  2. Deletes audit_log rows where the user is the actor (actor_user_id FK is
- *     ON DELETE RESTRICT, so this must happen before user.delete).
- *  3. Deletes the user row (cascades to sessions, events, PR links, and
- *     audit_log rows where the user is the target via ON DELETE SET NULL).
+ *  2. eraseUserRows: one transaction that revokes OAuth access, deletes audit_log
+ *     rows where the user is the actor (FK RESTRICT; their audit_log_context rows
+ *     cascade) and deletes the user row (cascades sessions, events, PR links and all
+ *     OAuth rows; audit rows where the user is the target are SET NULL).
  *     The DeletionRequest row itself is removed by cascade when the user is deleted.
  * Uses pg advisory lock to prevent concurrent runs.
  */
@@ -74,10 +113,6 @@ export async function runDeletions(
             });
         }
 
-        // Remove audit log entries where user is the actor (actor_user_id FK is RESTRICT).
-        // Entries where user is the target are SET NULL by FK automatically.
-        await db.auditLog.deleteMany({ where: { actorUserId: req.userId } });
-
         // Scores are keyed by a heterogeneous subject_id (session uuid, skill
         // name, mcp server name), so there is no FK to cascade from — session
         // scores must be deleted explicitly or a GDPR deletion would leave
@@ -99,8 +134,7 @@ export async function runDeletions(
           });
         }
 
-        // Cascade-delete the user (sessions, events, PRs deleted by FK CASCADE)
-        await db.user.delete({ where: { id: req.userId } });
+        await eraseUserRows(db, req.userId);
         deleted++;
         logger?.info(
           { login: req.user.githubLogin, requestId: req.id },

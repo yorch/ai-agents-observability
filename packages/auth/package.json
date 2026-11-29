@@ -7,7 +7,8 @@
     "node": ">=26"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts"
   },
   "scripts": {
     "gen:keys": "bun run src/gen-keys.ts",

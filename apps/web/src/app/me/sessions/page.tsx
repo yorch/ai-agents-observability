@@ -1,3 +1,4 @@
+import { getOwnSessionFacets } from '@ai-agents-observability/queries/page-queries/me';
 import { PERMISSION_MODES } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import { SessionsTable } from '@/components/me/SessionsTable';
@@ -5,7 +6,7 @@ import { Button, ButtonLink, EmptyState, Field, FilterPanel, Input, Select } fro
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { parsePageParam } from '@/lib/pagination';
-import { getAllRunsPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { type FrictionBand, listDistinctRepos, listSessions } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
@@ -90,19 +91,10 @@ export default async function SessionsPage({
     ...(mode ? { mode } : {}),
   };
 
-  const facetDb = getAllRunsPrisma("own-data facet counts include the caller's own CI runs");
-  const [{ sessions, total }, repos, agentFacets, shapeFacets] = await Promise.all([
+  const [{ sessions, total }, repos, { agentFacets, shapeFacets }] = await Promise.all([
     listSessions(user.id, sessionOpts),
     listDistinctRepos(user.id),
-    // run-kind-exempt: facet counts beside a developer's own session filters.
-    // They must match what the list can show — and a developer's own CI runs are
-    // theirs to see, even though they stay out of every aggregate.
-    facetDb.session.groupBy({ by: ['agentType'], where: { userId: user.id } }),
-    facetDb.session.groupBy({
-      by: ['shapeLabel'],
-      orderBy: { _count: { shapeLabel: 'desc' } },
-      where: { shapeLabel: { not: null }, userId: user.id },
-    }),
+    getOwnSessionFacets(user.id),
   ]);
   const agentTypes = agentFacets.map((f) => f.agentType);
   const shapeLabels = shapeFacets.map((f) => f.shapeLabel as string);

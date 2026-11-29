@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import {
@@ -15,6 +17,9 @@ import {
   ERROR_RATE_WARN,
   ERROR_RATE_WINDOW_DAYS,
   LOW_OVERSIGHT_MODES,
+  MCP_TOKEN_REUSE_DEFAULT_THRESHOLD,
+  MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS,
+  MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT,
   parseBudgetThresholdParams,
   ROUTING_WASTE_CRITICAL_MULTIPLE,
   ROUTING_WASTE_DEFAULT_USD,
@@ -605,6 +610,82 @@ async function evalTeamSpendSpike(db: AlertsDb): Promise<Evaluation> {
   };
 }
 
+// MCP token reuse (M37): reads ONLY audit_log (+ audit_log_context for the client
+// id, users / oauth_clients for display names). The audit row never holds token
+// material (only a fixed justification string), and neither does this query.
+//
+// Dedupe: an alert_rule has at most one open alert_event (applyAlertTransition),
+// so a condition that stays true across ticks does not re-alert; it resolves once
+// the window slides past the last reuse row. `dedupeKey` additionally pins the
+// identity of the reuse set (sha256 of the sorted user/client pairs + window), so
+// the same reuse yields the same key on every tick.
+export async function evalMcpTokenReuse(db: AlertsDb, params: unknown): Promise<Evaluation> {
+  const p = paramsObject(params);
+  const rawThreshold = Number(p.threshold ?? MCP_TOKEN_REUSE_DEFAULT_THRESHOLD);
+  const threshold = Number.isFinite(rawThreshold) && rawThreshold >= 1 ? rawThreshold : 1;
+  const rawHours = Number(p.windowHours ?? MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS);
+  const windowHours =
+    Number.isFinite(rawHours) && rawHours > 0 ? rawHours : MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS;
+  const windowStart = new Date(Date.now() - windowHours * 3_600_000);
+  const rows = await db.$queryRaw<
+    {
+      client_id: string | null;
+      client_name: string | null;
+      login: string | null;
+      n: number | bigint;
+      user_id: string | null;
+    }[]
+  >(Prisma.sql`
+    SELECT a.target_user_id AS user_id,
+           u.github_login AS login,
+           c.client_id AS client_id,
+           oc.client_name AS client_name,
+           COUNT(*) AS n
+    FROM audit_log a
+    LEFT JOIN audit_log_context c ON c.audit_log_id = a.id
+    LEFT JOIN users u ON u.id = a.target_user_id
+    LEFT JOIN oauth_clients oc ON oc.id::text = c.client_id
+    WHERE a.action = 'MCP_TOKEN_REUSE_DETECTED'
+      AND a.ts >= ${windowStart}
+    GROUP BY a.target_user_id, u.github_login, c.client_id, oc.client_name
+    ORDER BY n DESC, a.target_user_id, c.client_id
+  `);
+  const count = rows.reduce((sum, r) => sum + Number(r.n), 0);
+  if (count < threshold) {
+    return null;
+  }
+  const pairs = rows.map((r) => `${r.user_id ?? ''}/${r.client_id ?? ''}`).sort();
+  const dedupeKey = createHash('sha256')
+    .update(`${windowHours}h|${pairs.join(',')}`)
+    .digest('hex')
+    .slice(0, 16);
+  return {
+    details: {
+      clients: [
+        ...new Map(
+          rows
+            .filter((r) => r.client_id)
+            .map((r) => [r.client_id, { clientId: r.client_id, clientName: r.client_name }]),
+        ).values(),
+      ].slice(0, MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT),
+      count,
+      dedupeKey: `mcp_token_reuse:${dedupeKey}`,
+      distinctClients: new Set(rows.map((r) => r.client_id).filter(Boolean)).size,
+      distinctUsers: new Set(rows.map((r) => r.user_id).filter(Boolean)).size,
+      threshold,
+      users: [
+        ...new Map(
+          rows
+            .filter((r) => r.user_id)
+            .map((r) => [r.user_id, { login: r.login, userId: r.user_id }]),
+        ).values(),
+      ].slice(0, MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT),
+      windowHours,
+    },
+    severity: 'critical',
+  };
+}
+
 async function evaluateRule(db: AlertsDb, rule: RuleRow): Promise<Evaluation> {
   switch (rule.ruleType) {
     case 'spend_spike':
@@ -625,6 +706,8 @@ async function evaluateRule(db: AlertsDb, rule: RuleRow): Promise<Evaluation> {
       return evalSecretExposure(db, rule.params);
     case 'team_spend_spike':
       return evalTeamSpendSpike(db);
+    case 'mcp_token_reuse':
+      return evalMcpTokenReuse(db, rule.params);
     default:
       // Any future types: unimplemented evaluators never fire rather than throwing,
       // so one bad rule can't fail the whole sweep.

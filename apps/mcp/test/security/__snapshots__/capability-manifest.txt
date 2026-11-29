@@ -1,0 +1,129 @@
+action:admin/access-grants/actions.ts#approveAllPending -> EXCLUDED: replaced by admin_approve_grants with explicit ids (no approve-all over MCP)
+action:admin/access-grants/actions.ts#approveGrant -> admin_approve_grants
+action:admin/access-grants/actions.ts#requestGrant -> grants_request
+action:admin/access-grants/actions.ts#revokeGrant -> admin_revoke_grant
+action:admin/alerts/actions.ts#acknowledgeAlert -> admin_acknowledge_alert
+action:admin/alerts/actions.ts#addChannel -> admin_add_alert_channel
+action:admin/alerts/actions.ts#deleteChannel -> admin_delete_alert_channel
+action:admin/alerts/actions.ts#silenceRule -> admin_silence_alert_rule
+action:admin/alerts/actions.ts#toggleChannel -> admin_set_alert_channel_enabled
+action:admin/alerts/actions.ts#toggleRule -> admin_set_alert_rule_enabled
+action:admin/alerts/actions.ts#unsilenceRule -> admin_unsilence_alert_rule
+action:admin/alerts/actions.ts#updateBudgetThreshold -> admin_update_budget_threshold
+action:admin/jobs/actions.ts#triggerJob -> admin_trigger_job
+action:admin/jobs/actions.ts#updateJobConfig -> admin_update_job_config
+action:admin/model-policy/actions.ts#setAllowedModels -> admin_set_model_policy
+action:admin/model-policy/actions.ts#setCheapCategories -> admin_set_model_policy
+action:admin/model-policy/actions.ts#setModelTierOverride -> admin_set_model_policy
+action:admin/org-roles/actions.ts#setOrgRole -> admin_set_org_role
+action:admin/retention/actions.ts#setTeamRetention -> admin_set_team_retention
+action:admin/team-roles/actions.ts#setTeamRole -> admin_set_team_role
+action:me/sessions/[id]/actions.ts#linkSessionPR -> me_link_session_pull_request
+action:me/sessions/[id]/actions.ts#revokeShare -> me_revoke_session_share
+action:me/sessions/[id]/actions.ts#shareSession -> me_share_session
+action:me/sessions/[id]/actions.ts#submitSessionFeedback -> me_submit_session_feedback
+action:me/sessions/[id]/actions.ts#unlinkSessionPR -> me_unlink_session_pull_request
+action:me/settings/connections/actions.ts#revokeConnectionClient -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
+action:me/settings/connections/actions.ts#revokeConnectionFamily -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
+action:me/settings/privacy/actions.ts#savePrivacySettings -> me_update_privacy_settings
+action:me/settings/profile/actions.ts#saveProfile -> me_update_profile
+page:/ -> EXCLUDED: landing redirect; no data
+page:/admin -> admin_get_settings
+page:/admin/access-grants -> admin_approve_grants, admin_get_settings, admin_revoke_grant
+page:/admin/access-grants/new -> grants_request
+page:/admin/adapters -> admin_get_settings
+page:/admin/alerts -> admin_acknowledge_alert, admin_add_alert_channel, admin_delete_alert_channel, admin_get_settings, admin_set_alert_channel_enabled, admin_set_alert_rule_enabled, admin_silence_alert_rule, admin_unsilence_alert_rule, admin_update_budget_threshold
+page:/admin/jobs -> admin_get_settings, admin_trigger_job, admin_update_job_config
+page:/admin/model-policy -> admin_get_settings, admin_set_model_policy
+page:/admin/org-roles -> admin_get_settings, admin_set_org_role
+page:/admin/price-tables -> admin_get_settings
+page:/admin/retention -> admin_get_settings, admin_set_team_retention
+page:/admin/team-roles -> admin_get_settings, admin_set_team_role
+page:/install -> EXCLUDED: hook installation instructions and token minting flow
+page:/login -> EXCLUDED: credential flow: authentication stays in the browser
+page:/me -> me_get_profile, me_get_usage_summary
+page:/me/grants -> grants_list_mine
+page:/me/grants/new -> grants_request
+page:/me/insights -> me_get_insights
+page:/me/prs -> me_list_pull_requests
+page:/me/prs/[...pr] -> me_get_pull_request
+page:/me/report -> me_get_report
+page:/me/search -> me_search_transcripts
+page:/me/sessions -> me_list_sessions
+page:/me/sessions/[id] -> me_get_session
+page:/me/sessions/[id]/transcript -> me_get_session_transcript
+page:/me/settings -> me_get_privacy_settings, me_get_profile
+page:/me/settings/audit -> me_get_audit_log
+page:/me/settings/connections -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
+page:/me/settings/privacy -> me_get_privacy_settings, me_update_privacy_settings
+page:/me/settings/profile -> me_get_profile, me_update_profile
+page:/me/settings/tokens -> me_list_cli_tokens, me_revoke_cli_token
+page:/me/trends -> me_get_trends
+page:/oauth/approve -> EXCLUDED: step-up approval page: the human approves a tier-2 write out-of-band, never through MCP
+page:/oauth/consent -> EXCLUDED: served by the OAuth consent flow, not a tool
+page:/org/adoption -> org_get_metrics
+page:/org/agents -> org_get_metrics
+page:/org/benchmarks -> org_get_metrics
+page:/org/dashboard -> org_get_overview
+page:/org/delivery -> org_get_metrics
+page:/org/governance -> org_get_metrics
+page:/org/knowledge -> org_get_metrics
+page:/org/mcp -> org_get_metrics
+page:/org/models -> org_get_metrics, org_simulate_model_routing
+page:/org/prompts -> org_get_metrics
+page:/org/quality -> org_get_metrics
+page:/org/report -> org_get_report
+page:/org/roi -> org_get_metrics
+page:/org/search -> org_search_sessions, org_search_transcripts
+page:/org/security -> org_get_metrics
+page:/org/sessions/[id] -> org_get_session
+page:/org/sessions/[id]/transcript -> org_get_session_transcript
+page:/org/sessions/compare -> org_compare_sessions
+page:/org/skills -> org_get_metrics
+page:/org/skills/[kind]/[name] -> org_get_metrics
+page:/org/teams -> org_list_teams
+page:/org/tools -> org_get_metrics
+page:/org/trends -> org_get_metrics
+page:/team/[slug] -> team_get_overview, team_list
+page:/team/[slug]/adoption -> team_get_metrics
+page:/team/[slug]/agents -> team_get_metrics
+page:/team/[slug]/mcp -> team_get_metrics
+page:/team/[slug]/member/[login] -> team_get_member
+page:/team/[slug]/member/[login]/sessions/[id] -> team_get_session
+page:/team/[slug]/member/[login]/sessions/[id]/transcript -> team_get_member_session_transcript
+page:/team/[slug]/prs -> team_get_metrics
+page:/team/[slug]/report -> team_get_report
+page:/team/[slug]/roster -> team_get_roster
+page:/team/[slug]/sessions -> team_list_active_sessions, team_list_sessions
+page:/team/[slug]/sessions/[id] -> team_get_session
+page:/team/[slug]/skills -> team_get_metrics
+page:/team/[slug]/skills/[kind]/[name] -> team_get_metrics
+page:/team/[slug]/tools -> team_get_metrics
+page:/team/[slug]/trends -> team_get_trends
+route:api/auth/callback/route.ts#GET -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/device/poll/route.ts#POST -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/device/start/route.ts#POST -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/login/route.ts#GET -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/logout/route.ts#POST -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/password/route.ts#POST -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/refresh/route.ts#POST -> EXCLUDED: credential flow: authentication stays in the browser
+route:api/auth/token/revoke/route.ts#POST -> me_revoke_cli_token
+route:api/auth/token/route.ts#POST -> EXCLUDED: mints a hook token from a password (credential minting is not exposed over MCP)
+route:api/auth/tokens/route.ts#GET -> me_list_cli_tokens
+route:api/me/delete/route.ts#POST -> me_request_account_deletion
+route:api/me/export/route.ts#GET -> me_list_sessions
+route:api/me/report/route.ts#GET -> me_get_report
+route:api/me/transcripts/[id]/route.ts#GET -> me_get_session_transcript
+route:api/org/models/simulate/route.ts#GET -> org_simulate_model_routing
+route:api/org/report/route.ts#GET -> org_get_report
+route:api/org/transcripts/[id]/route.ts#GET -> org_get_session_transcript
+route:api/team/[slug]/member/[login]/transcripts/[id]/route.ts#GET -> team_get_member_session_transcript
+route:api/team/[slug]/report/route.ts#GET -> team_get_report
+route:api/team/[slug]/sessions/stream/route.ts#GET -> team_list_active_sessions
+route:health/route.ts#GET -> EXCLUDED: apps/mcp serves its own /health
+route:metrics/route.ts#GET -> EXCLUDED: operational metrics endpoint, not a user capability
+route:oauth/approve/decision/route.ts#POST -> EXCLUDED: step-up approval decision: must be made by the human in the web session, never through MCP
+route:oauth/consent/decision/route.ts#POST -> EXCLUDED: served by the OAuth consent flow, not a tool
+virtual:hook-token-mint -> EXCLUDED: credential minting: hook tokens are issued only through the browser (listing and revoking are exposed)
+virtual:me-email-change -> EXCLUDED: identity change requires web + verification
+virtual:oauth-consent -> EXCLUDED: served by the OAuth consent flow, not a tool
