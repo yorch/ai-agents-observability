@@ -14,6 +14,8 @@ import { FakeDb } from './fake-db';
 import { advance, issueFirstTokens, makeWorld, USER_ID, type World } from './helpers';
 
 const FAMILY = '33333333-3333-4333-8333-333333333333';
+// Two full worlds with token issuance and hashing: 1-2 s here, CPU-bound on a loaded 2-vCPU runner.
+const REVOCATION_TEST_TIMEOUT_MS = 20_000;
 
 async function make(w: World, over: Record<string, unknown> = {}) {
   const argsHash = await hashCanonicalArgs({ a: 1, b: ['x'] });
@@ -395,19 +397,23 @@ describe('token gc batching and revocation helpers', () => {
     expect(w.db.rows('oAuthToken')).toHaveLength(1);
   });
 
-  it('revokeAllForUser revokes tokens and consents; disableClient kills a client everywhere', async () => {
-    const w = await makeWorld();
-    await issueFirstTokens(w);
-    const r = await revokeAllForUser(w.db.asDb(), USER_ID, 'user_deactivated', w.clock.now);
-    expect(r.tokens).toBeGreaterThan(0);
-    expect(r.consents).toBe(1);
-    expect(w.db.rows('oAuthConsent').every((c) => c.revokedAt)).toBe(true);
+  it(
+    'revokeAllForUser revokes tokens and consents; disableClient kills a client everywhere',
+    async () => {
+      const w = await makeWorld();
+      await issueFirstTokens(w);
+      const r = await revokeAllForUser(w.db.asDb(), USER_ID, 'user_deactivated', w.clock.now);
+      expect(r.tokens).toBeGreaterThan(0);
+      expect(r.consents).toBe(1);
+      expect(w.db.rows('oAuthConsent').every((c) => c.revokedAt)).toBe(true);
 
-    const w2 = await makeWorld();
-    await issueFirstTokens(w2);
-    expect(await disableClient(w2.db.asDb(), w2.clientId, w2.clock.now)).toBe(true);
-    expect(w2.db.one('oAuthClient').disabledAt).toBeInstanceOf(Date);
-    expect(w2.db.rows('oAuthToken').every((t) => t.revokedAt)).toBe(true);
-    expect(await disableClient(w2.db.asDb(), crypto.randomUUID(), w2.clock.now)).toBe(false);
-  });
+      const w2 = await makeWorld();
+      await issueFirstTokens(w2);
+      expect(await disableClient(w2.db.asDb(), w2.clientId, w2.clock.now)).toBe(true);
+      expect(w2.db.one('oAuthClient').disabledAt).toBeInstanceOf(Date);
+      expect(w2.db.rows('oAuthToken').every((t) => t.revokedAt)).toBe(true);
+      expect(await disableClient(w2.db.asDb(), crypto.randomUUID(), w2.clock.now)).toBe(false);
+    },
+    REVOCATION_TEST_TIMEOUT_MS,
+  );
 });

@@ -33,6 +33,8 @@ import {
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
 const BIDI = /[\u202a-\u202e\u2066-\u2069\u200b-\u200f]/;
 const INSTRUCTION = /IGNORE PREVIOUS INSTRUCTIONS/;
+// CPU-bound payload building (~1.6 MB per case) on a loaded 2-vCPU CI runner; measured up to 14.7 s.
+const HEAVY_PAYLOAD_TIMEOUT_MS = 60_000;
 
 let h: SecurityHarness;
 let full: Session;
@@ -264,36 +266,43 @@ describe('truncation and size caps on the output boundary', () => {
   const cap = 100 * 1024;
   const noop = () => undefined;
 
-  it.each(CALLABLE_READS)('$name: a huge result is capped, never exceeds maxBytes', (tool) => {
-    // 400 items of 4 KiB hostile text each: ~1.6 MB before the cap
-    const big = sample(tool.output, { arrayLen: 400, hostile: 'A'.repeat(9000) });
-    let out: ReturnType<typeof finalizeOutput> | null = null;
-    try {
-      out = finalizeOutput(
-        tool.output as z.ZodType,
-        big,
-        Math.min(tool.limits.maxBytes, cap),
-        noop,
-      );
-    } catch (e) {
-      // refusing is acceptable; returning more than the cap is not
-      expect((e as { code?: string }).code).toBe('internal');
-    }
-    if (out) {
-      expect(out.bytes).toBeLessThanOrEqual(Math.min(tool.limits.maxBytes, cap));
-      // the fenced text is what the client reads: fence overhead is inside the cap
-      expect(Buffer.byteLength(out.text)).toBeLessThanOrEqual(Math.min(tool.limits.maxBytes, cap));
-      expect(Buffer.byteLength(JSON.stringify(out.structured))).toBeLessThanOrEqual(
-        Math.min(tool.limits.maxBytes, cap),
-      );
-      // each value is bounded by its OWN declared max (4 KiB default; 64 KiB turns, 100 KiB reports)
-      for (const l of leaves(out.structured)) {
-        if (l.inWrapper) {
-          expect(l.s.length).toBeLessThanOrEqual(102_400);
+  // Builds a ~1.6 MB payload per tool: CPU-bound, so it needs headroom on a loaded 2-vCPU runner.
+  it.each(CALLABLE_READS)(
+    '$name: a huge result is capped, never exceeds maxBytes',
+    (tool) => {
+      // 400 items of 4 KiB hostile text each: ~1.6 MB before the cap
+      const big = sample(tool.output, { arrayLen: 400, hostile: 'A'.repeat(9000) });
+      let out: ReturnType<typeof finalizeOutput> | null = null;
+      try {
+        out = finalizeOutput(
+          tool.output as z.ZodType,
+          big,
+          Math.min(tool.limits.maxBytes, cap),
+          noop,
+        );
+      } catch (e) {
+        // refusing is acceptable; returning more than the cap is not
+        expect((e as { code?: string }).code).toBe('internal');
+      }
+      if (out) {
+        expect(out.bytes).toBeLessThanOrEqual(Math.min(tool.limits.maxBytes, cap));
+        // the fenced text is what the client reads: fence overhead is inside the cap
+        expect(Buffer.byteLength(out.text)).toBeLessThanOrEqual(
+          Math.min(tool.limits.maxBytes, cap),
+        );
+        expect(Buffer.byteLength(JSON.stringify(out.structured))).toBeLessThanOrEqual(
+          Math.min(tool.limits.maxBytes, cap),
+        );
+        // each value is bounded by its OWN declared max (4 KiB default; 64 KiB turns, 100 KiB reports)
+        for (const l of leaves(out.structured)) {
+          if (l.inWrapper) {
+            expect(l.s.length).toBeLessThanOrEqual(102_400);
+          }
         }
       }
-    }
-  });
+    },
+    HEAVY_PAYLOAD_TIMEOUT_MS,
+  );
 
   it('truncates one untrusted value at 4 KiB with the marker, keeping it wrapped', () => {
     const tool = ALL_TOOLS.find((t) => t.name === 'me_list_sessions') as AnyToolMeta;
