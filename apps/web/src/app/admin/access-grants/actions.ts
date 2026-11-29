@@ -1,172 +1,78 @@
 'use server';
 
-import { AuditAction, type GrantScope } from '@ai-agents-observability/db';
+import {
+  approveAllPending as approveAllPendingDomain,
+  approveGrant as approveGrantDomain,
+  requestGrant as requestGrantDomain,
+  revokeGrant as revokeGrantDomain,
+} from '@ai-agents-observability/actions';
+import type { GrantScope } from '@ai-agents-observability/db';
 import { revalidatePath } from 'next/cache';
 
 import { withActionResult } from '@/lib/action-result';
-import { writeAuditLog } from '@/lib/audit';
-import { getPrisma } from '@/lib/prisma';
 import { requireGrantRequester, requireOrgAdmin } from '@/lib/roles';
+import { toActionResult, webActionCtx } from '@/lib/web-action-ctx';
 
-// Default grant lifetime when an approver doesn't specify one (P9-003).
-const DEFAULT_GRANT_HOURS = 48;
+function parseHours(formData: FormData): number | null {
+  const raw = String(formData.get('hours') ?? '').trim();
+  return Number(raw) > 0 ? Number(raw) : null;
+}
 
 /**
- * Request a time-boxed transcript-access grant (DESIGN_DOC §8.4). For now only
- * org_admins can request (P9-005 adds the research capability). The grant starts
- * UNAPPROVED (granted_at null) — it grants nothing until an org_admin approves.
+ * Request a time-boxed transcript-access grant (DESIGN_DOC §8.4). org_admin or
+ * investigator; the grant starts UNAPPROVED and grants nothing until a (different)
+ * org_admin approves. Thin adapter over the domain function.
  */
 export const requestGrant = withActionResult(async (formData) => {
-  // org_admin OR investigator (P9-005) — never viewer_aggregate. Approval still
-  // requires org_admin, so an investigator can't self-approve.
   const { user } = await requireGrantRequester();
-
-  const scope = String(formData.get('scope') ?? '') as GrantScope;
-  const justification = String(formData.get('justification') ?? '').trim();
-  const targetUserId = String(formData.get('targetUserId') ?? '').trim() || null;
-  const targetSessionId = String(formData.get('targetSessionId') ?? '').trim() || null;
-
-  if (justification.length < 3) {
-    return { error: 'Justification must be at least 3 characters.', ok: false };
-  }
-  if (scope === 'SINGLE_SESSION' && !targetSessionId) {
-    return { error: 'Single-session scope requires a target session id.', ok: false };
-  }
-  if (scope === 'USER_SESSIONS' && !targetUserId) {
-    return { error: 'User-sessions scope requires a target user id.', ok: false };
-  }
-
-  await getPrisma().accessGrant.create({
-    data: { granteeUserId: user.id, justification, scope, targetSessionId, targetUserId },
+  const outcome = await requestGrantDomain(await webActionCtx(user.id), {
+    justification: String(formData.get('justification') ?? ''),
+    scope: String(formData.get('scope') ?? '') as GrantScope,
+    targetSessionId: String(formData.get('targetSessionId') ?? ''),
+    targetUserId: String(formData.get('targetUserId') ?? ''),
   });
-
-  await writeAuditLog({
-    action: AuditAction.GRANT_REQUESTED,
-    actorUserId: user.id,
-    justification,
-    targetSessionId: targetSessionId ?? undefined,
-    targetUserId: targetUserId ?? undefined,
-  });
-
-  revalidatePath('/admin/access-grants');
-  revalidatePath('/me/grants');
-  return { message: 'Request submitted.', ok: true };
+  const result = toActionResult(outcome, () => 'Request submitted.');
+  if (result.ok) {
+    revalidatePath('/admin/access-grants');
+    revalidatePath('/me/grants');
+  }
+  return result;
 });
 
-/**
- * Approve a pending grant: set granted_at + a required expiry (default 48h). Only
- * org_admins approve. Audited; the viewed user sees it in /me/audit.
- */
+/** Approve one pending grant (default 48h, capped at 720h). Refuses self-approval. */
 export const approveGrant = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-
-  const id = String(formData.get('id') ?? '');
-  const hoursRaw = String(formData.get('hours') ?? '').trim();
-  const hours = Number(hoursRaw) > 0 ? Number(hoursRaw) : DEFAULT_GRANT_HOURS;
-  if (!id) {
-    return { error: 'Missing grant id — refresh and try again.', ok: false };
-  }
-
-  const db = getPrisma();
-  const expiresAt = new Date(Date.now() + hours * 3_600_000);
-
-  // Read the grant's targets BEFORE the update so the audit row always has full
-  // context — a refetch after the write could race a concurrent grant deletion.
-  const grant = await db.accessGrant.findFirst({ where: { grantedAt: null, id, revokedAt: null } });
-  if (!grant) {
-    return { error: 'Grant is no longer pending — refresh and try again.', ok: false };
-  }
-
-  // updateMany so a grant approved/revoked between the read and write is a no-op,
-  // not a thrown P2025. Only approve grants that are still pending.
-  const { count } = await db.accessGrant.updateMany({
-    data: { expiresAt, grantedAt: new Date(), grantedByUserId: user.id },
-    where: { grantedAt: null, id, revokedAt: null },
+  const outcome = await approveGrantDomain(await webActionCtx(user.id), {
+    hours: parseHours(formData),
+    id: String(formData.get('id') ?? ''),
   });
-
-  if (count === 0) {
-    return { error: 'Grant is no longer pending — refresh and try again.', ok: false };
-  }
-
-  await writeAuditLog({
-    action: AuditAction.GRANT_APPROVED,
-    actorUserId: user.id,
-    justification: `Approved grant, expires ${expiresAt.toISOString()}`,
-    targetSessionId: grant.targetSessionId ?? undefined,
-    targetUserId: grant.targetUserId ?? undefined,
-  });
-
+  const result = toActionResult(outcome, () => 'Grant approved.');
   revalidatePath('/admin/access-grants');
-  return { message: 'Grant approved.', ok: true };
+  return result;
 });
 
-/**
- * R8: approve every currently-pending grant in one action (bulk approve from the
- * "needs attention" queue), each with the same bounded window. Writes one audit
- * row per grant so each viewed user still sees the access in their feed.
- */
+/** R8: approve every pending grant except the actor's own, with one bounded window. */
 export const approveAllPending = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-  const hoursRaw = String(formData.get('hours') ?? '').trim();
-  const hours = Number(hoursRaw) > 0 ? Number(hoursRaw) : DEFAULT_GRANT_HOURS;
-
-  const db = getPrisma();
-  const pending = await db.accessGrant.findMany({ where: { grantedAt: null, revokedAt: null } });
-  if (pending.length === 0) {
-    return { error: 'No pending requests — refresh and try again.', ok: false };
-  }
-
-  const expiresAt = new Date(Date.now() + hours * 3_600_000);
-  await db.accessGrant.updateMany({
-    data: { expiresAt, grantedAt: new Date(), grantedByUserId: user.id },
-    where: { grantedAt: null, revokedAt: null },
+  const outcome = await approveAllPendingDomain(await webActionCtx(user.id), {
+    hours: parseHours(formData),
   });
-
-  for (const g of pending) {
-    await writeAuditLog({
-      action: AuditAction.GRANT_APPROVED,
-      actorUserId: user.id,
-      justification: `Bulk-approved, expires ${expiresAt.toISOString()}`,
-      targetSessionId: g.targetSessionId ?? undefined,
-      targetUserId: g.targetUserId ?? undefined,
-    });
-  }
-
+  const result = toActionResult(outcome, (v) =>
+    v.skippedOwn > 0
+      ? `Approved ${v.approved} requests. Skipped ${v.skippedOwn} of your own — another admin must approve them.`
+      : `Approved ${v.approved} requests.`,
+  );
   revalidatePath('/admin/access-grants');
-  return { message: `Approved ${pending.length} requests.`, ok: true };
+  return result;
 });
 
 /** Revoke an active grant immediately (sets revoked_at). Audited. */
 export const revokeGrant = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-
-  const id = String(formData.get('id') ?? '');
-  if (!id) {
-    return { error: 'Missing grant id — refresh and try again.', ok: false };
-  }
-
-  const db = getPrisma();
-  const grant = await db.accessGrant.findFirst({ where: { id, revokedAt: null } });
-  if (!grant) {
-    return { error: 'Grant already revoked or not found — refresh and try again.', ok: false };
-  }
-
-  const { count } = await db.accessGrant.updateMany({
-    data: { revokedAt: new Date() },
-    where: { id, revokedAt: null },
+  const outcome = await revokeGrantDomain(await webActionCtx(user.id), {
+    id: String(formData.get('id') ?? ''),
   });
-
-  if (count === 0) {
-    return { error: 'Grant already revoked or not found — refresh and try again.', ok: false };
-  }
-
-  await writeAuditLog({
-    action: AuditAction.GRANT_REVOKED,
-    actorUserId: user.id,
-    targetSessionId: grant.targetSessionId ?? undefined,
-    targetUserId: grant.targetUserId ?? undefined,
-  });
-
+  const result = toActionResult(outcome, () => 'Grant revoked.');
   revalidatePath('/admin/access-grants');
-  return { message: 'Grant revoked.', ok: true };
+  return result;
 });

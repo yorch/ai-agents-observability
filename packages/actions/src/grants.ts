@@ -1,0 +1,234 @@
+import { auditInTx } from '@ai-agents-observability/access';
+import type { GrantScope } from '@ai-agents-observability/db';
+
+import type { ActionCtx } from './ctx';
+import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { inTransaction, lockActor } from './roles';
+
+/** Default grant lifetime when an approver doesn't specify one (P9-003). */
+export const DEFAULT_GRANT_HOURS = 48;
+
+const HOUR_MS = 3_600_000;
+
+/** Positive hours, else the default; always capped at `policy.maxGrantHours`. */
+export function resolveGrantHours(raw: number | null | undefined, maxGrantHours: number): number {
+  const hours = typeof raw === 'number' && raw > 0 ? raw : DEFAULT_GRANT_HOURS;
+  return Math.min(hours, maxGrantHours);
+}
+
+export type RequestGrantInput = {
+  scope: GrantScope;
+  justification: string;
+  targetUserId?: string | null;
+  targetSessionId?: string | null;
+};
+
+/** Request a time-boxed transcript-access grant (ORG_ADMIN or INVESTIGATOR). Starts unapproved. */
+export async function requestGrant(
+  ctx: ActionCtx,
+  input: RequestGrantInput,
+): Promise<ActionOutcome<{ id: string }>> {
+  const justification = input.justification.trim();
+  const targetUserId = input.targetUserId?.trim() || null;
+  const targetSessionId = input.targetSessionId?.trim() || null;
+  if (justification.length < 3) {
+    return actionFail('invalid_input', 'Justification must be at least 3 characters.');
+  }
+  if (input.scope === 'SINGLE_SESSION' && !targetSessionId) {
+    return actionFail('invalid_input', 'Single-session scope requires a target session id.');
+  }
+  if (input.scope === 'USER_SESSIONS' && !targetUserId) {
+    return actionFail('invalid_input', 'User-sessions scope requires a target user id.');
+  }
+  return inTransaction(ctx, async (tx) => {
+    await lockActor(tx, ctx, 'grant_requester');
+    const row = await tx.accessGrant.create({
+      data: {
+        granteeUserId: ctx.actor.userId,
+        justification,
+        scope: input.scope,
+        targetSessionId,
+        targetUserId,
+      },
+    });
+    await auditInTx(
+      tx,
+      {
+        action: 'GRANT_REQUESTED',
+        actorUserId: ctx.actor.userId,
+        justification,
+        targetSessionId: targetSessionId ?? undefined,
+        targetUserId: targetUserId ?? undefined,
+      },
+      ctx.meta,
+      ctx.actor.channel,
+    );
+    return actionOk({ id: row?.id ?? '' });
+  });
+}
+
+const SELF_APPROVAL_MESSAGE = "You can't approve your own access request — ask another admin.";
+
+export type ApproveGrantInput = { id: string; hours?: number | null };
+
+/**
+ * Approve one pending grant. Refuses the actor's own request (on every channel)
+ * and records the refusal; the expiry is capped at `policy.maxGrantHours`.
+ */
+export async function approveGrant(
+  ctx: ActionCtx,
+  input: ApproveGrantInput,
+): Promise<ActionOutcome<{ expiresAt: Date }>> {
+  if (!input.id) {
+    return actionFail('invalid_input', 'Missing grant id — refresh and try again.');
+  }
+  const hours = resolveGrantHours(input.hours, ctx.policy.maxGrantHours);
+  return inTransaction(ctx, async (tx) => {
+    await lockActor(tx, ctx, 'admin');
+    const now = ctx.now();
+    const expiresAt = new Date(now.getTime() + hours * HOUR_MS);
+
+    const grant = await tx.accessGrant.findFirst({
+      where: { grantedAt: null, id: input.id, revokedAt: null },
+    });
+    if (!grant) {
+      return actionFail('conflict', 'Grant is no longer pending — refresh and try again.');
+    }
+
+    if (!ctx.policy.allowSelfApproval && grant.granteeUserId === ctx.actor.userId) {
+      // The denial is data, not an exception: returning (not throwing) commits the row.
+      await auditInTx(
+        tx,
+        {
+          action: 'GRANT_REQUESTED',
+          actorUserId: ctx.actor.userId,
+          justification: 'Refused: self-approval of an access grant',
+          targetSessionId: grant.targetSessionId ?? undefined,
+          targetUserId: grant.targetUserId ?? undefined,
+        },
+        ctx.meta,
+        ctx.actor.channel,
+      );
+      return actionFail('self_action_refused', SELF_APPROVAL_MESSAGE);
+    }
+
+    const { count } = await tx.accessGrant.updateMany({
+      data: { expiresAt, grantedAt: now, grantedByUserId: ctx.actor.userId },
+      where: { grantedAt: null, id: input.id, revokedAt: null },
+    });
+    if (count === 0) {
+      return actionFail('conflict', 'Grant is no longer pending — refresh and try again.');
+    }
+    await auditInTx(
+      tx,
+      {
+        action: 'GRANT_APPROVED',
+        actorUserId: ctx.actor.userId,
+        justification: `Approved grant, expires ${expiresAt.toISOString()}`,
+        targetSessionId: grant.targetSessionId ?? undefined,
+        targetUserId: grant.targetUserId ?? undefined,
+      },
+      ctx.meta,
+      ctx.actor.channel,
+    );
+    return actionOk({ expiresAt });
+  });
+}
+
+export type ApproveAllResult = { approved: number; skippedOwn: number; expiresAt: Date };
+
+/**
+ * Approve every pending grant except the actor's own. Each grant is updated and
+ * audited individually inside the one transaction, so a request that lands
+ * mid-way is neither approved nor missing its audit row.
+ */
+export async function approveAllPending(
+  ctx: ActionCtx,
+  input: { hours?: number | null },
+): Promise<ActionOutcome<ApproveAllResult>> {
+  const hours = resolveGrantHours(input.hours, ctx.policy.maxGrantHours);
+  return inTransaction(ctx, async (tx) => {
+    await lockActor(tx, ctx, 'admin');
+    const now = ctx.now();
+    const expiresAt = new Date(now.getTime() + hours * HOUR_MS);
+
+    const pending = await tx.accessGrant.findMany({ where: { grantedAt: null, revokedAt: null } });
+    const own = ctx.policy.allowSelfApproval
+      ? []
+      : pending.filter((g) => g.granteeUserId === ctx.actor.userId);
+    const approvable = pending.filter((g) => !own.includes(g));
+    if (approvable.length === 0) {
+      return actionFail(
+        'conflict',
+        own.length > 0
+          ? 'Only your own requests are pending — another admin must approve them.'
+          : 'No pending requests — refresh and try again.',
+      );
+    }
+
+    let approved = 0;
+    for (const g of approvable) {
+      const { count } = await tx.accessGrant.updateMany({
+        data: { expiresAt, grantedAt: now, grantedByUserId: ctx.actor.userId },
+        where: { grantedAt: null, id: g.id, revokedAt: null },
+      });
+      if (count === 0) {
+        continue;
+      }
+      approved += 1;
+      await auditInTx(
+        tx,
+        {
+          action: 'GRANT_APPROVED',
+          actorUserId: ctx.actor.userId,
+          justification: `Bulk-approved, expires ${expiresAt.toISOString()}`,
+          targetSessionId: g.targetSessionId ?? undefined,
+          targetUserId: g.targetUserId ?? undefined,
+        },
+        ctx.meta,
+        ctx.actor.channel,
+      );
+    }
+    if (approved === 0) {
+      return actionFail('conflict', 'No pending requests — refresh and try again.');
+    }
+    return actionOk({ approved, expiresAt, skippedOwn: own.length });
+  });
+}
+
+/** Revoke an active (or pending) grant immediately. */
+export async function revokeGrant(
+  ctx: ActionCtx,
+  input: { id: string },
+): Promise<ActionOutcome<{ id: string }>> {
+  if (!input.id) {
+    return actionFail('invalid_input', 'Missing grant id — refresh and try again.');
+  }
+  const stale = 'Grant already revoked or not found — refresh and try again.';
+  return inTransaction(ctx, async (tx) => {
+    await lockActor(tx, ctx, 'admin');
+    const grant = await tx.accessGrant.findFirst({ where: { id: input.id, revokedAt: null } });
+    if (!grant) {
+      return actionFail('conflict', stale);
+    }
+    const { count } = await tx.accessGrant.updateMany({
+      data: { revokedAt: ctx.now() },
+      where: { id: input.id, revokedAt: null },
+    });
+    if (count === 0) {
+      return actionFail('conflict', stale);
+    }
+    await auditInTx(
+      tx,
+      {
+        action: 'GRANT_REVOKED',
+        actorUserId: ctx.actor.userId,
+        targetSessionId: grant.targetSessionId ?? undefined,
+        targetUserId: grant.targetUserId ?? undefined,
+      },
+      ctx.meta,
+      ctx.actor.channel,
+    );
+    return actionOk({ id: input.id });
+  });
+}
