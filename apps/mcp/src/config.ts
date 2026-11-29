@@ -35,6 +35,8 @@ const ConfigSchema = z.object({
   // Browser origins allowed on /mcp (comma-separated). Unset means none.
   mcp_allowed_origins: commaSeparatedList,
   mcp_db_pool_max: z.coerce.number().int().min(1).max(100).default(10),
+  // Per-connection statement_timeout in ms (design 4.5: reads 15 s).
+  mcp_db_statement_timeout_ms: z.coerce.number().int().min(1000).max(300_000).default(15_000),
   // Root secret for HKDF-derived purpose keys (the cursor HMAC uses the "cursor"
   // domain string). Never used directly for signing.
   mcp_hmac_key: z.string().min(32, 'MCP_HMAC_KEY must be at least 32 characters'),
@@ -127,6 +129,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     log_level: env.LOG_LEVEL,
     mcp_allowed_origins: env.MCP_ALLOWED_ORIGINS,
     mcp_db_pool_max: env.MCP_DB_POOL_MAX,
+    mcp_db_statement_timeout_ms: env.MCP_DB_STATEMENT_TIMEOUT_MS,
     mcp_hmac_key: env.MCP_HMAC_KEY,
     mcp_jwt_ed25519_private_key: env.MCP_JWT_ED25519_PRIVATE_KEY,
     mcp_jwt_ed25519_public_key: env.MCP_JWT_ED25519_PUBLIC_KEY,

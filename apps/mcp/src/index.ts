@@ -1,10 +1,12 @@
 import { configureQueries, getAllRunsPrisma, getPrisma } from '@ai-agents-observability/queries/db';
+import { setPriceSource } from '@ai-agents-observability/queries/price-source';
 import { getS3Client, streamTranscript } from '@ai-agents-observability/queries/s3';
 
 import { createApp } from './app';
 import { loadConfig } from './config';
 import { startOAuthGc } from './gc';
 import { createLogger } from './lib/logger';
+import { createIngestPriceSource } from './lib/price-source';
 import { configureOAuth, createRateLimiter, loadOAuthKeys } from './oauth';
 import { configureMcp, mcpSessions } from './server';
 import { createBucketProbe } from './server/readyz';
@@ -19,7 +21,11 @@ async function main(): Promise<void> {
 
   // The one shared Prisma client (one pool, `run_kind` guard). The OAuth routes, the
   // GC and the MCP server all use it; apps/mcp never builds a client of its own.
-  configureQueries({ databaseUrl: config.database_url });
+  configureQueries({
+    client: { max: config.mcp_db_pool_max, statementTimeoutMs: config.mcp_db_statement_timeout_ms },
+    databaseUrl: config.database_url,
+  });
+  setPriceSource(createIngestPriceSource(config.ingest_url));
   const db = getPrisma();
 
   const s3 = getS3Client({

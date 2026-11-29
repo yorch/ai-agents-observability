@@ -1,8 +1,6 @@
-import { getS3Client, streamTranscript } from '@ai-agents-observability/queries/s3';
 import { asUntrusted, type TranscriptPage } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
-import { loadConfig } from '../../config';
 import { McpToolError } from '../registry';
 
 /**
@@ -15,31 +13,6 @@ import { McpToolError } from '../registry';
  * split or repeat a line. Transcripts are redacted before they reach S3; nothing here
  * adds content.
  */
-
-export type TranscriptSource = {
-  open(key: string, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
-};
-
-let source: TranscriptSource | null = null;
-
-/** Boot or test wiring. Without it the source is built lazily from `loadConfig()`. */
-export function configureTranscriptSource(next: TranscriptSource | null): void {
-  source = next;
-}
-
-function defaultSource(): TranscriptSource {
-  const config = loadConfig();
-  const s3 = getS3Client({
-    s3AccessKeyId: config.s3_access_key_id,
-    s3Bucket: config.s3_bucket,
-    s3Endpoint: config.s3_endpoint,
-    s3Region: config.s3_region,
-    s3SecretAccessKey: config.s3_secret_access_key,
-  });
-  return {
-    open: (key) => streamTranscript(s3, { s3Bucket: config.s3_bucket }, key),
-  };
-}
 
 export type TranscriptCursor = { index: number; offset: number };
 type Turn = z.infer<typeof TranscriptPage>['turns'][number];
@@ -110,6 +83,8 @@ export type ReadPageInput = {
   cursor: TranscriptCursor | null;
   key: string;
   maxBytes: number;
+  /** Opens the object as decompressed NDJSON (`ctx.openTranscript`). */
+  open: (key: string) => Promise<ReadableStream<Uint8Array>>;
   sessionId: string;
   signal: AbortSignal;
 };
@@ -120,11 +95,10 @@ export type TranscriptPageResult = {
 };
 
 export async function readTranscriptPage(input: ReadPageInput): Promise<TranscriptPageResult> {
-  const src = source ?? defaultSource();
   const start = input.cursor ?? { index: 0, offset: 0 };
   let stream: ReadableStream<Uint8Array>;
   try {
-    stream = await src.open(input.key, input.signal);
+    stream = await input.open(input.key);
   } catch {
     throw new McpToolError('not_found', 'The transcript is not available.');
   }
@@ -230,8 +204,11 @@ export async function readTranscriptPage(input: ReadPageInput): Promise<Transcri
 
 /** Run a page read and fill `next_cursor` through the bound cursor codec. */
 export async function transcriptPage(
-  ctx: { cursor: { decode<X>(t: string): Promise<X>; encode(p: unknown): Promise<string> } },
-  input: Omit<ReadPageInput, 'cursor'> & { cursor: string | undefined },
+  ctx: {
+    cursor: { decode<X>(t: string): Promise<X>; encode(p: unknown): Promise<string> };
+    openTranscript: ReadPageInput['open'];
+  },
+  input: Omit<ReadPageInput, 'cursor' | 'open'> & { cursor: string | undefined },
 ): Promise<z.infer<typeof TranscriptPage>> {
   let start: TranscriptCursor | null = null;
   if (input.cursor) {
@@ -250,6 +227,10 @@ export async function transcriptPage(
       throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
     }
   }
-  const { next, page } = await readTranscriptPage({ ...input, cursor: start });
+  const { next, page } = await readTranscriptPage({
+    ...input,
+    cursor: start,
+    open: ctx.openTranscript,
+  });
   return { ...page, next_cursor: next ? await ctx.cursor.encode(next) : null };
 }

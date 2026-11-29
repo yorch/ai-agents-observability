@@ -8,7 +8,6 @@ import { ORG_TOOLS } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tools } from '../../src/tools/org';
-import { configureTranscriptSource } from '../../src/tools/org/transcripts';
 import type { McpHarness } from '../server/harness';
 import {
   callAs,
@@ -89,7 +88,6 @@ beforeEach(async () => {
   h = await toolHarness(tools);
   world = defaultWorld();
   installWorld(h, world);
-  configureTranscriptSource(null);
   S.getSessionOrgContext.mockImplementation(async (id: string) =>
     id === IDS.sessionC ? null : ctxOf(),
   );
@@ -392,15 +390,13 @@ describe('org_get_session_transcript', () => {
   const SCOPES = 'org:sessions';
   const LINE = JSON.stringify({ message: { content: INJECTION, role: 'user' }, type: 'user' });
   beforeEach(() => {
-    configureTranscriptSource({
-      open: async () =>
-        new ReadableStream({
-          start(c) {
-            c.enqueue(new TextEncoder().encode(`${LINE}\n`));
-            c.close();
-          },
-        }),
-    });
+    h.deps.openTranscript = async () =>
+      new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(`${LINE}\n`));
+          c.close();
+        },
+      });
   });
   const args = { session_id: IDS.sessionA };
 
@@ -448,7 +444,7 @@ describe('org_get_session_transcript', () => {
     expect(code(none)).toBe('not_found');
     S.getSessionOrgContext.mockResolvedValue(ctxOf({ shareTranscriptsWithOrg: true }));
     const open = vi.fn();
-    configureTranscriptSource({ open });
+    h.deps.openTranscript = open;
     Object.defineProperty(h.db, 'auditLog', {
       configurable: true,
       get: () => ({

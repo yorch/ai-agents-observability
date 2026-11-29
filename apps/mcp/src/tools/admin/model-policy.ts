@@ -34,20 +34,8 @@ async function loadPolicy(ctx: ToolCtx, agentType: string) {
   };
 }
 
-/**
- * `defineTool` checks for a `confirm` input by reading `input.shape`, which a discriminated
- * union (this catalogue entry) does not have. Every branch of the union spreads
- * `confirmFields`, so the check is satisfied by construction; it is shown a stand-in input
- * here and the registered tool keeps the real catalogue entry (the registry requires the
- * catalogue entry by identity).
- */
-const definitionMeta = {
-  ...adminSetModelPolicy,
-  input: { shape: { confirm: true } } as unknown as typeof adminSetModelPolicy.input,
-};
-
 const built = defineTool(
-  definitionMeta,
+  adminSetModelPolicy,
   async (ctx, input) => {
     const actionCtx = ctx.actionCtx();
     switch (input.kind) {
@@ -125,9 +113,4 @@ const built = defineTool(
   },
 );
 
-const setPolicy: RegisteredTool = {
-  ...built,
-  meta: adminSetModelPolicy as unknown as RegisteredTool['meta'],
-};
-
-export const modelPolicyTools: readonly RegisteredTool[] = [setPolicy];
+export const modelPolicyTools: readonly RegisteredTool[] = [built];

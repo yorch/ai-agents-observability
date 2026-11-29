@@ -1,7 +1,7 @@
 import { TRUNCATION_MARKER } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
-import { renderFencedText, truncateUntrusted } from '../lib/untrusted';
+import { renderFencedText, truncateUntrustedBySchema } from '../lib/untrusted';
 import { McpToolError } from './errors';
 
 /**
@@ -157,7 +157,7 @@ export function finalizeOutput(
   maxBytes: number,
   onInvalid: (paths: string[]) => void,
 ): FinalizedOutput {
-  let candidate = truncateUntrusted(raw);
+  let candidate = truncateUntrustedBySchema(raw, schema);
   let parsed = schema.safeParse(candidate);
   for (let i = 0; i < 2 && !parsed.success; i++) {
     candidate = applyMaxTruncation(candidate, parsed.error.issues as unknown as Issue[]);

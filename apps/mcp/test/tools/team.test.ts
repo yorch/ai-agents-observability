@@ -2,7 +2,6 @@ import * as sessionsQ from '@ai-agents-observability/queries/sessions-queries';
 import * as teamQ from '@ai-agents-observability/queries/team-queries';
 import { TEAM_TOOLS } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { configureTranscriptSource } from '../../src/tools/org/transcripts';
 import { tools } from '../../src/tools/team';
 import type { McpHarness } from '../server/harness';
 import {
@@ -46,7 +45,6 @@ beforeEach(async () => {
   installWorld(h, world);
   T.resolveTeamVisibility.mockResolvedValue({ totalCount: 4, visibleIds: [IDS.owner] });
   T.getTeamSessionFrequencyDistribution.mockResolvedValue([{ bucket: '1-2', userCount: 3 }]);
-  configureTranscriptSource(null);
 });
 
 describe('catalogue', () => {
@@ -369,6 +367,8 @@ describe('team_list_active_sessions', () => {
     h.clock.now = new Date(h.clock.now.getTime() + 11_000);
     const later = await h.call(token, sessionId, 'team_list_active_sessions', { team: 'core' });
     expect(later.isError).toBe(false);
+    // Polling every 10 s writes ONE audit row per token+team per hour (design 4.2).
+    expect(h.db.audits('VIEW_SESSION')).toHaveLength(1);
   });
 });
 
@@ -394,19 +394,17 @@ describe('team_get_member_session_transcript (lead_strict)', () => {
       userId: IDS.owner,
     });
     const opened: string[] = [];
-    configureTranscriptSource({
-      open: async (key) => {
-        opened.push(key);
-        const body = new TextEncoder().encode(`${NDJSON_LINES.join('\n')}\n`);
-        return new ReadableStream({
-          start(c) {
-            c.enqueue(body.slice(0, 900));
-            c.enqueue(body.slice(900));
-            c.close();
-          },
-        });
-      },
-    });
+    h.deps.openTranscript = async (key) => {
+      opened.push(key);
+      const body = new TextEncoder().encode(`${NDJSON_LINES.join('\n')}\n`);
+      return new ReadableStream({
+        start(c) {
+          c.enqueue(body.slice(0, 900));
+          c.enqueue(body.slice(900));
+          c.close();
+        },
+      });
+    };
   });
 
   it('streams a byte-capped page, audits once per session and token, and pages by cursor', async () => {
@@ -497,7 +495,7 @@ describe('team_get_member_session_transcript (lead_strict)', () => {
 
   it('is fail-closed: no bytes are read when the audit row cannot be written', async () => {
     const open = vi.fn();
-    configureTranscriptSource({ open });
+    h.deps.openTranscript = open;
     Object.defineProperty(h.db, 'auditLog', {
       configurable: true,
       get: () => ({

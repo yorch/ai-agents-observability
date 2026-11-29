@@ -1,4 +1,9 @@
-import { createClient, type PrismaClient, withInteractiveOnly } from '@ai-agents-observability/db';
+import {
+  type ClientOptions,
+  createClient,
+  type PrismaClient,
+  withInteractiveOnly,
+} from '@ai-agents-observability/db';
 
 // Lazy singleton — only constructs the Prisma client on first use, so modules
 // can import this file without a database URL (Next evaluates route modules
@@ -23,13 +28,22 @@ const globalForPrisma = globalThis as unknown as {
 };
 
 let configuredUrl: string | (() => string) | undefined;
+let configuredClientOptions: ClientOptions | undefined;
 
 /**
  * Idempotent. The first configuration wins; later calls are no-ops. A function
  * is a lazy provider, resolved at first client construction (never at import or
  * configure time), so a host can register before its environment is available.
+ * `client` (pool size, statement timeout) is optional; omitting it keeps the
+ * driver defaults, which is what web and ingest do.
  */
-export function configureQueries(opts: { databaseUrl: string | (() => string) }): void {
+export function configureQueries(opts: {
+  databaseUrl: string | (() => string);
+  client?: ClientOptions;
+}): void {
+  if (configuredUrl === undefined) {
+    configuredClientOptions = opts.client;
+  }
   configuredUrl ??= opts.databaseUrl;
 }
 
@@ -40,6 +54,7 @@ function base(): PrismaClient {
     }
     globalForPrisma._prismaAllRuns = createClient(
       typeof configuredUrl === 'function' ? configuredUrl() : configuredUrl,
+      configuredClientOptions,
     );
   }
   return globalForPrisma._prismaAllRuns;

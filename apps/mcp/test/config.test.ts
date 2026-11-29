@@ -31,6 +31,7 @@ describe('loadConfig', () => {
     expect(config.git_sha).toBe('dev');
     expect(config.trusted_proxy_count).toBe(1);
     expect(config.mcp_db_pool_max).toBe(10);
+    expect(config.mcp_db_statement_timeout_ms).toBe(15_000);
     expect(config.mcp_jwt_retired_public_keys).toEqual([]);
     expect(config.mcp_allowed_origins).toEqual([]);
     expect(config.s3_region).toBe('us-east-1');

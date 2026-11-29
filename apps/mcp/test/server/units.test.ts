@@ -6,6 +6,7 @@ import {
   defineToolMeta,
   MAX_RESULT_BYTES,
   untrusted,
+  untrustedOrNull,
   writeResult,
 } from '@ai-agents-observability/schemas';
 import { Hono } from 'hono';
@@ -25,6 +26,7 @@ import {
   renderFencedText,
   truncateText,
   truncateUntrusted,
+  truncateUntrustedBySchema,
 } from '../../src/lib/untrusted';
 import { configureMcp, resetMcpConfiguration } from '../../src/server';
 import {
@@ -34,6 +36,7 @@ import {
   unwrapAction,
 } from '../../src/server/errors';
 import { capToBytes, finalizeOutput } from '../../src/server/output';
+import { AuditDedupe, auditDedupeKey, TEAM_POLL_AUDIT_TTL_MS } from '../../src/server/pipeline';
 import { readyzRoutes } from '../../src/server/readyz';
 import {
   defaultRegistry,
@@ -128,6 +131,37 @@ describe('untrusted helpers', () => {
     expect(containsUntrusted({ ok: true })).toBe(false);
   });
 
+  it('honours the per-field maxChars an untrusted() schema declares', () => {
+    const schema = z.object({
+      cell: z.union([z.number(), untrusted()]),
+      note: untrustedOrNull(),
+      turns: z.array(z.object({ text: untrusted(65536) })),
+    });
+    const big = 'a\u0000b'.repeat(15000); // 45000 chars, over the 4096 default
+    const out = truncateUntrustedBySchema(
+      {
+        cell: { untrusted: true, value: big },
+        note: { untrusted: true, value: big },
+        turns: [{ text: { untrusted: true, value: big } }],
+      },
+      schema,
+    ) as {
+      cell: { value: string };
+      note: { value: string };
+      turns: { text: { value: string } }[];
+    };
+    expect(out.turns[0]?.text.value.length).toBe(45000);
+    expect(out.turns[0]?.text.value).not.toContain('\u0000');
+    expect(out.note.value.length).toBe(4096);
+    expect(out.cell.value.length).toBe(4096);
+    const huge = truncateUntrustedBySchema(
+      { turns: [{ text: { untrusted: true, value: 'x'.repeat(70000) } }] },
+      schema,
+    ) as { turns: { text: { value: string } }[] };
+    expect(huge.turns[0]?.text.value.length).toBe(65536);
+    expect(huge.turns[0]?.text.value.endsWith('…[truncated]')).toBe(true);
+  });
+
   it('adds no fence when nothing is untrusted', () => {
     expect(renderFencedText({ ok: true })).toBe('{"ok":true}');
   });
@@ -175,6 +209,58 @@ describe('result size cap', () => {
     const v = (out.structured.v as { value: string }).value;
     expect(v.length).toBeLessThanOrEqual(50);
     expect(v.endsWith('…[truncated]')).toBe(true);
+  });
+
+  it('keeps a transcript-sized field whole up to its declared max, and still caps the response', () => {
+    const turn = (n: number) => ({ text: asUntrusted('t'.repeat(n)) });
+    const schema = z.object({ turns: z.array(z.object({ text: untrusted(65536) })) });
+    const one = finalizeOutput(schema, { turns: [turn(60_000)] }, 102_400, () => undefined);
+    expect(
+      (
+        (one.structured.turns as { text: { value: string } }[])[0] as never as {
+          text: { value: string };
+        }
+      ).text.value,
+    ).toHaveLength(60_000);
+    // Two such turns exceed the 100 KiB response cap: whole turns are dropped, never cut to 4 KiB.
+    const two = finalizeOutput(
+      schema,
+      { turns: [turn(60_000), turn(60_000)] },
+      102_400,
+      () => undefined,
+    );
+    expect(two.truncated).toBe(true);
+    expect((two.structured.turns as unknown[]).length).toBe(1);
+    // A value over its own declared max is cut to that max, marker included.
+    const over = finalizeOutput(schema, { turns: [turn(70_000)] }, 102_400, () => undefined);
+    const text = (over.structured.turns as { text: { value: string } }[])[0]?.text.value ?? '';
+    expect(text.length).toBe(65_536);
+    expect(text.endsWith('…[truncated]')).toBe(true);
+  });
+});
+
+describe('audit dedupe', () => {
+  const principal = { channel: { jti: 'j1' }, userId: 'u1' };
+
+  it('keys transcript pages per session and team polls per team, for an hour', () => {
+    const t = auditDedupeKey({ action: 'VIEW_TRANSCRIPT', targetSessionId: 's1' }, principal);
+    expect(t?.ttlMs).toBeUndefined();
+    const poll = auditDedupeKey({ action: 'VIEW_SESSION', targetTeamId: 't1' }, principal);
+    expect(poll?.ttlMs).toBe(TEAM_POLL_AUDIT_TTL_MS);
+    expect(poll?.key).not.toBe(
+      auditDedupeKey({ action: 'VIEW_SESSION', targetTeamId: 't2' }, principal)?.key,
+    );
+    expect(auditDedupeKey({ action: 'VIEW_SESSION', targetSessionId: 's1' }, principal)).toBeNull();
+    expect(auditDedupeKey({ action: 'EXPORT', targetTeamId: 't1' }, principal)).toBeNull();
+  });
+
+  it('expires a timed entry after its ttl', () => {
+    const d = new AuditDedupe();
+    d.add('k', 1000, 0);
+    expect(d.has('k', 999)).toBe(true);
+    expect(d.has('k', 1000)).toBe(false);
+    d.add('forever', undefined, 0);
+    expect(d.has('forever', 10 ** 12)).toBe(true);
   });
 });
 

@@ -83,22 +83,61 @@ export type CallEnv = {
   auditSeen: AuditDedupe;
 };
 
-/** Bounded set of "already audited" keys (insertion-order eviction). */
+/**
+ * Bounded map of "already audited" keys (insertion-order eviction). An entry may expire
+ * (`ttlMs`), which is how the hourly active-session poll audit is deduped.
+ */
 export class AuditDedupe {
-  private readonly keys = new Set<string>();
+  private readonly keys = new Map<string, number>();
   constructor(private readonly max = 20_000) {}
-  has(key: string): boolean {
-    return this.keys.has(key);
+  has(key: string, nowMs: number = Date.now()): boolean {
+    const until = this.keys.get(key);
+    if (until === undefined) {
+      return false;
+    }
+    if (until <= nowMs) {
+      this.keys.delete(key);
+      return false;
+    }
+    return true;
   }
-  add(key: string): void {
-    this.keys.add(key);
+  add(key: string, ttlMs?: number, nowMs: number = Date.now()): void {
+    this.keys.delete(key);
+    this.keys.set(key, ttlMs === undefined ? Number.POSITIVE_INFINITY : nowMs + ttlMs);
     if (this.keys.size > this.max) {
-      const oldest = this.keys.values().next();
+      const oldest = this.keys.keys().next();
       if (!oldest.done) {
         this.keys.delete(oldest.value);
       }
     }
   }
+}
+
+/** A team-level `VIEW_SESSION` (the active-session poll) is audited once per token+team per hour. */
+export const TEAM_POLL_AUDIT_TTL_MS = 60 * 60_000;
+
+/**
+ * Audit intents whose repeats are collapsed, with the key and lifetime of the dedupe entry
+ * (design 4.2): a transcript page once per (actor, session, token) for the token's life, and
+ * the team active-session poll once per (actor, team, token) per hour. Other intents are
+ * written every time.
+ */
+export function auditDedupeKey(
+  row: {
+    action: string;
+    targetSessionId?: string | null | undefined;
+    targetTeamId?: string | null | undefined;
+  },
+  principal: { userId: string; channel: { jti: string } },
+): { key: string; ttlMs?: number } | null {
+  const who = `${principal.userId}|${principal.channel.jti}`;
+  if (row.action === 'VIEW_TRANSCRIPT' && row.targetSessionId) {
+    return { key: `${who}|${row.targetSessionId}` };
+  }
+  if (row.action === 'VIEW_SESSION' && row.targetTeamId && !row.targetSessionId) {
+    return { key: `${who}|team:${row.targetTeamId}`, ttlMs: TEAM_POLL_AUDIT_TTL_MS };
+  }
+  return null;
 }
 
 /** MCP's action policy: stricter than web's (design 3.2, 4.4). */
@@ -220,14 +259,15 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
     auditLogId: () => p.audit.lastId,
     async auditRead(intent) {
       const row = intentFor(intent);
-      if (row.action === 'VIEW_TRANSCRIPT' && row.targetSessionId) {
-        const key = `${principal.userId}|${principal.channel.jti}|${row.targetSessionId}`;
-        if (env.auditSeen.has(key)) {
+      const dedupe = auditDedupeKey(row, principal);
+      if (dedupe) {
+        const nowMs = deps.now().getTime();
+        if (env.auditSeen.has(dedupe.key, nowMs)) {
           p.audit.audited = true;
           return;
         }
         await writeStrict(deps.db, row, meta, principal);
-        env.auditSeen.add(key);
+        env.auditSeen.add(dedupe.key, dedupe.ttlMs, nowMs);
       } else {
         await writeStrict(deps.db, row, meta, principal);
       }

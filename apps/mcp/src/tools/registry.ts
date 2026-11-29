@@ -55,6 +55,48 @@ export { hashCanonicalArgs as hashBeforeImage };
 const TOOL_NAME_RE = /^[a-z]+(?:_[a-z0-9]+)+$/;
 const TARGET_DEPENDENT_RULES = new Set(['lead', 'lead_strict', 'org_session']);
 
+type InputDef = {
+  type?: string;
+  shape?: Record<string, unknown>;
+  options?: readonly z.core.$ZodType[];
+  innerType?: z.core.$ZodType;
+  in?: z.core.$ZodType;
+  left?: z.core.$ZodType;
+  right?: z.core.$ZodType;
+  getter?: () => z.core.$ZodType;
+};
+
+/**
+ * True when every way of satisfying `schema` carries a `confirm` field: an object with the
+ * key, a union or discriminated union where EVERY option has it (design 4.5: a write must
+ * not have a branch that skips the preview step), an intersection where either side has it,
+ * or a wrapper (pipe, optional, lazy) around one.
+ */
+export function inputHasConfirm(schema: z.core.$ZodType): boolean {
+  const def = (schema as unknown as { _zod: { def: InputDef } })._zod.def;
+  switch (def.type) {
+    case 'object':
+      return !!def.shape && 'confirm' in def.shape;
+    case 'union':
+      return (def.options ?? []).length > 0 && (def.options ?? []).every(inputHasConfirm);
+    case 'intersection':
+      return (
+        (!!def.left && inputHasConfirm(def.left)) || (!!def.right && inputHasConfirm(def.right))
+      );
+    case 'pipe':
+      return !!def.in && inputHasConfirm(def.in);
+    case 'optional':
+    case 'nullable':
+    case 'default':
+    case 'readonly':
+      return !!def.innerType && inputHasConfirm(def.innerType);
+    case 'lazy':
+      return !!def.getter && inputHasConfirm(def.getter());
+    default:
+      return false;
+  }
+}
+
 /**
  * Build a tool. Throws at definition time (so a mistake fails at boot and in the tool's
  * own test, never at a user's call) when:
@@ -78,8 +120,7 @@ export function defineTool<I extends z.ZodType, O extends z.ZodType, A = unknown
     );
   }
   if (meta.kind === 'write') {
-    const shape = (meta.input as unknown as { shape?: Record<string, unknown> }).shape;
-    if (!shape || !('confirm' in shape)) {
+    if (!inputHasConfirm(meta.input)) {
       throw new Error(`write tool ${meta.name} must take a required boolean "confirm" input`);
     }
     if (!options.preview) {

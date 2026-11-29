@@ -1,4 +1,10 @@
-import { TRUNCATION_MARKER, UNTRUSTED_MAX_CHARS } from '@ai-agents-observability/schemas';
+import {
+  STRING_KIND_META,
+  TRUNCATION_MARKER,
+  UNTRUSTED_KIND,
+  UNTRUSTED_MAX_CHARS,
+} from '@ai-agents-observability/schemas';
+import type { z } from 'zod';
 
 /**
  * Untrusted-content handling for tool output (docs/mcp/DESIGN.md 4.1, review F19).
@@ -7,7 +13,9 @@ import { TRUNCATION_MARKER, UNTRUSTED_MAX_CHARS } from '@ai-agents-observability
  * wire form is `{ untrusted: true, value }`. The pipeline applies this module to every
  * result:
  *
- *  - `truncateUntrusted` bounds each value (4 KiB) and neutralises control characters;
+ *  - `truncateUntrusted` bounds each value (4 KiB by default) and neutralises control
+ *    characters; `truncateUntrustedBySchema` does the same but honours the larger limit a
+ *    field declares through `untrusted(maxChars)` (transcript turns, reports);
  *  - `renderFencedText` builds the text block the host feeds to a model: a fixed
  *    preface plus a per-response random boundary around the result, so recorded text
  *    cannot impersonate a boundary it cannot guess;
@@ -71,6 +79,127 @@ export function truncateUntrusted(value: unknown, max: number = UNTRUSTED_MAX_CH
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       out[k] = truncateUntrusted(v, max);
+    }
+    return out;
+  }
+  return value;
+}
+
+type SchemaDef = {
+  type?: string;
+  shape?: Record<string, z.core.$ZodType>;
+  element?: z.core.$ZodType;
+  innerType?: z.core.$ZodType;
+  options?: readonly z.core.$ZodType[];
+  valueType?: z.core.$ZodType;
+  in?: z.core.$ZodType;
+  items?: readonly z.core.$ZodType[];
+  rest?: z.core.$ZodType | null;
+  left?: z.core.$ZodType;
+  right?: z.core.$ZodType;
+  getter?: () => z.core.$ZodType;
+};
+
+const defOf = (s: z.core.$ZodType): SchemaDef =>
+  (s as unknown as { _zod: { def: SchemaDef } })._zod.def;
+
+const WRAPPER_TYPES = new Set([
+  'optional',
+  'nullable',
+  'default',
+  'prefault',
+  'nonoptional',
+  'readonly',
+  'catch',
+]);
+
+function isUntrustedSchema(s: z.core.$ZodType): boolean {
+  const meta = (s as { meta?: () => Record<string, unknown> | undefined }).meta?.();
+  return meta?.[STRING_KIND_META] === UNTRUSTED_KIND;
+}
+
+/** The `maxChars` an `untrusted()` schema declares (default when it declares none). */
+function declaredMax(s: z.core.$ZodType): number {
+  const field = defOf(s).shape?.value as { maxLength?: number | null } | undefined;
+  return typeof field?.maxLength === 'number' ? field.maxLength : UNTRUSTED_MAX_CHARS;
+}
+
+/** The largest `maxChars` any `untrusted()` alternative of `s` declares, if it has one. */
+function wrapperMax(s: z.core.$ZodType): number | undefined {
+  if (isUntrustedSchema(s)) {
+    return declaredMax(s);
+  }
+  const def = defOf(s);
+  if (def.type && WRAPPER_TYPES.has(def.type) && def.innerType) {
+    return wrapperMax(def.innerType);
+  }
+  if (def.type === 'union') {
+    const maxes = (def.options ?? [])
+      .map(wrapperMax)
+      .filter((m): m is number => typeof m === 'number');
+    return maxes.length > 0 ? Math.max(...maxes) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Like `truncateUntrusted`, but each wrapper is cut at the `maxChars` its OWN schema field
+ * declares through `untrusted(maxChars)` (a transcript turn 64 KiB, a report 100 KiB) rather
+ * than the 4 KiB default. A wrapper the schema does not describe keeps the default cap. The
+ * global per-response byte cap (`capToBytes`) still bounds the sum.
+ */
+export function truncateUntrustedBySchema(value: unknown, schema: z.core.$ZodType): unknown {
+  if (isUntrustedWrapper(value)) {
+    return truncateUntrusted(value, wrapperMax(schema) ?? UNTRUSTED_MAX_CHARS);
+  }
+  const def = defOf(schema);
+  const type = def.type;
+  if (type && WRAPPER_TYPES.has(type) && def.innerType) {
+    return truncateUntrustedBySchema(value, def.innerType);
+  }
+  if (type === 'lazy' && def.getter) {
+    return truncateUntrustedBySchema(value, def.getter());
+  }
+  if (type === 'pipe' && def.in) {
+    return truncateUntrustedBySchema(value, def.in);
+  }
+  if (type === 'intersection' && def.left && def.right) {
+    return truncateUntrustedBySchema(truncateUntrustedBySchema(value, def.left), def.right);
+  }
+  if (type === 'union') {
+    const options = def.options ?? [];
+    for (const option of options) {
+      const candidate = truncateUntrustedBySchema(value, option);
+      if ((option as z.ZodType).safeParse(candidate).success) {
+        return candidate;
+      }
+    }
+    return truncateUntrusted(value);
+  }
+  if (Array.isArray(value)) {
+    if (type === 'array' && def.element) {
+      const el = def.element;
+      return value.map((v) => truncateUntrustedBySchema(v, el));
+    }
+    if (type === 'tuple') {
+      const items = def.items ?? [];
+      return value.map((v, i) => {
+        const s = items[i] ?? def.rest;
+        return s ? truncateUntrustedBySchema(v, s) : truncateUntrusted(v);
+      });
+    }
+    return truncateUntrusted(value);
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      let child: z.core.$ZodType | undefined;
+      if (type === 'object') {
+        child = def.shape?.[k];
+      } else if (type === 'record') {
+        child = def.valueType;
+      }
+      out[k] = child ? truncateUntrustedBySchema(v, child) : truncateUntrusted(v);
     }
     return out;
   }
