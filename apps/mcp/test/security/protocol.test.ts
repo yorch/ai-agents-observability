@@ -532,9 +532,15 @@ describe('Origin and DNS rebinding', () => {
 });
 
 describe('credentials from other systems are not accepted as MCP bearers', () => {
+  // Every failed bearer spends the caller IP's unauthenticated budget, and the limiter is
+  // shared by the whole file. A random address here once landed on the IP the 429 test
+  // below drives to exhaustion (~12% of runs), pre-spending its bucket so the 20th
+  // request was already 429. Use a unique, deterministic address from a block (192.0.2.0/24)
+  // that no other test in this file uses, so a probe can never touch another test's bucket.
+  let probeIp = 0;
   const use = (token: string) =>
     h.post(rpc(2, 'tools/list'), {
-      ip: `198.51.100.${Math.floor(Math.random() * 200) + 20}`,
+      ip: `192.0.2.${(++probeIp % 250) + 1}`,
       sessionId: alice.sessionId,
       token,
     });
