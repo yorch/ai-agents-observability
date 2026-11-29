@@ -1,4 +1,5 @@
 import { configureQueries, getAllRunsPrisma, getPrisma } from '@ai-agents-observability/queries/db';
+import { getS3Client, streamTranscript } from '@ai-agents-observability/queries/s3';
 
 import { createApp } from './app';
 import { loadConfig } from './config';
@@ -21,6 +22,14 @@ async function main(): Promise<void> {
   configureQueries({ databaseUrl: config.database_url });
   const db = getPrisma();
 
+  const s3 = getS3Client({
+    s3AccessKeyId: config.s3_access_key_id,
+    s3Bucket: config.s3_bucket,
+    s3Endpoint: config.s3_endpoint,
+    s3Region: config.s3_region,
+    s3SecretAccessKey: config.s3_secret_access_key,
+  });
+
   const keys = await loadOAuthKeys(config);
   const limiter = createRateLimiter();
 
@@ -35,12 +44,15 @@ async function main(): Promise<void> {
   startOAuthGc(db as never, logger);
 
   configureMcp({
+    // run-kind-exempt: hands tools the unguarded client for owner checks that must see CI/eval
+    // runs; every call site names its reason (McpDeps.allRunsDb).
     allRunsDb: (reason) => getAllRunsPrisma(reason),
     config,
     db,
     ensureTools: () => registerAllTools(defaultRegistry),
     limiter,
     logger,
+    openTranscript: (key) => streamTranscript(s3, { s3Bucket: config.s3_bucket }, key),
     publicKeys: keys.publicKeys,
     registry: defaultRegistry,
   });

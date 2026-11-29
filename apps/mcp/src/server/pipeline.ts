@@ -241,10 +241,27 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
     },
     cursor: await bindCursor(env, p),
     db: p.db,
+    effectiveTools: () =>
+      deps.registry
+        .list()
+        .filter((t) => {
+          if (!holdsScopes(principal.channel.scopes, staticScopes(t.meta))) {
+            return false;
+          }
+          const pred = orgRolePredicate(t.meta.access);
+          return pred ? pred(principal.orgRole) : true;
+        })
+        .map((t) => t.meta.name),
     inTx: p.inTx,
     logger: prepared.logger,
     meta,
     now: deps.now,
+    openTranscript: async (key) => {
+      if (!deps.openTranscript) {
+        throw new McpToolError('internal', 'Transcript storage is not configured.');
+      }
+      return deps.openTranscript(key);
+    },
     principal,
     sessionId: prepared.sessionId,
     signal: p.signal,

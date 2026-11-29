@@ -40,6 +40,11 @@ export type McpDeps = {
   registry: ToolRegistry;
   /** Loads the tool groups on first use (default: nothing, the registry is already filled). */
   ensureTools?: () => Promise<void>;
+  /**
+   * Opens a transcript object by key as decompressed NDJSON. index.ts supplies the S3-backed
+   * one; tests supply a fake. Absent means transcript reads are unavailable.
+   */
+  openTranscript?: (key: string) => Promise<ReadableStream<Uint8Array>>;
   /** Test clock. */
   now?: () => Date;
   /** Built from `config.mcp_hmac_key` when omitted. */

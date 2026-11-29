@@ -1,6 +1,9 @@
 import type { AccessGrant, AuthToken, Prisma } from '@ai-agents-observability/db';
 
+import { parseRubricOutcome, parseRubricShape, SCORERS } from '@ai-agents-observability/schemas';
+
 import { getAllRunsPrisma, getPrisma } from '../db';
+import { readScores } from '../scores';
 
 // Page reads for `/me/*`, extracted verbatim from the `page.tsx` files that used
 // to inline them. Same queries, same filters, same ordering.
@@ -8,9 +11,16 @@ import { getAllRunsPrisma, getPrisma } from '../db';
 /** Unexpired, approved, unrevoked grants on one session (the owner's share list). */
 export function listActiveSessionShares(
   sessionId: string,
-): Promise<{ expiresAt: Date | null; grantee: { email: string | null }; id: string }[]> {
+): Promise<
+  { expiresAt: Date | null; grantee: { email: string | null }; granteeUserId: string; id: string }[]
+> {
   return getPrisma().accessGrant.findMany({
-    select: { expiresAt: true, grantee: { select: { email: true } }, id: true },
+    select: {
+      expiresAt: true,
+      grantee: { select: { email: true } },
+      granteeUserId: true,
+      id: true,
+    },
     where: {
       expiresAt: { gt: new Date() },
       grantedAt: { not: null },
@@ -31,13 +41,63 @@ export function getOwnSessionFeedback(
   });
 }
 
+export type OwnSessionFeedbackDetail = {
+  note: string | null;
+  rubricShape: string | null;
+  sentiment: string | null;
+  taskOutcome: string | null;
+};
+
+/**
+ * The owner's feedback on a session as one value: the thumbs and note from the feedback row,
+ * and the two rubric answers from `scores` (their only store; see `submitSessionFeedback`).
+ * Only the current rubric version's answers are returned, as the web form does. Null when the
+ * owner has left nothing.
+ */
+export async function getOwnSessionFeedbackDetail(
+  userId: string,
+  sessionId: string,
+): Promise<OwnSessionFeedbackDetail | null> {
+  const [row, scores] = await Promise.all([
+    getOwnSessionFeedback(userId, sessionId),
+    readScores(
+      {
+        scorerNames: ['human_session_shape', 'human_task_outcome'],
+        subjectIds: [sessionId],
+        subjectType: 'SESSION',
+      },
+      { kind: 'owner', ownerUserId: userId },
+    ),
+  ]);
+  const prior = (name: 'human_session_shape' | 'human_task_outcome') =>
+    scores.find((r) => r.scorerName === name && r.scorerVersion === SCORERS[name].version)?.label ??
+    null;
+  const rubricShape = parseRubricShape(prior('human_session_shape') ?? '');
+  const taskOutcome = parseRubricOutcome(prior('human_task_outcome') ?? '');
+  if (!row && rubricShape === null && taskOutcome === null) {
+    return null;
+  }
+  return {
+    note: row?.note ?? null,
+    rubricShape,
+    sentiment: row?.sentiment ?? null,
+    taskOutcome,
+  };
+}
+
 /** PRs linked to a session, for the correlation panel. */
 export function listSessionPRLinks(sessionId: string): Promise<
   Prisma.SessionPRLinkGetPayload<{
     select: {
       linkSource: true;
       prNumber: true;
-      pullRequest: { select: { state: true; title: true } };
+      pullRequest: {
+        select: {
+          repo: { select: { githubName: true; githubOwner: true } };
+          state: true;
+          title: true;
+        };
+      };
     };
   }>[]
 > {
@@ -46,7 +106,13 @@ export function listSessionPRLinks(sessionId: string): Promise<
     select: {
       linkSource: true,
       prNumber: true,
-      pullRequest: { select: { state: true, title: true } },
+      pullRequest: {
+        select: {
+          repo: { select: { githubName: true, githubOwner: true } },
+          state: true,
+          title: true,
+        },
+      },
     },
     where: { sessionId },
   });

@@ -82,6 +82,13 @@ export type ToolCtx<A = unknown> = {
   auditWrite(intent?: ToolAuditIntent): Promise<void>;
   /** Id of the most recent audit row written in this call (for the `audit_log_id` field). */
   auditLogId(): string | null;
+  /**
+   * Open a stored transcript object as a stream of decompressed NDJSON. Rejects when the
+   * server has no object store configured, or the object cannot be read.
+   */
+  openTranscript(key: string): Promise<ReadableStream<Uint8Array>>;
+  /** Names of the registered tools this principal could plausibly call (scope and role only). */
+  effectiveTools(): string[];
   /** The ActionCtx for calling packages/actions with MCP policy; `db` is the tx for writes. */
   actionCtx(): ActionCtx;
 };

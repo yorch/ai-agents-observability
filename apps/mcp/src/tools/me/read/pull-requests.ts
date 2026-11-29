@@ -18,7 +18,7 @@ type PullRequestRollup = z.infer<typeof PullRequestRollupSchema>;
 
 /** `getUserPRs` returns this many rows per page (packages/queries/src/pr-queries.ts). */
 const PR_PAGE_SIZE = 25;
-/** Sessions summarised for one PR. Each is one owner-scoped `getSession` (see the N+1 note). */
+/** Sessions summarised for one PR, read in one owner-scoped batch. */
 const PR_SESSION_CAP = 50;
 
 function rollupOf(p: PRListItem): PullRequestRollup {

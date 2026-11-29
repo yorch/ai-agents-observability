@@ -197,10 +197,34 @@ export async function getSession(userId: string, sessionId: string): Promise<Ses
     where: { sessionId, userId },
   });
 
-  if (!s) {
-    return null;
-  }
+  return s ? toSessionDetail(s) : null;
+}
 
+/**
+ * Detail rows for several sessions in ONE query, owner-scoped: an id that is not the caller's
+ * is simply absent from the result. The batch form of `getSession`, for list surfaces.
+ *
+ * run-kind-exempt: rows named by id, for their owner. Not a population, so there is nothing
+ * to skew (the same reasoning as `getSession`).
+ */
+export async function getSessionDetailsByIds(
+  userId: string,
+  sessionIds: readonly string[],
+): Promise<Map<string, SessionDetail>> {
+  if (sessionIds.length === 0) {
+    return new Map();
+  }
+  const prisma = getPrisma();
+  const rows = await prisma.session.findMany({
+    include: {
+      repo: { select: { githubName: true, githubOwner: true } },
+    },
+    where: { sessionId: { in: [...new Set(sessionIds)] }, userId },
+  });
+  return new Map(rows.map((s) => [s.sessionId, toSessionDetail(s)]));
+}
+
+function toSessionDetail(s: SessionWithRepo): SessionDetail {
   return {
     agentType: s.agentType,
     agentVersion: s.agentVersion,
@@ -240,6 +264,10 @@ export async function getSession(userId: string, sessionId: string): Promise<Ses
     userMessageCount: s.userMessageCount,
   };
 }
+
+type SessionWithRepo = Prisma.SessionGetPayload<{
+  include: { repo: { select: { githubName: true; githubOwner: true } } };
+}>;
 
 /**
  * Real per-model token/turn breakdown for a session, from the events firehose.
