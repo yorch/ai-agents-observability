@@ -257,11 +257,12 @@ describe('defineTool and the registry', () => {
     expect(() => new ToolRegistry().register(echoTool)).toThrow(/catalogue/);
   });
 
-  it('registerAllTools is idempotent and a no-op until tool groups are added', async () => {
+  it('registerAllTools is idempotent (a second call registers nothing more)', async () => {
     const reg = new ToolRegistry();
     await registerAllTools(reg);
+    const size = reg.size;
     await registerAllTools(reg);
-    expect(reg.size).toBe(0);
+    expect(reg.size).toBe(size);
     expect(defaultRegistry.size).toBe(0);
   });
 });
