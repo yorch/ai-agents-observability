@@ -1,185 +1,151 @@
 'use server';
 
-import { BudgetThresholdParamsSchema } from '@ai-agents-observability/schemas';
+import { WEB_CHANNEL } from '@ai-agents-observability/access';
+import {
+  type ActionCtx,
+  type ActionOutcome,
+  acknowledgeAlert as acknowledgeAlertDomain,
+  addChannel as addChannelDomain,
+  deleteChannel as deleteChannelDomain,
+  setChannelEnabled,
+  setRuleEnabled,
+  silenceRule as silenceRuleDomain,
+  unsilenceRule as unsilenceRuleDomain,
+  updateBudgetThreshold as updateBudgetThresholdDomain,
+  webActionPolicy,
+} from '@ai-agents-observability/actions';
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
+import { notFound } from 'next/navigation';
 
-import { withActionResult } from '@/lib/action-result';
-import { AuditAction, writeAuditLog } from '@/lib/audit';
-import { getPrisma } from '@/lib/prisma';
+import { type ActionResult, withActionResult } from '@/lib/action-result';
+import { redirectToLogin } from '@/lib/auth';
+import { getAllRunsPrisma, getPrisma } from '@/lib/prisma';
+import { getRequestId } from '@/lib/request-context';
+import { clientIp } from '@/lib/request-meta';
 import { requireOrgAdmin } from '@/lib/roles';
 
-const CHANNEL_TYPES = new Set(['webhook', 'slack_webhook', 'email']);
+// Thin web adapter over the domain functions in `packages/actions/src/alerts.ts`.
+// This file owns the framework edges only: the cookie session, the 404/login
+// mapping, request metadata and `revalidatePath`. Validation, the live role
+// re-check, the write and its audit row all live in the domain function.
 
-// Allowed silence windows (hours). Bounds the dropdown and rejects arbitrary input.
-const SILENCE_HOURS = new Set([1, 4, 24, 72]);
+const PATH = '/admin/alerts';
+
+async function webCtx(userId: string): Promise<ActionCtx> {
+  let ip: string | null = null;
+  let userAgent: string | null = null;
+  try {
+    const h = await headers();
+    ip = clientIp(h);
+    userAgent = h.get('user-agent');
+  } catch {
+    // outside a request (tests): audit rows just carry no ip/user agent
+  }
+  return {
+    actor: { channel: WEB_CHANNEL, userId },
+    allRunsDb: (reason) => getAllRunsPrisma(reason),
+    db: getPrisma(),
+    meta: { ip, requestId: getRequestId(), userAgent },
+    now: () => new Date(),
+    policy: webActionPolicy(),
+  };
+}
+
+async function toResult(outcome: ActionOutcome<{ message: string }>): Promise<ActionResult> {
+  if (outcome.ok) {
+    revalidatePath(PATH);
+    return { message: outcome.value.message, ok: true };
+  }
+  if (outcome.code === 'unauthenticated') {
+    return redirectToLogin();
+  }
+  if (outcome.code === 'forbidden' || outcome.code === 'insufficient_scope') {
+    return notFound();
+  }
+  return { error: outcome.message, ok: false };
+}
 
 export const toggleRule = withActionResult(async (formData) => {
-  await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  const enabled = String(formData.get('enabled') ?? '') === 'true';
-  if (!id) {
-    return { error: 'Missing rule id — refresh and try again.', ok: false };
-  }
-  const { count } = await getPrisma().alertRule.updateMany({ data: { enabled }, where: { id } });
-  if (count === 0) {
-    return { error: 'Rule not found — refresh and try again.', ok: false };
-  }
-  revalidatePath('/admin/alerts');
-  return { message: 'Rule updated.', ok: true };
+  const { user } = await requireOrgAdmin();
+  return toResult(
+    await setRuleEnabled(await webCtx(user.id), {
+      enabled: String(formData.get('enabled') ?? '') === 'true',
+      ruleId: String(formData.get('id') ?? ''),
+    }),
+  );
 });
 
 /**
  * Set the spend budget (params.budgetUsd, optional params.windowDays) for a
- * budget_threshold rule. The evaluator is inert until a positive budget is set, so
- * this is what turns the seeded rule on. Invalid input is rejected with an inline
- * error rather than persisted.
+ * budget_threshold rule. The evaluator is inert until a positive budget is set.
  */
 export const updateBudgetThreshold = withActionResult(async (formData) => {
-  await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  if (!id) {
-    return { error: 'Missing rule id — refresh and try again.', ok: false };
-  }
-  // Validate + coerce through the shared schema so the write matches exactly what
-  // the evaluator reads. A missing/non-positive budget fails the parse.
-  const parsed = BudgetThresholdParamsSchema.safeParse({
-    budgetUsd: formData.get('budgetUsd'),
-    windowDays: formData.get('windowDays'),
-  });
-  if (!parsed.success) {
-    return {
-      error: 'Budget must be a positive amount and window a whole number of days.',
-      ok: false,
-    };
-  }
-  const { count } = await getPrisma().alertRule.updateMany({
-    data: { params: parsed.data },
-    where: { id },
-  });
-  if (count === 0) {
-    return { error: 'Rule not found — refresh and try again.', ok: false };
-  }
-  revalidatePath('/admin/alerts');
-  return { message: 'Threshold saved.', ok: true };
+  const { user } = await requireOrgAdmin();
+  return toResult(
+    await updateBudgetThresholdDomain(await webCtx(user.id), {
+      budgetUsd: formData.get('budgetUsd'),
+      ruleId: String(formData.get('id') ?? ''),
+      windowDays: formData.get('windowDays'),
+    }),
+  );
 });
 
-/** Add a notification channel. Config is a small typed object per channel type. */
+/** Add a notification channel. The target is validated (SSRF) in the domain function. */
 export const addChannel = withActionResult(async (formData) => {
-  await requireOrgAdmin();
-  const channelType = String(formData.get('channelType') ?? '');
-  const target = String(formData.get('target') ?? '').trim();
-  if (!CHANNEL_TYPES.has(channelType)) {
-    return { error: 'Choose a valid channel type.', ok: false };
-  }
-  if (!target) {
-    return { error: 'Enter a target URL or email address.', ok: false };
-  }
-  const config =
-    channelType === 'webhook'
-      ? { url: target }
-      : channelType === 'slack_webhook'
-        ? { webhookUrl: target }
-        : { to: target };
-
-  await getPrisma().alertChannelConfig.create({ data: { channelType, config, enabled: true } });
-  revalidatePath('/admin/alerts');
-  return { message: 'Channel added.', ok: true };
+  const { user } = await requireOrgAdmin();
+  return toResult(
+    await addChannelDomain(await webCtx(user.id), {
+      channelType: String(formData.get('channelType') ?? ''),
+      target: String(formData.get('target') ?? ''),
+    }),
+  );
 });
 
 export const toggleChannel = withActionResult(async (formData) => {
-  await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  const enabled = String(formData.get('enabled') ?? '') === 'true';
-  if (!id) {
-    return { error: 'Missing channel id — refresh and try again.', ok: false };
-  }
-  const { count } = await getPrisma().alertChannelConfig.updateMany({
-    data: { enabled },
-    where: { id },
-  });
-  if (count === 0) {
-    return { error: 'Channel not found — refresh and try again.', ok: false };
-  }
-  revalidatePath('/admin/alerts');
-  return { message: 'Channel updated.', ok: true };
+  const { user } = await requireOrgAdmin();
+  return toResult(
+    await setChannelEnabled(await webCtx(user.id), {
+      channelId: String(formData.get('id') ?? ''),
+      enabled: String(formData.get('enabled') ?? '') === 'true',
+    }),
+  );
 });
 
 export const deleteChannel = withActionResult(async (formData) => {
-  await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  if (!id) {
-    return { error: 'Missing channel id — refresh and try again.', ok: false };
-  }
-  const { count } = await getPrisma().alertChannelConfig.deleteMany({ where: { id } });
-  if (count === 0) {
-    return { error: 'Channel not found — refresh and try again.', ok: false };
-  }
-  revalidatePath('/admin/alerts');
-  return { message: 'Channel removed.', ok: true };
+  const { user } = await requireOrgAdmin();
+  return toResult(
+    await deleteChannelDomain(await webCtx(user.id), {
+      channelId: String(formData.get('id') ?? ''),
+    }),
+  );
 });
 
 /** R7: acknowledge an open alert firing ("seen it"). Audited; not the same as resolve. */
 export const acknowledgeAlert = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  // Guard before BigInt(id) — a non-numeric id would throw a SyntaxError.
-  if (!/^\d+$/.test(id)) {
-    return { error: 'Missing alert id — refresh and try again.', ok: false };
-  }
-  const { count } = await getPrisma().alertEvent.updateMany({
-    data: { acknowledgedAt: new Date(), acknowledgedByUserId: user.id },
-    where: { acknowledgedAt: null, id: BigInt(id) },
-  });
-  if (count === 0) {
-    return { error: 'Alert already acknowledged or not found — refresh and try again.', ok: false };
-  }
-  void writeAuditLog({ action: AuditAction.ALERT_ACKNOWLEDGED, actorUserId: user.id });
-  revalidatePath('/admin/alerts');
-  return { message: 'Acknowledged.', ok: true };
+  return toResult(
+    await acknowledgeAlertDomain(await webCtx(user.id), {
+      alertId: String(formData.get('id') ?? ''),
+    }),
+  );
 });
 
-/** R7: silence a rule for a bounded window — it is evaluated but neither fires nor notifies. */
+/** R7: silence a rule for a bounded window — evaluated but neither fires nor notifies. */
 export const silenceRule = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  const hours = Number(formData.get('hours') ?? 0);
-  if (!id) {
-    return { error: 'Missing rule id — refresh and try again.', ok: false };
-  }
-  if (!SILENCE_HOURS.has(hours)) {
-    return { error: 'Choose a silence window from the list.', ok: false };
-  }
-  const silencedUntil = new Date(Date.now() + hours * 3_600_000);
-  const { count } = await getPrisma().alertRule.updateMany({
-    data: { silencedUntil },
-    where: { id },
-  });
-  if (count === 0) {
-    return { error: 'Rule not found — refresh and try again.', ok: false };
-  }
-  void writeAuditLog({
-    action: AuditAction.ALERT_SILENCED,
-    actorUserId: user.id,
-    justification: `silenced ${hours}h`,
-  });
-  revalidatePath('/admin/alerts');
-  return { message: 'Rule silenced.', ok: true };
+  return toResult(
+    await silenceRuleDomain(await webCtx(user.id), {
+      hours: Number(formData.get('hours') ?? 0),
+      ruleId: String(formData.get('id') ?? ''),
+    }),
+  );
 });
 
 /** R7: lift a silence early. */
 export const unsilenceRule = withActionResult(async (formData) => {
-  await requireOrgAdmin();
-  const id = String(formData.get('id') ?? '');
-  if (!id) {
-    return { error: 'Missing rule id — refresh and try again.', ok: false };
-  }
-  const { count } = await getPrisma().alertRule.updateMany({
-    data: { silencedUntil: null },
-    where: { id },
-  });
-  if (count === 0) {
-    return { error: 'Rule not found — refresh and try again.', ok: false };
-  }
-  revalidatePath('/admin/alerts');
-  return { message: 'Silence cleared.', ok: true };
+  const { user } = await requireOrgAdmin();
+  return toResult(
+    await unsilenceRuleDomain(await webCtx(user.id), { ruleId: String(formData.get('id') ?? '') }),
+  );
 });

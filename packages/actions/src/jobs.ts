@@ -1,0 +1,155 @@
+import type { ActionCtx } from './ctx';
+import { ActionFailure, type ActionOutcome, actionFail } from './errors';
+import { adminWrite, auditAdmin } from './live-admin';
+
+/**
+ * Configurable-job writes (M10b, E8). Same shape as `alerts.ts`: live admin
+ * re-check and audit row both inside the write transaction.
+ */
+
+/**
+ * The jobs `/admin/jobs` may enable, reschedule, or run. Mirrors
+ * `CONFIGURABLE_JOBS` in `apps/ingest/src/jobs/scheduler.ts` (and the web copy
+ * in `apps/web/src/lib/configurable-jobs.ts`); `test/jobs.test.ts` pins this
+ * list against the scheduler source. A `job_config` row is NOT proof a job
+ * belongs here: ingest upserts placeholder rows for fixed-timer and operator
+ * jobs (`reprice-events-apply`, `run-deletions`, ...) that must never acquire a
+ * schedule from this form.
+ */
+export const CONFIGURABLE_JOBS: ReadonlySet<string> = new Set([
+  'sweep-retention',
+  'index-transcripts',
+  'compute-effectiveness',
+  'compute-trajectory-scores',
+  'compute-subject-scores',
+  'link-turn-events',
+  'compute-cost-attribution',
+  'evaluate-alerts',
+  'refresh-caggs',
+  'judge-sessions',
+  'send-report-digest',
+]);
+
+/**
+ * Jobs whose schedule is a privilege decision: enabling `judge-sessions` starts
+ * paid model reads of developer transcripts; touching `sweep-retention` can stop
+ * transcripts ageing out.
+ */
+export const SENSITIVE_JOBS: ReadonlySet<string> = new Set(['judge-sessions', 'sweep-retention']);
+
+export type JobMutation =
+  | { kind: 'config'; jobName: string; enabled: boolean; wasEnabled?: boolean | undefined }
+  | { kind: 'trigger'; jobName: string };
+
+/**
+ * Approval tier on mcp. Tier 2: newly enabling `judge-sessions` (paid model
+ * reads of transcripts), disabling `sweep-retention`, or triggering a
+ * `sweep-retention` run (it deletes data). Rescheduling an already-enabled
+ * `judge-sessions` and every other job is tier 1.
+ */
+export function classifyJobMutation(m: JobMutation): 1 | 2 {
+  if (m.kind === 'trigger') {
+    return m.jobName === 'sweep-retention' ? 2 : 1;
+  }
+  if (m.jobName === 'judge-sessions') {
+    return m.enabled && m.wasEnabled !== true ? 2 : 1;
+  }
+  if (m.jobName === 'sweep-retention') {
+    return m.enabled ? 1 : 2;
+  }
+  return 1;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+function notConfigurable(jobName: string) {
+  return actionFail(
+    'invalid_input',
+    `"${jobName}" has no editable schedule — it runs on a fixed timer or by operator trigger only.`,
+  );
+}
+
+export type JobWriteValue = { message: string; tier: 1 | 2 };
+
+export async function updateJobConfig(
+  ctx: ActionCtx,
+  input: { jobName: string; enabled: boolean; runHourUtc: number; runMinuteUtc: number },
+): Promise<ActionOutcome<JobWriteValue>> {
+  const jobName = input.jobName.trim();
+  const { enabled, runHourUtc, runMinuteUtc } = input;
+  // Reported separately: folding a missing job name into the hour/minute branch
+  // answers "which job?" with "Hour must be 0-23".
+  if (!jobName) {
+    return actionFail('invalid_input', 'Missing job name.');
+  }
+  if (
+    !Number.isInteger(runHourUtc) ||
+    !Number.isInteger(runMinuteUtc) ||
+    runHourUtc < 0 ||
+    runHourUtc > 23 ||
+    runMinuteUtc < 0 ||
+    runMinuteUtc > 59
+  ) {
+    return actionFail('invalid_input', 'Hour must be 0-23 and minute 0-59.');
+  }
+  if (!CONFIGURABLE_JOBS.has(jobName)) {
+    return notConfigurable(jobName);
+  }
+  return adminWrite(ctx, async (tx) => {
+    const before = await tx.jobConfig.findUnique({ where: { jobName } });
+    if (!before) {
+      return failNotFound('Job not found — refresh and try again.');
+    }
+    await tx.jobConfig.update({
+      data: { enabled, runHourUtc, runMinuteUtc },
+      where: { jobName },
+    });
+    // ADMIN_JOB_CONFIG_CHANGED, not ADMIN_JOB_TRIGGERED: a schedule change is a
+    // standing decision, a manual run is a single act.
+    await auditAdmin(
+      tx,
+      ctx,
+      'ADMIN_JOB_CONFIG_CHANGED',
+      `Job "${jobName}" ${enabled ? 'enabled' : 'disabled'}, scheduled ${pad2(runHourUtc)}:${pad2(runMinuteUtc)} UTC (was ${before.enabled ? 'enabled' : 'disabled'}, ${pad2(before.runHourUtc)}:${pad2(before.runMinuteUtc)} UTC)`,
+    );
+    return {
+      message: 'Schedule saved.',
+      tier: classifyJobMutation({ enabled, jobName, kind: 'config', wasEnabled: before.enabled }),
+    };
+  });
+}
+
+export async function triggerJob(
+  ctx: ActionCtx,
+  input: { jobName: string },
+): Promise<ActionOutcome<JobWriteValue>> {
+  const jobName = input.jobName.trim();
+  if (!jobName) {
+    return actionFail('invalid_input', 'Missing job name.');
+  }
+  if (!CONFIGURABLE_JOBS.has(jobName)) {
+    return notConfigurable(jobName);
+  }
+  return adminWrite(ctx, async (tx) => {
+    // `enabled` is in the predicate, not merely in the UI: a job an admin
+    // switched off must not be runnable from here either.
+    const { count } = await tx.jobConfig.updateMany({
+      data: { runRequestedAt: ctx.now() },
+      where: { enabled: true, jobName },
+    });
+    if (count === 0) {
+      return failNotFound(
+        'Job not found or disabled — enable it first, then refresh and try again.',
+      );
+    }
+    await auditAdmin(tx, ctx, 'ADMIN_JOB_TRIGGERED', `Manual run requested for job "${jobName}"`);
+    return {
+      message: 'Run requested — the scheduler picks it up within a minute.',
+      tier: classifyJobMutation({ jobName, kind: 'trigger' }),
+    };
+  });
+}
+
+function failNotFound(message: string): never {
+  throw new ActionFailure('not_found', message);
+}
