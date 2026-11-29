@@ -7,7 +7,7 @@ import {
   type OrgRoleNeed,
   type RoleChangeDenied,
 } from '@ai-agents-observability/access';
-import type { OrgRole, Prisma, TeamRole } from '@ai-agents-observability/db';
+import type { OrgRole, TeamRole } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import {
@@ -19,7 +19,9 @@ import {
 } from './errors';
 
 /** The Prisma client handed to a `$transaction` callback. */
-export type Tx = Prisma.TransactionClient;
+export type { Tx } from './live-admin';
+
+import type { Tx } from './live-admin';
 
 type LiveRow = { orgRole: OrgRole; deactivatedAt: Date | null };
 
