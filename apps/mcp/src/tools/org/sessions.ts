@@ -1,0 +1,432 @@
+import {
+  type AuditIntent,
+  allow,
+  canViewIndividuals,
+  type Decision,
+  decideOrgSessionAccess,
+  decideOrgTranscriptContent,
+  deny,
+  resolveOrgAccess,
+} from '@ai-agents-observability/access';
+import {
+  type SessionSearchFilters,
+  searchSessions,
+  searchTranscripts,
+} from '@ai-agents-observability/queries/org-queries';
+import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
+import {
+  getSessionOrgContext,
+  type SessionOrgContext,
+} from '@ai-agents-observability/queries/sessions-queries';
+import {
+  asUntrusted,
+  orgCompareSessions,
+  orgGetSession,
+  orgGetSessionTranscript,
+  orgSearchSessions,
+  orgSearchTranscripts,
+} from '@ai-agents-observability/schemas';
+
+import { defineTool, McpToolError, type ToolCtx } from '../registry';
+import { type Include, loadSessionDetail, type OwnerInfo } from './session-detail';
+import { hydrateSummaries, isUuid, pageBy, toPanel } from './shared';
+import { transcriptPage } from './transcripts';
+
+type SessionAccess = 'admin' | 'grant';
+type Authorised = { access: SessionAccess; context: SessionOrgContext };
+
+function ownerOf(c: SessionOrgContext): OwnerInfo {
+  return { displayName: c.displayName, ownerLogin: c.ownerLogin, ownerUserId: c.ownerUserId };
+}
+
+/**
+ * One session through `resolveOrgSessionAccess`: ORG_ADMIN, or any user with an active
+ * covering grant. A malformed id, a missing session and a forbidden one are all
+ * `not_found` (404 parity with the web page, which never says which).
+ */
+async function authoriseSession(
+  ctx: ToolCtx,
+  sessionId: string,
+): Promise<
+  | {
+      ok: true;
+      authorised: Authorised;
+      path: 'admin_bypass' | 'grant';
+      audit: readonly AuditIntent[];
+    }
+  | { ok: false }
+> {
+  if (!isUuid(sessionId)) {
+    return { ok: false };
+  }
+  const context = await getSessionOrgContext(sessionId);
+  if (!context) {
+    return { ok: false };
+  }
+  const decision = await decideOrgSessionAccess(ctx.db, ctx.principal, {
+    ownerUserId: context.ownerUserId,
+    sessionId,
+  });
+  if (!decision.ok) {
+    return { ok: false };
+  }
+  return {
+    audit: decision.audit,
+    authorised: { access: decision.value, context },
+    ok: true,
+    path: decision.path === 'admin_bypass' ? 'admin_bypass' : 'grant',
+  };
+}
+
+// ── org_get_session ──────────────────────────────────────────────────────────
+
+export const orgGetSessionTool = defineTool(
+  orgGetSession,
+  async (ctx, input) => {
+    const { context } = ctx.access as Authorised;
+    return loadSessionDetail(
+      ownerOf(context),
+      input.session_id,
+      input.include as Include[] | undefined,
+    );
+  },
+  {
+    async resolveAccess(ctx, input): Promise<Decision<Authorised>> {
+      const r = await authoriseSession(ctx, input.session_id);
+      return r.ok ? allow(r.authorised, r.path, r.audit) : deny('not_found');
+    },
+  },
+);
+
+// ── org_compare_sessions ─────────────────────────────────────────────────────
+
+type CompareAccess = { sessions: { id: string; owner: OwnerInfo }[] };
+
+const COMPARE_METRICS = [
+  'cost_usd',
+  'input_tokens',
+  'output_tokens',
+  'tool_calls',
+  'turns',
+  'friction_score',
+  'duration_seconds',
+] as const;
+
+export const orgCompareSessionsTool = defineTool(
+  orgCompareSessions,
+  async (ctx, input) => {
+    const { sessions } = ctx.access as CompareAccess;
+    const details = await Promise.all(
+      sessions.map((s) => loadSessionDetail(s.owner, s.id, ['tools'])),
+    );
+    const num = (v: string) => Number(v);
+    const deltaRows = COMPARE_METRICS.map((metric) => {
+      const row: Record<string, unknown> = { metric };
+      details.forEach((d, i) => {
+        const s = d.session;
+        const value =
+          metric === 'friction_score'
+            ? s.friction_score
+            : metric === 'duration_seconds'
+              ? s.ended_at
+                ? Math.round((Date.parse(s.ended_at) - Date.parse(s.started_at)) / 1000)
+                : null
+              : metric === 'tool_calls' || metric === 'turns'
+                ? s[metric]
+                : num(s[metric]);
+        row[`s${i + 1}`] = value;
+      });
+      return row;
+    });
+    const toolNames = new Map<string, Record<string, unknown>>();
+    details.forEach((d, i) => {
+      for (const t of d.tools ?? []) {
+        const row = toolNames.get(t.name.value) ?? { tool: t.name.value };
+        row[`s${i + 1}_calls`] = t.calls;
+        row[`s${i + 1}_errors`] = t.errors;
+        toolNames.set(t.name.value, row);
+      }
+    });
+    const mix = [...toolNames.values()].map((row) => {
+      const filled = { ...row };
+      details.forEach((_d, i) => {
+        filled[`s${i + 1}_calls`] ??= 0;
+        filled[`s${i + 1}_errors`] ??= 0;
+      });
+      return filled;
+    });
+    void input;
+    return {
+      deltas: toPanel(
+        'compare_deltas',
+        deltaRows,
+        'Columns s1..sN follow the order of session_ids.',
+      ),
+      sessions: details.map((detail, i) => ({
+        detail,
+        session_id: (sessions[i] as { id: string }).id,
+      })),
+      ...(mix.length > 0 ? { tool_mix: toPanel('compare_tool_mix', mix) } : {}),
+    };
+  },
+  {
+    async resolveAccess(ctx, input): Promise<Decision<CompareAccess>> {
+      const ids = input.session_ids;
+      if (new Set(ids).size !== ids.length) {
+        throw new McpToolError('invalid_input', 'Compare distinct sessions.');
+      }
+      const checked: { id: string; owner: OwnerInfo }[] = [];
+      const audit: AuditIntent[] = [];
+      let allAdmin = true;
+      for (const id of ids) {
+        const r = await authoriseSession(ctx, id);
+        // Every session is checked on its own; one refusal refuses the call without saying which.
+        if (!r.ok) {
+          return deny('not_found');
+        }
+        checked.push({ id, owner: ownerOf(r.authorised.context) });
+        audit.push(...r.audit);
+        allAdmin &&= r.path === 'admin_bypass';
+      }
+      return allow({ sessions: checked }, allAdmin ? 'admin_bypass' : 'grant', audit);
+    },
+  },
+);
+
+// ── org_get_session_transcript ───────────────────────────────────────────────
+
+type OrgTranscriptAccess = { ownerUserId: string; s3Key: string };
+
+export const orgGetSessionTranscriptTool = defineTool(
+  orgGetSessionTranscript,
+  async (ctx, input) => {
+    const access = ctx.access as OrgTranscriptAccess;
+    return transcriptPage(ctx, {
+      cursor: input.cursor,
+      key: access.s3Key,
+      maxBytes: input.max_bytes,
+      sessionId: input.session_id,
+      signal: ctx.signal,
+    });
+  },
+  {
+    async resolveAccess(ctx, input): Promise<Decision<OrgTranscriptAccess>> {
+      const r = await authoriseSession(ctx, input.session_id);
+      if (!r.ok) {
+        return deny('not_found');
+      }
+      const { access, context } = r.authorised;
+      // Admin path: the owner's org transcript opt-in OR a written justification (never
+      // defaulted). Grant path: the approved grant is itself the authorisation.
+      const content = decideOrgTranscriptContent(access, {
+        actorUserId: ctx.principal.userId,
+        ownerSharesTranscriptsWithOrg: context.shareTranscriptsWithOrg,
+        ownerUserId: context.ownerUserId,
+        rawJustification: input.justification ?? null,
+        sessionId: input.session_id,
+      });
+      if (!content.ok) {
+        throw new McpToolError(
+          'forbidden',
+          'This transcript is not shared with the organisation. Retry with a justification of 10 to 1000 characters.',
+        );
+      }
+      if (!context.transcriptS3Key) {
+        return deny('not_found');
+      }
+      return allow(
+        { ownerUserId: context.ownerUserId, s3Key: context.transcriptS3Key },
+        r.path,
+        content.audit,
+      );
+    },
+  },
+);
+
+// ── org_search_sessions ──────────────────────────────────────────────────────
+
+const JIRA_KEY = /^[A-Za-z][A-Za-z0-9]+-\d+$/;
+const SEARCH_PAGE_SIZE = 50;
+
+export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, input) => {
+  if (!canViewIndividuals(ctx.principal.orgRole)) {
+    // Aggregates only, as web: individual rows are never reachable below ORG_ADMIN.
+    const facets = await getOrgSearchFacets();
+    return {
+      aggregates: toPanel('search_facets', [
+        ...facets.agentFacets.map((f) => ({
+          facet: 'agent',
+          sessions: f._count._all,
+          value: f.agentType,
+        })),
+        ...facets.shapeFacets.map((f) => ({
+          facet: 'shape',
+          sessions: f._count._all,
+          value: f.shapeLabel,
+        })),
+      ]),
+      mode: 'aggregate' as const,
+    };
+  }
+  if (input.status || input.mode) {
+    throw new McpToolError('invalid_input', 'status and mode filters are not supported here.');
+  }
+  if (input.query !== undefined && !JIRA_KEY.test(input.query)) {
+    throw new McpToolError(
+      'invalid_input',
+      'query must be a ticket key such as PROJ-123; use org_search_transcripts for text.',
+    );
+  }
+  let repoId: string | undefined;
+  if (input.repo) {
+    const slash = input.repo.indexOf('/');
+    const repo = await ctx.db.repo.findFirst({
+      select: { id: true },
+      where:
+        slash > 0
+          ? { githubName: input.repo.slice(slash + 1), githubOwner: input.repo.slice(0, slash) }
+          : { githubName: input.repo },
+    });
+    if (!repo) {
+      return {
+        mode: 'individual' as const,
+        sessions: { items: [], next_cursor: null, truncated: false },
+      };
+    }
+    repoId = repo.id;
+  }
+  const date = (v: string | undefined) => {
+    if (v === undefined) {
+      return undefined;
+    }
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) {
+      throw new McpToolError('invalid_input', 'from and to must be ISO dates.');
+    }
+    return d;
+  };
+  const base: SessionSearchFilters = {
+    agentTypes: input.agent_type ? [input.agent_type] : undefined,
+    dateFrom: date(input.from),
+    dateTo: date(input.to),
+    frictionBand: input.band,
+    jiraKey: input.query,
+    repoId,
+    shapeLabels: input.shape ? [input.shape] : undefined,
+  };
+  const { items, next } = await pageBy(
+    ctx,
+    input.cursor,
+    input.limit,
+    SEARCH_PAGE_SIZE,
+    async (page) => {
+      const res = await searchSessions({ ...base, page }, true);
+      return { rows: res.results, total: res.total };
+    },
+  );
+  return {
+    mode: 'individual' as const,
+    sessions: {
+      items: await hydrateSummaries(
+        ctx.db,
+        items.map((r) => r.sessionId),
+        true,
+      ),
+      next_cursor: next,
+      truncated: false,
+    },
+  };
+});
+
+// ── org_search_transcripts ───────────────────────────────────────────────────
+
+const DAILY_CAP = 200;
+const dailyCalls = new Map<string, number>();
+
+/** Test seam. */
+export function resetTranscriptSearchCaps(): void {
+  dailyCalls.clear();
+}
+
+export const orgSearchTranscriptsTool = defineTool(
+  orgSearchTranscripts,
+  async (ctx, input) => {
+    const results = await searchTranscripts(input.query, true, input.limit);
+    const ids = [...new Set(results.map((r) => r.sessionId))];
+    const owners = new Map<string, string>();
+    if (ids.length > 0) {
+      // run-kind-exempt: ownership lookup for sessions a guarded search already returned.
+      const rows = await ctx
+        .allRunsDb('owners of already-selected search results')
+        .session.findMany({
+          select: { sessionId: true, userId: true },
+          where: { sessionId: { in: ids } },
+        });
+      for (const r of rows) {
+        owners.set(r.sessionId, r.userId);
+      }
+    }
+    // One audit row per distinct session returned (deduped per actor+session+token by the
+    // pipeline), written BEFORE the excerpts are returned. A search that returned nothing
+    // still leaves one row, so a probe cannot go unrecorded.
+    if (ids.length === 0) {
+      await ctx.auditRead({ action: 'VIEW_TRANSCRIPT' });
+    }
+    for (const id of ids) {
+      await ctx.auditRead({
+        action: 'VIEW_TRANSCRIPT',
+        targetSessionId: id,
+        ...(owners.has(id) ? { targetUserId: owners.get(id) as string } : {}),
+      });
+    }
+    const n = results.length;
+    return {
+      items: results.map((r, i) => {
+        const ownerId = owners.get(r.sessionId);
+        return {
+          excerpt: asUntrusted(r.excerpt),
+          ...(ownerId
+            ? {
+                owner: {
+                  display_name: null,
+                  login: asUntrusted(r.githubLogin ?? ''),
+                  user_id: ownerId,
+                },
+              }
+            : {}),
+          // The search exposes no relevance number; the score is the result's rank (1 = best).
+          score: n > 0 ? (n - i) / n : 0,
+          session_id: r.sessionId,
+          turn_index: r.messageIdx,
+        };
+      }),
+      truncated: n >= input.limit,
+    };
+  },
+  {
+    async resolveAccess(ctx) {
+      // Org admin only (the catalogue's `viewer` role rule is wider than this tool).
+      const d = resolveOrgAccess(ctx.principal, 'admin');
+      if (!d.ok) {
+        return deny('not_found');
+      }
+      const day = ctx.now().toISOString().slice(0, 10);
+      const key = `${ctx.principal.userId}|${day}`;
+      const used = dailyCalls.get(key) ?? 0;
+      if (used >= DAILY_CAP) {
+        throw new McpToolError('rate_limited', 'Daily transcript search limit reached.', {
+          retry_after_s: 3600,
+        });
+      }
+      dailyCalls.set(key, used + 1);
+      if (dailyCalls.size > 5000) {
+        for (const k of dailyCalls.keys()) {
+          if (!k.endsWith(`|${day}`)) {
+            dailyCalls.delete(k);
+          }
+        }
+      }
+      return allow({}, 'self');
+    },
+  },
+);
