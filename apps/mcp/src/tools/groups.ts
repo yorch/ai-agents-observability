@@ -17,7 +17,7 @@ import type { RegisteredTool } from '../server/types';
 export type ToolGroupModule = { tools: readonly RegisteredTool[] };
 
 export const TOOL_GROUPS: ReadonlyArray<() => Promise<ToolGroupModule>> = [
-  // M20: () => import('./me/read'),
+  () => import('./me/read'),
   // M21: () => import('./team'),
   // M21: () => import('./org'),
   // M22: () => import('./me/write'),
