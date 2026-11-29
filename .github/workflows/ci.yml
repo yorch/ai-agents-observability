@@ -112,3 +112,14 @@ jobs:
       # re-running the ~30 non-DB ingest files a second time.
       - name: Test (DB-gated suites)
         run: bun run --cwd packages/db test:db && bun run --cwd apps/ingest test:db
+
+      # packages/oauth/test/concurrency.db.test.ts: racing code redemptions, refreshes,
+      # revocations, confirmations and approvals against real Postgres row locking (the
+      # in-memory fake serialises transactions, so it cannot show these). The apps/mcp
+      # suites (apps/mcp/test/**) run against that fake and are not DB-gated, so they stay
+      # in the `ci` job. packages/oauth has no `test:db` script yet; invoking vitest
+      # directly keeps package.json untouched.
+      - name: Test (oauth concurrency, DB-gated)
+        env:
+          RUN_DB_TESTS: '1'
+        run: bun run --cwd packages/oauth vitest run test/concurrency.db.test.ts
