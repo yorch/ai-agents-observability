@@ -37,7 +37,7 @@ services:
   # files that reference the `minio` SERVICE must be renamed to `object-store`
   # (docs/deploy/migrate-from-minio.md).
   object-store:
-    image: ${OBJECT_STORE_IMAGE:-dxflrs/garage:v2.4.1}
+    image: ${OBJECT_STORE_IMAGE:-dxflrs/garage:v2.6.0}
     # No shell in this image: exec-form only. Single-node mode creates the key
     # and bucket from the GARAGE_DEFAULT_* variables on every start (idempotent).
     command: ["/garage", "-c", "/etc/garage.toml", "server", "--single-node", "--default-bucket"]
