@@ -14,6 +14,11 @@ const WebConfigSchema = z.object({
   ingestUrl: z.string().url().optional(),
   isProduction: z.boolean(),
   jiraBaseUrl: z.string().optional(),
+  // The MCP server's public origin. It is the OAuth issuer, byte for byte
+  // (`iss` on the consent redirect, RFC 9207), so it is deliberately not
+  // normalised here. Optional: web boots without an MCP deployment, and the
+  // OAuth consent and approval routes answer 404 until it is set.
+  mcpPublicUrl: z.url().optional(),
   s3AccessKeyId: z.string().min(1),
   s3Bucket: z.string().min(1),
   s3Endpoint: z.string().optional(),
@@ -48,6 +53,7 @@ export function getConfig(): WebConfig {
       ingestUrl: process.env.INGEST_URL,
       isProduction: process.env.NODE_ENV === 'production',
       jiraBaseUrl: process.env.NEXT_PUBLIC_JIRA_BASE_URL,
+      mcpPublicUrl: process.env.MCP_PUBLIC_URL || undefined,
       s3AccessKeyId: process.env.S3_ACCESS_KEY_ID,
       s3Bucket: process.env.S3_BUCKET,
       s3Endpoint: process.env.S3_ENDPOINT,

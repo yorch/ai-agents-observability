@@ -1,0 +1,509 @@
+// Web-side helpers for the OAuth consent screen, the step-up approval page and the
+// connections page (docs/mcp/DESIGN.md 1.5, 4.3; REVIEW F4, F5, F7, F21).
+//
+// Everything here is framework-free (no `next/*`, no `process.env`) so the rules
+// that matter are unit-testable: which scopes a role may be offered, whether a
+// POST is same-origin, how an untrusted approval summary is flattened for display,
+// and that a redirect leaving the app still points at the registered client.
+
+import { canRequestGrants, isOrgAdmin, LEAD_ROLES } from '@ai-agents-observability/access';
+import type { OrgRole, PrismaClient } from '@ai-agents-observability/db';
+import {
+  approveRememberedAuthorization,
+  constantTimeEqual,
+  evaluateRememberedConsent,
+  getRememberedConsent,
+  OAuthError,
+  type PendingRequest,
+} from '@ai-agents-observability/oauth';
+import { isStepUpScope, SCOPES, type Scope } from '@ai-agents-observability/schemas';
+
+// ── Headers ──────────────────────────────────────────────────────────────────
+
+// Owned by src/proxy.ts (which must not import this module's heavy graph).
+export { OAUTH_SECURITY_HEADERS, withOAuthHeaders } from '../proxy';
+
+// ── Identifiers ──────────────────────────────────────────────────────────────
+
+/** An authorization request id: 256 random bits as base64url (43 chars), never a uuid. */
+const REQUEST_ID_RE = /^[A-Za-z0-9_-]{43}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isRequestId(v: unknown): v is string {
+  return typeof v === 'string' && REQUEST_ID_RE.test(v);
+}
+
+export function isUuid(v: unknown): v is string {
+  return typeof v === 'string' && UUID_RE.test(v);
+}
+
+/** Same-app path of the consent page for a request id; null when the id is malformed. */
+export function consentPath(requestId: unknown, error?: ConsentErrorCode): string | null {
+  if (!isRequestId(requestId)) {
+    return null;
+  }
+  const q = new URLSearchParams({ request: requestId });
+  if (error) {
+    q.set('error', error);
+  }
+  return `/oauth/consent?${q.toString()}`;
+}
+
+/** Same-app path of the approval page for a confirmation id; null when malformed. */
+export function approvalPath(confirmationId: unknown, error?: ApprovalErrorCode): string | null {
+  if (!isUuid(confirmationId)) {
+    return null;
+  }
+  const q = new URLSearchParams({ c: confirmationId });
+  if (error) {
+    q.set('error', error);
+  }
+  return `/oauth/approve?${q.toString()}`;
+}
+
+// ── Error codes shown on the pages (fixed set; never echoes input) ───────────
+
+export const CONSENT_ERRORS = {
+  invalid_request:
+    'This request could not be verified. Start the connection again from your agent.',
+  invalid_scope: 'The permissions you selected are no longer available. Review them and try again.',
+  no_scope: 'Tick at least one permission to approve, or choose Deny.',
+  not_active: 'Your account is not active.',
+} as const;
+export type ConsentErrorCode = keyof typeof CONSENT_ERRORS;
+
+export function parseConsentError(v: unknown): ConsentErrorCode | null {
+  return typeof v === 'string' && Object.hasOwn(CONSENT_ERRORS, v) ? (v as ConsentErrorCode) : null;
+}
+
+export const APPROVAL_ERRORS = {
+  invalid_request: 'This approval could not be verified. Ask your agent for a new link.',
+} as const;
+export type ApprovalErrorCode = keyof typeof APPROVAL_ERRORS;
+
+export function parseApprovalError(v: unknown): ApprovalErrorCode | null {
+  return typeof v === 'string' && Object.hasOwn(APPROVAL_ERRORS, v)
+    ? (v as ApprovalErrorCode)
+    : null;
+}
+
+// ── CSRF: Origin check ───────────────────────────────────────────────────────
+
+/**
+ * Same-origin check for the native-form POST routes. A server action gets this for
+ * free; a route handler does not (DESIGN 1.5, F13). Strict: a missing `Origin` is
+ * a refusal (every browser sends it on a cross-site or same-site form POST), and
+ * `Sec-Fetch-Site`, when present, must say `same-origin`.
+ */
+export function isSameOriginPost(headers: Pick<Headers, 'get'>, expectedOrigin: string): boolean {
+  const origin = headers.get('origin');
+  if (!origin || origin === 'null' || origin !== expectedOrigin) {
+    return false;
+  }
+  const site = headers.get('sec-fetch-site');
+  return site === null || site === 'same-origin';
+}
+
+// ── Scope tiers and the role filter ──────────────────────────────────────────
+
+export type RoleFacts = {
+  orgRole: OrgRole;
+  /** Active LEAD/MAINTAINER of at least one team. */
+  isTeamLead: boolean;
+  /** Holds an active (approved, unexpired, unrevoked) access grant. */
+  hasActiveGrant: boolean;
+};
+
+/**
+ * The scopes a user's live role can EVER use (DESIGN 1.5). Scopes are an upper
+ * bound and `ORG_ADMIN` implies none of them, so this only decides what is worth
+ * offering: an unusable scope is not shown at all, and the decision route
+ * re-runs this on the ticked set.
+ */
+export function grantableScopes(f: RoleFacts): Scope[] {
+  const admin = isOrgAdmin(f.orgRole);
+  const allowed = (s: Scope): boolean => {
+    switch (s) {
+      case 'me:read':
+      case 'me:write':
+      case 'me:privacy':
+      case 'me:destructive':
+        return true;
+      case 'team:read':
+        return admin || f.isTeamLead;
+      // LEAD/MAINTAINER only: there is no admin bypass for member transcripts.
+      case 'team:transcripts':
+        return f.isTeamLead;
+      case 'org:read':
+        return f.orgRole !== 'MEMBER';
+      // ORG_ADMIN, or anyone holding an active grant (a MEMBER with a grant must
+      // be able to consent to it; F23).
+      case 'org:sessions':
+        return admin || f.hasActiveGrant;
+      case 'grants:request':
+        return canRequestGrants(f.orgRole);
+      case 'admin:read':
+      case 'admin:write':
+      case 'admin:privilege':
+        return admin;
+    }
+  };
+  return SCOPES.filter(allowed);
+}
+
+type RoleDb = Pick<PrismaClient, 'teamMember' | 'accessGrant'>;
+
+/** Live role facts for a user, read now (never from a cached token). */
+export async function loadRoleFacts(
+  db: RoleDb,
+  user: { id: string; orgRole: OrgRole },
+  now: Date = new Date(),
+): Promise<RoleFacts> {
+  const [lead, grant] = await Promise.all([
+    db.teamMember.findFirst({
+      select: { userId: true },
+      where: { leftAt: null, roleInTeam: { in: [...LEAD_ROLES] }, userId: user.id },
+    }),
+    db.accessGrant.findFirst({
+      select: { id: true },
+      where: {
+        expiresAt: { gt: now },
+        grantedAt: { not: null },
+        granteeUserId: user.id,
+        revokedAt: null,
+      },
+    }),
+  ]);
+  return { hasActiveGrant: grant !== null, isTeamLead: lead !== null, orgRole: user.orgRole };
+}
+
+export async function loadGrantableScopes(
+  db: RoleDb,
+  user: { id: string; orgRole: OrgRole },
+  now?: Date,
+): Promise<Scope[]> {
+  return grantableScopes(await loadRoleFacts(db, user, now));
+}
+
+export function splitByTier(scopes: readonly Scope[]): { tier1: Scope[]; tier2: Scope[] } {
+  return {
+    tier1: scopes.filter((s) => !isStepUpScope(s)),
+    tier2: scopes.filter(isStepUpScope),
+  };
+}
+
+export type ScopeSelection =
+  | { ok: true; scopes: Scope[] }
+  | { ok: false; error: 'no_scope' | 'invalid_scope' };
+
+/**
+ * Validate the scopes ticked on the form. The client-supplied list is trusted for
+ * nothing but selection: every value must be a known scope that is BOTH in the
+ * request and grantable by the live role, otherwise the whole submission is refused
+ * (not silently trimmed), and an empty selection is its own error.
+ */
+export function selectScopes(
+  submitted: readonly unknown[],
+  requested: readonly Scope[],
+  grantable: readonly Scope[],
+): ScopeSelection {
+  const req = new Set<Scope>(requested);
+  const ok = new Set<Scope>(grantable);
+  const picked = new Set<Scope>();
+  for (const v of submitted) {
+    if (typeof v !== 'string' || !(SCOPES as readonly string[]).includes(v)) {
+      return { error: 'invalid_scope', ok: false };
+    }
+    const s = v as Scope;
+    if (!req.has(s) || !ok.has(s)) {
+      return { error: 'invalid_scope', ok: false };
+    }
+    picked.add(s);
+  }
+  if (picked.size === 0) {
+    return { error: 'no_scope', ok: false };
+  }
+  return { ok: true, scopes: SCOPES.filter((s) => picked.has(s)) };
+}
+
+// ── Consent view ─────────────────────────────────────────────────────────────
+
+export type ConsentView =
+  /** Missing, expired, completed, or the client was disabled. */
+  | { kind: 'unavailable' }
+  /** Remembered consent applied (https only): send the browser straight on. */
+  | { kind: 'redirect'; redirectUrl: string }
+  | {
+      kind: 'render';
+      request: PendingRequest;
+      /** Requested scopes the role can use, in `SCOPES` order. */
+      offered: Scope[];
+      /** Subset of `offered` to pre-tick: tier 1 only, never a step-up scope. */
+      prechecked: Scope[];
+      /** How many requested scopes were withheld because the role cannot use them. */
+      withheld: number;
+    };
+
+/**
+ * Decide what the consent page shows for a pending request. Re-runs the role
+ * filter; applies the remembered-consent rule from packages/oauth (silent approval
+ * only for https redirects with a stored subset, loopback and custom schemes always
+ * render and need a click, F4).
+ */
+export async function prepareConsent(
+  db: PrismaClient,
+  user: { id: string; orgRole: OrgRole },
+  pending: PendingRequest | null,
+  opts: { issuer: string; now?: Date },
+): Promise<ConsentView> {
+  if (!pending) {
+    return { kind: 'unavailable' };
+  }
+  const now = opts.now ?? new Date();
+  const grantable = new Set(await loadGrantableScopes(db, user, now));
+  const offered = pending.scopes.filter((s) => grantable.has(s));
+  const withheld = pending.scopes.length - offered.length;
+
+  if (withheld === 0 && offered.length > 0) {
+    const consent = await getRememberedConsent(db, user.id, pending.clientId);
+    const decision = evaluateRememberedConsent({
+      consent,
+      redirectUri: pending.redirectUri,
+      requestedScopes: offered,
+    });
+    if (decision.skip) {
+      try {
+        const out = await approveRememberedAuthorization(db, {
+          issuer: opts.issuer,
+          now,
+          requestId: pending.id,
+          userId: user.id,
+        });
+        return { kind: 'redirect', redirectUrl: out.redirectUrl };
+      } catch (err) {
+        if (!(err instanceof OAuthError)) {
+          throw err;
+        }
+        // The server-side rule disagreed (or the request was claimed meanwhile):
+        // fall through and render, which then needs an explicit click.
+      }
+    }
+    return {
+      kind: 'render',
+      offered,
+      prechecked: offered.filter((s) => !isStepUpScope(s)),
+      request: pending,
+      withheld,
+    };
+  }
+
+  return {
+    kind: 'render',
+    offered,
+    // Tier 2 is never pre-ticked, remembered or not.
+    prechecked: offered.filter((s) => !isStepUpScope(s)),
+    request: pending,
+    withheld,
+  };
+}
+
+/**
+ * Defence in depth for the redirect that leaves the app: the URL packages/oauth
+ * built must still point at the registered client's scheme, host and path. It
+ * cannot be anything else (the row's redirect_uri was exact-matched at authorize
+ * time), but a bug elsewhere must not become an open redirect.
+ */
+export function redirectMatchesRegistered(redirectUrl: string, registeredUri: string): boolean {
+  try {
+    const a = new URL(redirectUrl);
+    const b = new URL(registeredUri);
+    return a.protocol === b.protocol && a.host === b.host && a.pathname === b.pathname;
+  } catch {
+    return false;
+  }
+}
+
+// ── Step-up approval ─────────────────────────────────────────────────────────
+
+const MAX_VALUE_CHARS = 40;
+const MAX_ROWS = 40;
+const MAX_DEPTH = 3;
+
+export type SummaryRow = { label: string; value: string; truncated: boolean };
+
+// (property escapes: control, format/bidi, line and paragraph separators)
+const DISPLAY_UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * Untrusted text for display: control and bidi-override characters removed,
+ * truncated to 40 characters. React escapes it as text; it is never interpolated
+ * into prose (F19).
+ */
+export function quoteUntrusted(raw: unknown): { value: string; truncated: boolean } {
+  const s = (typeof raw === 'string' ? raw : (JSON.stringify(raw) ?? '')).replace(
+    DISPLAY_UNSAFE,
+    ' ',
+  );
+  const chars = [...s];
+  return chars.length > MAX_VALUE_CHARS
+    ? { truncated: true, value: `${chars.slice(0, MAX_VALUE_CHARS).join('')}` }
+    : { truncated: false, value: s };
+}
+
+function safeLabel(path: string[]): string {
+  return path
+    .join('.')
+    .replace(/[^A-Za-z0-9_.:\-[\]]/g, '_')
+    .slice(0, 60);
+}
+
+/**
+ * Flatten the stored `summary` JSON into labelled rows for the fixed approval
+ * template. The summary shape is the tool's; the page never renders keys or values
+ * as markup, never follows more than three levels, and caps the row count, so a
+ * hostile or oversized summary cannot change the layout or steer the approver.
+ */
+export function summaryRows(summary: unknown): SummaryRow[] {
+  const rows: SummaryRow[] = [];
+  const walk = (v: unknown, path: string[]): void => {
+    if (rows.length >= MAX_ROWS) {
+      return;
+    }
+    if (v !== null && typeof v === 'object' && path.length < MAX_DEPTH) {
+      const entries: [string, unknown][] = Array.isArray(v)
+        ? v.map((x, i): [string, unknown] => [String(i), x])
+        : Object.entries(v as Record<string, unknown>);
+      for (const [k, child] of entries) {
+        walk(child, [...path, k]);
+      }
+      return;
+    }
+    const q = quoteUntrusted(v);
+    rows.push({ label: safeLabel(path.length ? path : ['summary']), ...q });
+  };
+  walk(summary, []);
+  return rows;
+}
+
+export type ConfirmationStatus = 'approved' | 'denied' | 'consumed' | 'expired' | 'pending';
+
+/** What an owner sees for their own confirmation that is no longer approvable. */
+export function confirmationStatus(
+  row: { approvedAt: Date | null; consumedAt: Date | null; expiresAt: Date },
+  now: Date,
+): ConfirmationStatus {
+  if (row.approvedAt) {
+    return row.consumedAt ? 'consumed' : 'approved';
+  }
+  if (row.consumedAt) {
+    return 'denied';
+  }
+  return row.expiresAt.getTime() <= now.getTime() ? 'expired' : 'pending';
+}
+
+/**
+ * Deny a tier-2 confirmation. packages/oauth only exposes approve, so denial is
+ * expressed as consuming the row without approving it: `consumeConfirmation`
+ * requires `consumed_at IS NULL`, so a denied row can never be used. Same guards as
+ * approval (owner, tier 2, unexpired, unapproved, constant-time nonce); single use.
+ */
+export async function denyConfirmation(
+  db: Pick<PrismaClient, 'oAuthConfirmation'>,
+  input: { id: string; userId: string; approvalNonce: string; now?: Date },
+): Promise<boolean> {
+  const now = input.now ?? new Date();
+  if (!isUuid(input.id)) {
+    return false;
+  }
+  const row = await db.oAuthConfirmation.findUnique({ where: { id: input.id } });
+  if (
+    !row ||
+    row.userId !== input.userId ||
+    row.tier !== 2 ||
+    row.approvedAt ||
+    row.consumedAt ||
+    !row.approvalNonce ||
+    row.expiresAt.getTime() <= now.getTime() ||
+    !constantTimeEqual(row.approvalNonce, input.approvalNonce)
+  ) {
+    return false;
+  }
+  const res = await db.oAuthConfirmation.updateMany({
+    data: { approvalNonce: null, consumedAt: now },
+    where: {
+      approvalNonce: row.approvalNonce,
+      approvedAt: null,
+      consumedAt: null,
+      expiresAt: { gt: now },
+      id: row.id,
+      userId: input.userId,
+    },
+  });
+  return res.count === 1;
+}
+
+// ── Connections ──────────────────────────────────────────────────────────────
+
+export type Connection = {
+  clientId: string;
+  clientName: string;
+  scopes: Scope[];
+  grantedAt: Date | null;
+  lastUsedAt: Date | null;
+  families: { familyId: string; issuedAt: Date; lastUsedAt: Date | null; scopes: Scope[] }[];
+};
+
+/** Group consents and live families per client for the Connections page. */
+export function groupConnections(
+  consents: { clientId: string; scope: string; grantedAt: Date }[],
+  families: {
+    familyId: string;
+    clientId: string;
+    scope: string;
+    issuedAt: Date;
+    lastUsedAt: Date | null;
+  }[],
+  clientNames: ReadonlyMap<string, string>,
+  parse: (s: string) => Scope[],
+): Connection[] {
+  const byClient = new Map<string, Connection>();
+  const get = (clientId: string): Connection => {
+    let c = byClient.get(clientId);
+    if (!c) {
+      c = {
+        clientId,
+        clientName: clientNames.get(clientId) ?? 'Unknown client',
+        families: [],
+        grantedAt: null,
+        lastUsedAt: null,
+        scopes: [],
+      };
+      byClient.set(clientId, c);
+    }
+    return c;
+  };
+  for (const c of consents) {
+    const conn = get(c.clientId);
+    conn.grantedAt = c.grantedAt;
+    conn.scopes = parse(c.scope);
+  }
+  for (const f of families) {
+    const conn = get(f.clientId);
+    const scopes = parse(f.scope);
+    conn.families.push({
+      familyId: f.familyId,
+      issuedAt: f.issuedAt,
+      lastUsedAt: f.lastUsedAt,
+      scopes,
+    });
+    conn.scopes = SCOPES.filter((s) => conn.scopes.includes(s) || scopes.includes(s));
+    if (f.lastUsedAt && (!conn.lastUsedAt || f.lastUsedAt > conn.lastUsedAt)) {
+      conn.lastUsedAt = f.lastUsedAt;
+    }
+  }
+  return [...byClient.values()].sort(
+    (a, b) =>
+      (b.lastUsedAt ?? b.grantedAt ?? new Date(0)).getTime() -
+      (a.lastUsedAt ?? a.grantedAt ?? new Date(0)).getTime(),
+  );
+}
