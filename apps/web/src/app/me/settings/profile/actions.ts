@@ -1,6 +1,12 @@
 'use server';
+import { WEB_CHANNEL } from '@ai-agents-observability/access';
+import { updateProfile, webActionPolicy } from '@ai-agents-observability/actions';
+import { headers } from 'next/headers';
+
 import { currentUser } from '@/lib/auth';
 import { getPrisma } from '@/lib/prisma';
+import { getRequestId } from '@/lib/request-context';
+import { clientIp } from '@/lib/request-meta';
 
 export type ProfileUpdateResult = { ok: true } | { ok: false; error: string };
 
@@ -13,27 +19,36 @@ export async function saveProfile(formData: FormData): Promise<ProfileUpdateResu
   const displayName = (formData.get('displayName') as string | null)?.trim() ?? '';
   const email = (formData.get('email') as string | null)?.trim() ?? '';
 
-  if (displayName.length > 120) {
-    return { error: 'Display name must be 120 characters or fewer.', ok: false };
-  }
-
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { error: 'Enter a valid email address.', ok: false };
+  let ip: string | null = null;
+  let userAgent: string | null = null;
+  try {
+    const h = await headers();
+    ip = clientIp(h);
+    userAgent = h.get('user-agent');
+  } catch {
+    // outside a request scope: no request metadata
   }
 
   try {
-    await getPrisma().user.update({
-      data: {
-        displayName: displayName || null,
-        email: email || null,
+    // Email is passed here because this is the web channel; the domain
+    // function refuses it on any other channel.
+    const out = await updateProfile(
+      {
+        actor: { channel: WEB_CHANNEL, userId: user.id },
+        allRunsDb: () => {
+          throw new Error('this action does not read across run kinds');
+        },
+        db: getPrisma(),
+        meta: { ip, requestId: getRequestId(), userAgent },
+        now: () => new Date(),
+        policy: webActionPolicy(),
       },
-      where: { id: user.id },
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('Unique constraint') || msg.includes('unique constraint')) {
-      return { error: 'That email is already used by another account.', ok: false };
+      { displayName, email },
+    );
+    if (!out.ok) {
+      return { error: out.message, ok: false };
     }
+  } catch {
     return { error: 'Failed to save. Please try again.', ok: false };
   }
 
