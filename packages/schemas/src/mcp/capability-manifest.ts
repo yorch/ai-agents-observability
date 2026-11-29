@@ -49,6 +49,12 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
   'action:me/sessions/[id]/actions.ts#shareSession': t('me_share_session'),
   'action:me/sessions/[id]/actions.ts#submitSessionFeedback': t('me_submit_session_feedback'),
   'action:me/sessions/[id]/actions.ts#unlinkSessionPR': t('me_unlink_session_pull_request'),
+  'action:me/settings/connections/actions.ts#revokeConnectionClient': x(
+    'managing MCP connections governs the MCP credential itself, so it is web-only',
+  ),
+  'action:me/settings/connections/actions.ts#revokeConnectionFamily': x(
+    'managing MCP connections governs the MCP credential itself, so it is web-only',
+  ),
   'action:me/settings/privacy/actions.ts#savePrivacySettings': t('me_update_privacy_settings'),
   'action:me/settings/profile/actions.ts#saveProfile': {
     note: 'display name only; the email half is virtual:me-email-change',
@@ -101,6 +107,9 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
   'page:/me/sessions/[id]/transcript': t('me_get_session_transcript'),
   'page:/me/settings': t('me_get_profile', 'me_get_privacy_settings'),
   'page:/me/settings/audit': t('me_get_audit_log'),
+  'page:/me/settings/connections': x(
+    'managing MCP connections governs the MCP credential itself, so it is web-only',
+  ),
   'page:/me/settings/privacy': t('me_get_privacy_settings', 'me_update_privacy_settings'),
   'page:/me/settings/profile': t('me_get_profile', 'me_update_profile'),
   'page:/me/settings/tokens': {
@@ -108,6 +117,12 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
     tools: ['me_list_cli_tokens', 'me_revoke_cli_token'],
   },
   'page:/me/trends': t('me_get_trends'),
+  'page:/oauth/approve': x(
+    'step-up approval page: the human approves a tier-2 write out-of-band, never through MCP',
+  ),
+
+  // ── OAuth surfaces served by apps/web for the MCP authorization flow ──
+  'page:/oauth/consent': x(OAUTH_PAGE),
 
   // ── pages: org ────────────────────────────────────────────────────────────
   'page:/org/adoption': t('org_get_metrics'),
@@ -187,6 +202,10 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
   },
   'route:health/route.ts#GET': x('apps/mcp serves its own /health'),
   'route:metrics/route.ts#GET': x('operational metrics endpoint, not a user capability'),
+  'route:oauth/approve/decision/route.ts#POST': x(
+    'step-up approval decision: must be made by the human in the web session, never through MCP',
+  ),
+  'route:oauth/consent/decision/route.ts#POST': x(OAUTH_PAGE),
 
   // ── virtual capabilities (operations inside mapped pages that MCP deliberately lacks) ──
   'virtual:hook-token-mint': x(
