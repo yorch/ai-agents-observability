@@ -642,7 +642,7 @@ describe('tier cannot be downgraded between preview and apply', () => {
     'admin_silence_alert_rule',
   ];
 
-  it.fails.each(FACT_DRIVEN)(
+  it.each(FACT_DRIVEN)(
     'FINDING M24-04: %s previewed as tier 1 refuses to apply once its live tier is 2 and nobody approved',
     async (name) => {
       // the tier-1 variant of the tool: facts say "not a security control"

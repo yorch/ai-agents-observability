@@ -74,6 +74,8 @@ const ConfigSchema = z.object({
   mcp_rate_authorize_per_min_ip: z.coerce.number().int().min(1).default(60),
 
   // ── Rate limits (per process; see docs/mcp/DESIGN.md section 1.8) ──────────
+  mcp_rate_initialize_per_min_user: z.coerce.number().int().min(1).default(20),
+  mcp_rate_protocol_per_min_user: z.coerce.number().int().min(1).default(600),
   mcp_rate_register_per_hour_ip: z.coerce.number().int().min(1).default(10),
   mcp_rate_token_failures_per_15min: z.coerce.number().int().min(1).default(20),
   mcp_rate_token_per_min_client: z.coerce.number().int().min(1).default(10),
@@ -136,6 +138,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mcp_jwt_retired_public_keys: env.MCP_JWT_RETIRED_PUBLIC_KEYS,
     mcp_public_url: env.MCP_PUBLIC_URL,
     mcp_rate_authorize_per_min_ip: env.MCP_RATE_AUTHORIZE_PER_MIN_IP,
+    mcp_rate_initialize_per_min_user: env.MCP_RATE_INITIALIZE_PER_MIN_USER,
+    mcp_rate_protocol_per_min_user: env.MCP_RATE_PROTOCOL_PER_MIN_USER,
     mcp_rate_register_per_hour_ip: env.MCP_RATE_REGISTER_PER_HOUR_IP,
     mcp_rate_token_failures_per_15min: env.MCP_RATE_TOKEN_FAILURES_PER_15MIN,
     mcp_rate_token_per_min_client: env.MCP_RATE_TOKEN_PER_MIN_CLIENT,

@@ -154,7 +154,7 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
   // token valid). The design (1.7: "a replayed code revokes the family") holds only when the
   // replay arrives after the winner finished minting. Exploiting it needs the code AND the
   // PKCE verifier, hence low.
-  it.fails('FINDING M24-06: after a concurrent replay NO token minted from that code is live', async () => {
+  it('FINDING M24-06: after a concurrent replay NO token minted from that code is live', async () => {
     const survivors: boolean[] = [];
     for (let round = 0; round < 5; round++) {
       const code = await freshCode();

@@ -15,7 +15,7 @@ import {
   TOKEN_LIFETIMES,
 } from '@ai-agents-observability/schemas';
 import { getEnabledClient } from './clients';
-import { redeemAuthorizationCode } from './codes';
+import { type CodeOutcome, codeOutcomeOrThrow, redeemCodeInTx } from './codes';
 import { constantTimeEqual, randomToken, sha256Hex } from './crypto';
 import { type DbOrTx, inTx, type Tx, writeAudit } from './db';
 import { OAuthError } from './errors';
@@ -188,35 +188,54 @@ export async function exchangeAuthorizationCode(
     throw new OAuthError('unauthorized_client', 'client may not use authorization_code');
   }
 
-  const redeemed = await redeemAuthorizationCode(db, {
-    clientId: client.id,
-    code: input.code,
-    codeVerifier: input.codeVerifier,
-    now,
-    redirectUri: input.redirectUri,
-    resource: deps.resource,
-  });
-
-  return inTx(db, async (tx) => {
-    const problem = await assertUserAndConsentActive(tx, redeemed.userId, redeemed.clientId);
-    if (problem) {
-      throw new OAuthError('invalid_grant', problem);
-    }
-    const scopes = parseScopeString(redeemed.scope);
-    const deadline = new Date(
-      now.getTime() +
-        refreshAbsoluteSeconds(scopes, { githubAllowedOrgSet: deps.githubAllowedOrgSet }) * 1000,
-    );
-    return mintPair(tx, deps, {
-      clientId: redeemed.clientId,
-      deadline,
-      familyId: redeemed.familyId,
-      now,
-      parentId: null,
-      scope: formatScopeString(scopes),
-      userId: redeemed.userId,
-    });
-  });
+  // Redeem and mint in ONE transaction. With two transactions a racing replay could commit
+  // its family revocation before the winner inserted its rows, leaving the winner's tokens
+  // live although MCP_TOKEN_REUSE_DETECTED was audited. The loser's atomic consume blocks on
+  // the winner's row lock until the winner commits (code + tokens together), so the loser's
+  // revoke always sees, and kills, the minted family.
+  const outcome = await inTx(
+    db,
+    async (tx): Promise<{ kind: 'minted'; token: TokenResponse } | CodeOutcome> => {
+      const res = await redeemCodeInTx(tx, {
+        clientId: client.id,
+        code: input.code,
+        codeVerifier: input.codeVerifier,
+        now,
+        redirectUri: input.redirectUri,
+        resource: deps.resource,
+      });
+      if (res.kind !== 'ok') {
+        return res; // a replay's revocation + audit commit with this transaction
+      }
+      const redeemed = res.redeemed;
+      const problem = await assertUserAndConsentActive(tx, redeemed.userId, redeemed.clientId);
+      if (problem) {
+        // The code stays consumed (as before); nothing is minted.
+        return { kind: 'invalid', reason: problem };
+      }
+      const scopes = parseScopeString(redeemed.scope);
+      const deadline = new Date(
+        now.getTime() +
+          refreshAbsoluteSeconds(scopes, { githubAllowedOrgSet: deps.githubAllowedOrgSet }) * 1000,
+      );
+      const token = await mintPair(tx, deps, {
+        clientId: redeemed.clientId,
+        deadline,
+        familyId: redeemed.familyId,
+        now,
+        parentId: null,
+        scope: formatScopeString(scopes),
+        userId: redeemed.userId,
+      });
+      return { kind: 'minted', token };
+    },
+  );
+  if (outcome.kind === 'minted') {
+    return outcome.token;
+  }
+  // 'ok' cannot reach here (it is turned into 'minted' or an invalid outcome above).
+  codeOutcomeOrThrow(outcome);
+  throw new OAuthError('server_error', 'authorization code redemption did not complete');
 }
 
 /**

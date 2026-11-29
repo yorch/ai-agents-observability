@@ -281,12 +281,15 @@ describe('truncation and size caps on the output boundary', () => {
     }
     if (out) {
       expect(out.bytes).toBeLessThanOrEqual(Math.min(tool.limits.maxBytes, cap));
-      expect(Buffer.byteLength(out.text)).toBeLessThanOrEqual(
-        Math.min(tool.limits.maxBytes, cap) + 1024 + 160,
+      // the fenced text is what the client reads: fence overhead is inside the cap
+      expect(Buffer.byteLength(out.text)).toBeLessThanOrEqual(Math.min(tool.limits.maxBytes, cap));
+      expect(Buffer.byteLength(JSON.stringify(out.structured))).toBeLessThanOrEqual(
+        Math.min(tool.limits.maxBytes, cap),
       );
+      // each value is bounded by its OWN declared max (4 KiB default; 64 KiB turns, 100 KiB reports)
       for (const l of leaves(out.structured)) {
         if (l.inWrapper) {
-          expect(l.s.length).toBeLessThanOrEqual(UNTRUSTED_MAX_CHARS);
+          expect(l.s.length).toBeLessThanOrEqual(102_400);
         }
       }
     }
@@ -316,7 +319,7 @@ describe('truncation and size caps on the output boundary', () => {
   // 64 KiB of turn text; the pipeline then silently truncates each turn and each report to
   // 4096 characters, with the cursor already moved past the lost text. Large turns and
   // report bodies are therefore unreadable through MCP (the data is cut, not leaked: safe).
-  it.fails('FINDING M24-02: a transcript turn up to its schema maximum (64 KiB) survives the output boundary', () => {
+  it('FINDING M24-02: a transcript turn up to its schema maximum (64 KiB) survives the output boundary', () => {
     const big = 'T'.repeat(30_000);
     const out = finalizeOutput(
       orgGetSessionTranscript.output as z.ZodType,
@@ -334,7 +337,7 @@ describe('truncation and size caps on the output boundary', () => {
     expect(text.length).toBe(big.length);
   });
 
-  it.fails('FINDING M24-02: an md/csv report text up to its schema maximum (100 KiB) survives the output boundary', () => {
+  it('FINDING M24-02: an md/csv report text up to its schema maximum (100 KiB) survives the output boundary', () => {
     const big = 'R,1\n'.repeat(5_000); // 20 KB of CSV
     const out = finalizeOutput(
       meGetReport.output as z.ZodType,

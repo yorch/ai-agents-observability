@@ -15,6 +15,8 @@ export type McpConfig = Pick<
   | 'mcp_allowed_origins'
   | 'mcp_hmac_key'
   | 'mcp_public_url'
+  | 'mcp_rate_initialize_per_min_user'
+  | 'mcp_rate_protocol_per_min_user'
   | 'mcp_rate_tool_calls_per_min_user'
   | 'mcp_rate_tool_expensive_per_min_user'
   | 'mcp_rate_tool_writes_per_min_user'

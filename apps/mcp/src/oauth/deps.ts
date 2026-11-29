@@ -4,12 +4,10 @@ import {
   type McpKeyPair,
   type McpPublicKey,
 } from '@ai-agents-observability/auth/server';
-import { createClient } from '@ai-agents-observability/db';
 import type { DbClient } from '@ai-agents-observability/oauth';
-import pino, { type Logger } from 'pino';
 
 import type { Config } from '../config';
-import { startOAuthGc } from '../gc';
+import type { McpLogger } from '../lib/logger';
 import { InMemoryRateLimiter, type RateLimiter } from '../lib/rate-limit';
 
 /** The slice of `Config` the OAuth surface reads. */
@@ -35,7 +33,7 @@ export type OAuthDeps = {
   /** Current plus retired public keys: what JWKS publishes and verification accepts. */
   publicKeys: McpPublicKey[];
   limiter: RateLimiter;
-  logger: Pick<Logger, 'info' | 'warn' | 'error' | 'debug'>;
+  logger: Pick<McpLogger, 'info' | 'warn' | 'error' | 'debug'>;
   /** Test clock. */
   now?: () => Date;
 };
@@ -97,50 +95,18 @@ export function resetOAuthConfiguration(): void {
 }
 
 /**
- * Resolve the dependencies. When nothing was configured, build them from the
- * environment through `loadConfig()` (the only module that reads process.env) on
- * first use, so the seam in app.ts needs no arguments. A failed build is not
- * cached: the next request retries.
+ * Resolve the dependencies supplied by `configureOAuth()` (index.ts is the only wiring
+ * point: it owns the database handle and the one redacting logger). There is no fallback:
+ * a route hit before configuration fails with a clear error (answered as an opaque 500)
+ * instead of silently building a second client and logger.
  */
 export function resolveOAuthDeps(): Promise<OAuthDeps> {
   if (!configured) {
-    const attempt = buildDefaultDeps();
-    configured = attempt;
-    attempt.catch(() => {
-      if (configured === attempt) {
-        configured = null;
-      }
-    });
+    return Promise.reject(
+      new Error(
+        'OAuth is not configured: configureOAuth() must be called at startup (src/index.ts).',
+      ),
+    );
   }
   return configured;
-}
-
-async function buildDefaultDeps(): Promise<OAuthDeps> {
-  const { loadConfig } = await import('../config');
-  const config = loadConfig();
-  const logger = pino({
-    level: config.log_level,
-    redact: {
-      censor: '[redacted]',
-      paths: [
-        'authorization',
-        'code',
-        'refresh_token',
-        'code_verifier',
-        'confirm_token',
-        'req.headers.authorization',
-      ],
-    },
-  });
-  const db = createClient(config.database_url);
-  const keys = await loadOAuthKeys(config);
-  startOAuthGc(db as never, logger);
-  return {
-    config,
-    db,
-    keyPair: keys.keyPair,
-    limiter: createRateLimiter(),
-    logger,
-    publicKeys: keys.publicKeys,
-  };
 }

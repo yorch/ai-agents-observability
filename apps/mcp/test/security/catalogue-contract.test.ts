@@ -374,7 +374,7 @@ describe('absent by design', () => {
   // configureOAuth() was not called) builds its own unguarded client and logger (with a
   // narrower redact list than lib/logger.ts). Dead in production (index.ts always calls
   // configureOAuth) but it violates the documented contract.
-  it.fails('FINDING M24-01: apps/mcp source never calls createClient( or new PrismaClient', () => {
+  it('FINDING M24-01: apps/mcp source never calls createClient( or new PrismaClient', () => {
     const offenders = walk(SRC).filter((f) =>
       /\bcreateClient\(|new PrismaClient\b/.test(
         readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''),

@@ -777,6 +777,7 @@ async function executeWrite(
     await consumeInTx(tx, {
       ...binding,
       argsHash,
+      liveTier: prepared.tier,
       now: deps.now(),
       recomputedBeforeHash: recomputed,
       token: input.confirm_token,

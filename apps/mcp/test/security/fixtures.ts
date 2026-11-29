@@ -337,6 +337,8 @@ export async function makeSecurityHarness(
   const base = opts.config ?? {};
   const h = await makeMcpHarness({
     config: {
+      mcp_rate_initialize_per_min_user: 1_000_000,
+      mcp_rate_protocol_per_min_user: 1_000_000,
       mcp_rate_tool_calls_per_min_user: 1_000_000,
       mcp_rate_tool_expensive_per_min_user: 1_000_000,
       mcp_rate_tool_writes_per_min_user: 1_000_000,

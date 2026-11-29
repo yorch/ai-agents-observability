@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-
+import { safeError } from '../lib/logger';
 import { authorizeRoutes } from './authorize';
 import { type OAuthDeps, resolveOAuthDeps } from './deps';
 import { securityHeaders } from './http';
@@ -24,8 +24,8 @@ export { protectedResourceMetadataUrl } from './metadata';
  * JWKS, /oauth/register, /oauth/authorize, /oauth/token, /oauth/revoke.
  *
  * `getDeps` is injected so tests drive the real routes with a fake database; the
- * exported `oauthRoutes` resolves them from `configureOAuth()` or, failing that,
- * from the environment on first use.
+ * exported `oauthRoutes` resolves them from `configureOAuth()` (mandatory: a
+ * request before it is called fails with a clear startup error).
  */
 export function createOAuthRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
   const app = new Hono();
@@ -45,9 +45,9 @@ export function createOAuthRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
   app.onError(async (err, c) => {
     try {
       const deps = await getDeps();
-      deps.logger.error({ err, path: c.req.path }, 'mcp.oauth.unhandled_error');
+      deps.logger.error({ err: safeError(err), path: c.req.path }, 'mcp.oauth.unhandled_error');
     } catch (depsErr) {
-      console.error('mcp.oauth.unhandled_error', err, depsErr);
+      console.error('mcp.oauth.unhandled_error', safeError(err), safeError(depsErr));
     }
     return c.json({ error: 'server_error', error_description: 'internal error' }, 500, {
       'Cache-Control': 'no-store',
