@@ -7,7 +7,7 @@
 #   - run.sh                      — launch script that sets NODE_ENV=production
 #                                   and starts `node apps/web/server.js`
 #
-# The target machine needs Node >= 24 on PATH. No node_modules, no Bun, no
+# The target machine needs Node >= 26 on PATH. No node_modules, no Bun, no
 # build step — just extract and run.
 #
 # Usage:
@@ -58,7 +58,7 @@ cp -R "${STATIC}/." "${STAGING}/web/apps/web/.next/static/"
 cat > "${STAGING}/web/run.sh" << 'RUNSH'
 #!/usr/bin/env bash
 # Launch the ai-agents-observability web server.
-# Requires Node >= 24 on PATH.
+# Requires Node >= 26 on PATH.
 set -euo pipefail
 export NODE_ENV=production
 export PORT="${PORT:-3000}"
@@ -73,7 +73,7 @@ cat > "${STAGING}/web/README.md" << 'README'
 # ai-agents-observability web server
 
 ## Requirements
-- Node.js >= 24
+- Node.js >= 26
 
 ## Run
 ```bash
