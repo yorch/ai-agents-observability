@@ -39,7 +39,12 @@ COPY apps/mcp/ apps/mcp/
 COPY tsconfig.base.json ./
 # NODE_ENV=production at build time so bun build inlines the production value
 # for process.env.NODE_ENV (pino would otherwise load pino-pretty at runtime).
+# Two bundles side by side in dist/: the server and the operator kill switch
+# (`bun dist/disable-client.js <client_id>`, docs/deploy/mcp.md).
 RUN NODE_ENV=production bun build apps/mcp/src/index.ts \
+      --target bun \
+      --outdir apps/mcp/dist \
+ && NODE_ENV=production bun build apps/mcp/scripts/disable-client.ts \
       --target bun \
       --outdir apps/mcp/dist
 
@@ -65,8 +70,9 @@ ENV APP_VERSION=${APP_VERSION} \
 RUN addgroup -S mcp && adduser -S mcp -G mcp
 USER mcp
 
-# The bundle is self-contained (workspace packages and npm deps are inlined by
-# bun build), so no node_modules are copied into this stage.
+# The bundles are self-contained (workspace packages and npm deps are inlined by
+# bun build), so no node_modules are copied into this stage. dist/ holds index.js
+# (the server) and disable-client.js (the kill-switch CLI).
 COPY --from=build --chown=mcp:mcp /app/apps/mcp/dist ./dist
 
 ENV NODE_ENV=production

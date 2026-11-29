@@ -66,7 +66,14 @@ with an opaque RFC 6749 `server_error`.
 - **Consent is never skipped.** There is no silent approval on GET. Remembered consent
   (90 days from the explicit grant, never for `https` IP literals) only pre-ticks the
   screen; every authorization needs the POST click (`packages/oauth/src/consent.ts`).
-  Operators disable a hostile client with `bun apps/mcp/scripts/disable-client.ts <client_id>`.
+  Operators disable a hostile client in production with
+  `docker compose -f docker-compose.prod.yml exec mcp bun dist/disable-client.js <client_id>`
+  (`bun run build` and the Dockerfile bundle `scripts/disable-client.ts` to
+  `dist/disable-client.js`; `test/scripts/disable-client.test.ts` builds and runs it).
+- **Refresh rotation is strict.** A rotated refresh token presented again, at any time,
+  revokes the whole family, audits `MCP_TOKEN_REUSE_DETECTED` and answers `invalid_grant`.
+  No grace window, no siblings. Clients must persist the new refresh token before using
+  it; a retry of a lost refresh response with the same token revokes the family.
 
 ## Token and scope model
 
@@ -128,7 +135,7 @@ The pipeline wraps every handler, so no tool can skip a step
 7. Reads: `before_read` audit rows are awaited before any data is returned. Failure
    returns `audit_unavailable`.
 8. Writes: one interactive transaction (`timeout 10 s`, `maxWait 5 s`). First
-   `assertLiveInTx` (actor row `FOR NO KEY UPDATE`, taken first; for an org admin the admin rows are locked in id order via `lockActiveAdmins`; then the token row `FOR SHARE` and its family re-checked; role re-checked). The whole transaction is retried ONCE on 40P01 / 40001 / Prisma P2034 (`withTxRetry`): the confirmation consume and the audit rows are inside it, so a rolled-back attempt leaves the token reusable and no audit row behind,
+   `assertLiveInTx` (actor row `FOR NO KEY UPDATE`, taken first; for an org admin the admin rows are locked in id order via `lockActiveAdmins`, but only for tools in `ADMIN_SET_TOOLS` (those whose action takes that lock, i.e. `admin_set_org_role`); every other write locks just the actor row; then the token row `FOR SHARE` and its family re-checked; role re-checked). The whole transaction is retried ONCE on 40P01 / 40001 / Prisma P2034 (`withTxRetry`, by the pipeline only: a domain function running on the joined handle never retries, because the joined transaction is already aborted): the confirmation consume and the audit rows are inside it, so a rolled-back attempt leaves the token reusable and no audit row behind,
    then the confirmation consume (single use, bound to user, client, family, tool, args
    hash and session), then the before-image comparison (a mismatch is `conflict`), then
    the handler, then the decision's audit rows. A write that wrote no audit row is rolled
@@ -211,15 +218,18 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
   implementation can slot in behind the `RateLimiter` interface.
 - Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read.
 - Defaults (all env-overridable, see `src/config.ts`): OAuth register 10/h/IP; authorize
-  60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min keyed on
-  the IP only; unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls
+  60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min per (IP, client_id) plus a
+  200/15 min per-IP ceiling (`MCP_RATE_TOKEN_FAILURES_PER_15MIN[_IP]`; NAT friendly); unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls
   120/min/user; expensive tools 20/min/user; writes 30/min/user; transcript bytes
   5 MiB/10 min/user; protocol 600/min/user; initialize 20/min/user.
 - DB: pool `MCP_DB_POOL_MAX` (default 10). `statement_timeout` defaults to 15 s
   (`MCP_DB_STATEMENT_TIMEOUT_MS`) and is set as a pool connection option, not `SET LOCAL`.
   Interactive write transactions use 10 s / 5 s wait.
 - GC runs hourly (`src/gc.ts`, first run after 60 s, under an advisory lock): expired
-  requests, codes and confirmations, old token rows, idle clients.
+  requests, codes and confirmations, old token rows, idle clients. Each step has its own
+  `try`, so a failing token step never stops idle-client cleanup. Token rows are deleted
+  per row 7 days after their own `expires_at` (the family deadline is stored on every row
+  as `absolute_expires_at`), so a batch costs O(rows deleted).
 - Logs: pino with a `redact` list covering `authorization`, `cookie`, `code`,
   `code_verifier`, `refresh_token`, `access_token`, `confirm_token`. Request logs
   (`mcp.request`) carry `request_id`, `client_id`, `user_id`, `rpc_method`, `tool`,

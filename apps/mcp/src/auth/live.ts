@@ -17,7 +17,8 @@ import type { McpPrincipal } from './verify';
  *     locks or updates the same row, and two transactions that each hold SHARE and then
  *     upgrade deadlock. For an ORG ADMIN the lock is the ordered admin-set lock
  *     (`lockActiveAdmins`, by id), the same sequence `setOrgRole` takes, so two admins
- *     writing at once cannot take admin rows in opposite orders.
+ *     writing at once cannot take admin rows in opposite orders. That set lock is taken
+ *     only when `lockAdminSet` is true (the tool changes admin membership or role).
  *  2. The access token row is locked `FOR SHARE` and re-checked, and its family is
  *     re-checked (REVIEW-db M2): a revocation (`revokeFamily`, `revokeConsent`) updates
  *     that row, so it waits for this write to commit instead of landing unnoticed
@@ -43,7 +44,13 @@ export async function assertLiveInTx(
   tx: Tx,
   principal: McpPrincipal,
   need: ((role: string) => boolean) | null,
+  opts: { lockAdminSet?: boolean } = {},
 ): Promise<LiveActor> {
+  // Only a write whose domain function takes the ordered admin-set lock itself
+  // (`setOrgRole`, i.e. a change to admin membership or role) must take it here first so
+  // the order matches. Every other admin write needs just its own row, so one admin's
+  // `me_*` or alert write no longer stalls every other admin (REVIEW-final N7).
+  const lockAdminSet = opts.lockAdminSet ?? true;
   const forbidden = () =>
     new McpToolError('forbidden', 'Your access changed; the call was refused.');
 
@@ -53,7 +60,7 @@ export async function assertLiveInTx(
     SELECT org_role::text AS org_role, deactivated_at
       FROM users
      WHERE id = ${principal.userId}::uuid`;
-  if (probe[0]?.org_role === 'ORG_ADMIN' && !probe[0].deactivated_at) {
+  if (lockAdminSet && probe[0]?.org_role === 'ORG_ADMIN' && !probe[0].deactivated_at) {
     const admins = await lockActiveAdmins(tx);
     if (!admins.some((a) => a.id === principal.userId)) {
       throw forbidden(); // demoted or deactivated while we waited for the lock

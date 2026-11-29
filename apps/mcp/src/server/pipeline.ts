@@ -9,7 +9,12 @@ import {
   type RequestMeta,
   writeAuditStrict,
 } from '@ai-agents-observability/access';
-import { type ActionCtx, type ActionPolicy, withTxRetry } from '@ai-agents-observability/actions';
+import {
+  type ActionCtx,
+  type ActionPolicy,
+  JOINED_TX,
+  withTxRetry,
+} from '@ai-agents-observability/actions';
 import type { AuditAction, OrgRole, PrismaClient } from '@ai-agents-observability/db';
 import {
   holdsScopes,
@@ -391,6 +396,9 @@ export function joinTransaction(tx: object, state: AuditState): PrismaClient {
 
   const self: PrismaClient = new Proxy(tx, {
     get(target, key) {
+      if (key === JOINED_TX) {
+        return true; // tells withTxRetry not to retry inside this (already aborted) transaction
+      }
       if (key === '$transaction') {
         return (arg: unknown) =>
           typeof arg === 'function'
@@ -406,6 +414,13 @@ export function joinTransaction(tx: object, state: AuditState): PrismaClient {
   }) as unknown as PrismaClient;
   return self;
 }
+
+/**
+ * Tools whose domain function takes the ordered admin-set lock (`setOrgRole`). Only these
+ * pay for locking every admin row in `assertLiveInTx` (REVIEW-final N7). Add a tool here
+ * when its action calls `lockActiveAdmins`.
+ */
+const ADMIN_SET_TOOLS: ReadonlySet<string> = new Set(['admin_set_org_role']);
 
 // ── prepare (HTTP layer) ──────────────────────────────────────────────────────
 
@@ -774,7 +789,9 @@ async function executeWrite(
       const tx = joinTransaction(rawTx, state);
 
       // 1. The actor, token and family are still valid NOW (F8).
-      await assertLiveInTx(rawTx, principal, orgPredicate);
+      await assertLiveInTx(rawTx, principal, orgPredicate, {
+        lockAdminSet: ADMIN_SET_TOOLS.has(meta.name),
+      });
 
       // 2. Access is still granted NOW (a demoted team lead is refused at write time).
       let accessValue: unknown = prepared.decision?.value;

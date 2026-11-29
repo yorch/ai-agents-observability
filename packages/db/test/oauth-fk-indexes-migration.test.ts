@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 /**
  * Text-only guard (no Postgres) for the `*_oauth_fk_indexes` Prisma migration
  * (docs/mcp/REVIEW-db.md B1/M5): FK-column indexes on the OAuth tables, hardened
- * with IF NOT EXISTS and a transaction-local lock_timeout so an upgrade fails fast.
+ * with IF NOT EXISTS and a SESSION-level lock_timeout (not SET LOCAL: Prisma does not run a
+ * directory as one transaction, so SET LOCAL is a no-op there) so an upgrade fails fast.
  */
 
 const DB = join(import.meta.dirname, '..');
@@ -25,13 +26,15 @@ describe('oauth_fk_indexes migration text', () => {
     expect((dir as string) > '20261129000000_grant_denied_audit').toBe(true);
   });
 
-  it('sets a local lock_timeout and statement_timeout first', () => {
-    expect(statements[0]).toMatch(/^SET LOCAL lock_timeout = '\d+s';$/);
-    expect(statements[1]).toMatch(/^SET LOCAL statement_timeout = /);
+  it('sets a session-level lock_timeout and statement_timeout first, and resets them last', () => {
+    expect(statements[0]).toMatch(/^SET lock_timeout = '\d+s';$/);
+    expect(statements[1]).toMatch(/^SET statement_timeout = /);
+    expect(statements.join('\n')).not.toMatch(/SET LOCAL/);
+    expect(statements.slice(-2)).toEqual(['RESET lock_timeout;', 'RESET statement_timeout;']);
   });
 
   it('only creates indexes, each guarded with IF NOT EXISTS', () => {
-    const rest = statements.slice(2);
+    const rest = statements.slice(2, -2);
     expect(rest.length).toBe(6);
     for (const l of rest) {
       expect(l).toMatch(/^CREATE INDEX IF NOT EXISTS "\w+" ON "\w+"\("\w+"\);$/);

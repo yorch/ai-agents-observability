@@ -45,11 +45,13 @@ export async function adminWrite<T>(
   fn: (tx: Tx) => Promise<T>,
 ): Promise<ActionOutcome<T>> {
   try {
-    const value = await withTxRetry(() =>
-      ctx.db.$transaction(async (tx) => {
-        await assertLiveOrgAdmin(tx, ctx);
-        return fn(tx);
-      }),
+    const value = await withTxRetry(
+      () =>
+        ctx.db.$transaction(async (tx) => {
+          await assertLiveOrgAdmin(tx, ctx);
+          return fn(tx);
+        }),
+      ctx.db,
     );
     return actionOk(value);
   } catch (err) {

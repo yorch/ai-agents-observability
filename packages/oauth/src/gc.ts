@@ -16,13 +16,19 @@ export const GC_RETENTION = {
   tokensMs: 7 * DAY_MS,
 } as const;
 
+export type GcStepName = StepName;
+
 export type GcResult = {
   requests: number;
   codes: number;
   confirmations: number;
   tokens: number;
   clients: number;
+  /** Steps that threw this pass (the other steps still ran); absent when all succeeded. */
+  failedSteps?: StepName[];
 };
+
+type StepName = 'requests' | 'codes' | 'confirmations' | 'tokens' | 'clients';
 
 /** Rows deleted per statement and per transaction, so nothing is unbounded. */
 export const GC_BATCH_SIZE = 1000;
@@ -97,20 +103,21 @@ export async function gcConfirmationsBatch(
 
 /**
  * One batch of token rows that expired more than 7 days ago, as ONE set-based
- * statement (no id list is bound, so no parameter limit applies). A family that still
- * has a live (or recently expired) row keeps ALL its rows: the family's first row
- * anchors its absolute lifetime, so it must outlive its own sliding expiry.
+ * statement (no id list is bound, so no parameter limit applies). Every row is
+ * independent: the family's absolute deadline lives on each row
+ * (`absolute_expires_at`), so nothing has to outlive its own expiry to anchor a family.
+ * The predicate is a range on `oauth_tokens_expires_at_idx` taken oldest first, and
+ * deleted rows leave the index, so a batch costs O(rows deleted) however many live or
+ * recently expired rows the table holds (REVIEW-final N1).
  */
 export async function gcTokensBatch(db: DbOrTx, now: Date, size = GC_BATCH_SIZE): Promise<number> {
   const cutoff = new Date(now.getTime() - GC_RETENTION.tokensMs);
   return (db as unknown as RawExec).$executeRaw`
     DELETE FROM oauth_tokens
      WHERE id IN (
-       SELECT t.id FROM oauth_tokens t
-        WHERE t.expires_at < ${cutoff}
-          AND NOT EXISTS (
-            SELECT 1 FROM oauth_tokens a
-             WHERE a.family_id = t.family_id AND a.expires_at >= ${cutoff})
+       SELECT id FROM oauth_tokens
+        WHERE expires_at < ${cutoff}
+        ORDER BY expires_at
         LIMIT ${size})`;
 }
 
@@ -187,13 +194,22 @@ export function gcTokens(
 
 /** All steps on one handle (tests, scripts). Production uses {@link runGcWithLock}. */
 export async function gcOAuth(db: DbOrTx, now: Date = new Date()): Promise<GcResult> {
-  return {
-    clients: await gcIdleClients(db, now),
-    codes: await gcAuthorizationCodes(db, now),
-    confirmations: await gcConfirmations(db, now),
-    requests: await gcAuthorizationRequests(db, now),
-    tokens: await gcTokens(db, now, { deadlineMs: GC_MAX_RUN_MS }),
-  };
+  const result: GcResult = { clients: 0, codes: 0, confirmations: 0, requests: 0, tokens: 0 };
+  const steps: [StepName, () => Promise<number>][] = [
+    ['requests', () => gcAuthorizationRequests(db, now)],
+    ['codes', () => gcAuthorizationCodes(db, now)],
+    ['confirmations', () => gcConfirmations(db, now)],
+    ['tokens', () => gcTokens(db, now, { deadlineMs: GC_MAX_RUN_MS })],
+    ['clients', () => gcIdleClients(db, now)],
+  ];
+  for (const [name, run] of steps) {
+    try {
+      result[name] = await run();
+    } catch {
+      result.failedSteps = [...(result.failedSteps ?? []), name];
+    }
+  }
+  return result;
 }
 
 type LockableClient = {
@@ -203,7 +219,7 @@ type LockableClient = {
   ): Promise<T>;
 };
 
-const STEPS: readonly (readonly [keyof GcResult, BatchFn])[] = [
+const STEPS: readonly (readonly [StepName, BatchFn])[] = [
   ['requests', gcAuthorizationRequestsBatch],
   ['codes', gcAuthorizationCodesBatch],
   ['confirmations', gcConfirmationsBatch],
@@ -223,7 +239,12 @@ const STEPS: readonly (readonly [keyof GcResult, BatchFn])[] = [
 export async function runGcWithLock(
   db: LockableClient & DbOrTx,
   now: Date = new Date(),
-  opts: { batchSize?: number; maxRunMs?: number } = {},
+  opts: {
+    batchSize?: number;
+    maxRunMs?: number;
+    /** Called with the step name and error when a step throws (the pass continues). */
+    onStepError?: (step: StepName, err: unknown) => void;
+  } = {},
 ): Promise<GcResult | null> {
   const size = opts.batchSize ?? GC_BATCH_SIZE;
   const started = Date.now();
@@ -231,29 +252,36 @@ export async function runGcWithLock(
   const result: GcResult = { clients: 0, codes: 0, confirmations: 0, requests: 0, tokens: 0 };
   let worked = false;
   for (const [name, fn] of STEPS) {
-    for (;;) {
-      if (Date.now() - started > budget) {
-        return result;
+    // Each step has its own try: a failing token step must never stop the idle-client
+    // (or any other) cleanup that follows it (REVIEW-final N1/M3).
+    try {
+      for (;;) {
+        if (Date.now() - started > budget) {
+          return result;
+        }
+        const out = await db.$transaction(
+          async (tx) => {
+            const rows = await (tx as unknown as RawQuery).$queryRaw<{ locked: boolean }[]>`
+              SELECT pg_try_advisory_xact_lock(hashtext('job:mcp-oauth-gc')) AS locked`;
+            if (!rows[0]?.locked) {
+              return null;
+            }
+            return fn(tx, now, size);
+          },
+          { maxWait: 10_000, timeout: GC_TX_TIMEOUT_MS },
+        );
+        if (out === null) {
+          return worked ? result : null;
+        }
+        worked = true;
+        result[name] += out;
+        if (out < size) {
+          break;
+        }
       }
-      const out = await db.$transaction(
-        async (tx) => {
-          const rows = await (tx as unknown as RawQuery).$queryRaw<{ locked: boolean }[]>`
-            SELECT pg_try_advisory_xact_lock(hashtext('job:mcp-oauth-gc')) AS locked`;
-          if (!rows[0]?.locked) {
-            return null;
-          }
-          return fn(tx, now, size);
-        },
-        { maxWait: 10_000, timeout: GC_TX_TIMEOUT_MS },
-      );
-      if (out === null) {
-        return worked ? result : null;
-      }
-      worked = true;
-      result[name] += out;
-      if (out < size) {
-        break;
-      }
+    } catch (err) {
+      result.failedSteps = [...(result.failedSteps ?? []), name];
+      opts.onStepError?.(name, err);
     }
   }
   return result;

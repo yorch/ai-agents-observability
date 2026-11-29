@@ -14,7 +14,7 @@
 import { createClient, type PrismaClient } from '@ai-agents-observability/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { GC_BATCH_SIZE, runGcWithLock } from '../src/gc';
+import { GC_BATCH_SIZE, gcTokensBatch, runGcWithLock } from '../src/gc';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
@@ -65,17 +65,18 @@ describe.skipIf(!RUN_DB_TESTS)('oauth GC at scale (real Postgres)', () => {
         scope: 'me:read',
       },
     });
-    // Live families: one live row plus one long-dead row each (the dead one must stay).
+    // Live families: one live row plus one long-dead row each. Rows are independent now
+    // (the deadline lives on every row), so the long-dead row goes too.
     await db.$executeRawUnsafe(`
       WITH f AS (SELECT gen_random_uuid() AS id FROM generate_series(1, ${LIVE_FAMILIES}))
-      INSERT INTO oauth_tokens (id, kind, family_id, user_id, client_id, scope, audience, issued_at, expires_at)
-      SELECT gen_random_uuid(), 'ACCESS', f.id, '${userId}', '${busyClientId}', 'me:read', 'aud', now() - interval '60 days', e.exp
+      INSERT INTO oauth_tokens (id, kind, family_id, user_id, client_id, scope, audience, issued_at, expires_at, absolute_expires_at)
+      SELECT gen_random_uuid(), 'ACCESS', f.id, '${userId}', '${busyClientId}', 'me:read', 'aud', now() - interval '60 days', e.exp, now() + interval '30 days'
         FROM f, LATERAL (VALUES (now() + interval '1 day'), (now() - interval '40 days')) AS e(exp)`);
     // Dead families: 3 rows each, all expired > 7 days ago.
     await db.$executeRawUnsafe(`
       WITH f AS (SELECT gen_random_uuid() AS id FROM generate_series(1, ${DEAD_FAMILIES}))
-      INSERT INTO oauth_tokens (id, kind, family_id, user_id, client_id, scope, audience, issued_at, expires_at)
-      SELECT gen_random_uuid(), 'ACCESS', f.id, '${userId}', '${busyClientId}', 'me:read', 'aud', now() - interval '60 days', now() - interval '30 days' - n * interval '1 day'
+      INSERT INTO oauth_tokens (id, kind, family_id, user_id, client_id, scope, audience, issued_at, expires_at, absolute_expires_at)
+      SELECT gen_random_uuid(), 'ACCESS', f.id, '${userId}', '${busyClientId}', 'me:read', 'aud', now() - interval '60 days', now() - interval '30 days' - n * interval '1 day', now() - interval '29 days'
         FROM f, generate_series(1, 3) AS n`);
     await db.$executeRawUnsafe('ANALYZE oauth_tokens');
   }, 120_000);
@@ -100,12 +101,12 @@ describe.skipIf(!RUN_DB_TESTS)('oauth GC at scale (real Postgres)', () => {
 
     expect(result).not.toBeNull();
     expect(took).toBeLessThan(30_000);
-    expect(result?.tokens).toBe(DEAD_FAMILIES * 3);
+    expect(result?.tokens).toBe(DEAD_FAMILIES * 3 + LIVE_FAMILIES);
     expect(result?.clients).toBeGreaterThanOrEqual(IDLE_CLIENTS);
     expect(GC_BATCH_SIZE).toBeLessThan(IDLE_CLIENTS); // the client step needed several batches
 
-    // Live families keep every row, including their long-dead ones.
-    expect(await db.oAuthToken.count({ where: { userId } })).toBe(LIVE_FAMILIES * 2);
+    // Live families keep their live rows.
+    expect(await db.oAuthToken.count({ where: { userId } })).toBe(LIVE_FAMILIES);
     expect(await db.oAuthToken.count({ where: { expiresAt: { gt: new Date() }, userId } })).toBe(
       liveRowsBefore,
     );
@@ -139,4 +140,44 @@ describe.skipIf(!RUN_DB_TESTS)('oauth GC at scale (real Postgres)', () => {
     );
     expect(blocker).toBeNull();
   }, 60_000);
+
+  // REVIEW-final N1: a batch must cost O(rows deleted), not O(rows retained). A million
+  // live and recently-expired rows must not slow a batch that deletes a few thousand.
+  it('N1: a token GC batch stays fast with a million retained rows and uses the expiry index', async () => {
+    const RETAINED = 1_000_000;
+    const DOOMED = 5_000;
+    await db.$executeRawUnsafe(`
+      INSERT INTO oauth_tokens (id, kind, family_id, user_id, client_id, scope, audience, issued_at, expires_at, absolute_expires_at)
+      SELECT gen_random_uuid(), 'ACCESS', gen_random_uuid(), '${userId}', '${busyClientId}', 'me:read', 'aud', now() - interval '60 days',
+             CASE WHEN n % 2 = 0 THEN now() + interval '1 day' ELSE now() - interval '3 days' END, now() + interval '30 days'
+        FROM generate_series(1, ${RETAINED}) AS n`);
+    await db.$executeRawUnsafe(`
+      INSERT INTO oauth_tokens (id, kind, family_id, user_id, client_id, scope, audience, issued_at, expires_at, absolute_expires_at)
+      SELECT gen_random_uuid(), 'ACCESS', gen_random_uuid(), '${userId}', '${busyClientId}', 'me:read', 'aud', now() - interval '60 days',
+             now() - interval '20 days', now() - interval '19 days'
+        FROM generate_series(1, ${DOOMED})`);
+    await db.$executeRawUnsafe('ANALYZE oauth_tokens');
+    const plan = await db.$queryRawUnsafe<{ 'QUERY PLAN': string }[]>(
+      `EXPLAIN SELECT id FROM oauth_tokens WHERE expires_at < now() - interval '7 days' ORDER BY expires_at LIMIT 1000`,
+    );
+    expect(plan.map((p) => p['QUERY PLAN']).join('\n')).toMatch(
+      /Index.*oauth_tokens_expires_at_idx/,
+    );
+    const t0 = Date.now();
+    const deleted = await gcTokensBatch(db, new Date(), 1000);
+    const took = Date.now() - t0;
+    expect(deleted).toBe(1000);
+    expect(took).toBeLessThan(1_000);
+    let total = deleted;
+    for (;;) {
+      const n = await gcTokensBatch(db, new Date(), 1000);
+      total += n;
+      if (n < 1000) {
+        break;
+      }
+    }
+    // Only the doomed set is gone; every retained row (live, or expired < 7 days) stays.
+    expect(total).toBe(DOOMED);
+    expect(await db.oAuthToken.count({ where: { userId } })).toBe(LIVE_FAMILIES + RETAINED);
+  }, 300_000);
 });

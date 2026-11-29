@@ -1,5 +1,14 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -130,6 +139,7 @@ const EXPECTED: string[] = [
   'column oauth_consents.revoked_at timestamptz(6)',
   'column oauth_consents.scope text NOT NULL',
   'column oauth_consents.user_id uuid NOT NULL',
+  'column oauth_tokens.absolute_expires_at timestamptz(6) NOT NULL',
   'column oauth_tokens.audience text NOT NULL',
   'column oauth_tokens.client_id uuid NOT NULL',
   'column oauth_tokens.expires_at timestamptz(6) NOT NULL',
@@ -331,7 +341,123 @@ describe.skipIf(!RUN_DB_TESTS)('mcp_oauth migration', () => {
     expect(await dump(db)).toEqual(EXPECTED);
   });
 
-  it('(e) the fk_indexes migration restores dropped indexes, and fails fast behind a writer lock', async () => {
+  /**
+   * N3: Prisma 7 does not run a migration directory as one transaction, so `SET LOCAL
+   * lock_timeout` is a silent no-op there. This drives the REAL `prisma migrate deploy`
+   * (never `$executeRawUnsafe`, whose multi-statement simple query IS an implicit
+   * transaction and would pass vacuously) over a scratch copy of the migrations
+   * directory, with another session holding ACCESS EXCLUSIVE on oauth_tokens.
+   */
+  async function deployBehindLock(
+    label: string,
+    transform: (sql: string) => string,
+    holdMs: number,
+  ): Promise<{ status: number | null; output: string; elapsedMs: number }> {
+    const { url } = await newDb(label);
+    const scratch = mkdtempSync(join(DB_DIR, '.tmp-migrate-'));
+    try {
+      const all = readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort();
+      const fk = all.find((d) => d.endsWith('_oauth_fk_indexes')) as string;
+      mkdirSync(join(scratch, 'prisma', 'migrations'), { recursive: true });
+      cpSync(join(DB_DIR, 'prisma.config.ts'), join(scratch, 'prisma.config.ts'));
+      cpSync(join(DB_DIR, 'prisma', 'schema.prisma'), join(scratch, 'prisma', 'schema.prisma'));
+      cpSync(
+        join(MIGRATIONS_DIR, 'migration_lock.toml'),
+        join(scratch, 'prisma', 'migrations', 'migration_lock.toml'),
+      );
+      for (const d of all.filter((x) => x < fk)) {
+        cpSync(join(MIGRATIONS_DIR, d), join(scratch, 'prisma', 'migrations', d), {
+          recursive: true,
+        });
+      }
+      const bin = prismaCmd();
+      const first = spawnSync(bin[0] as string, [...bin.slice(1), 'migrate', 'deploy'], {
+        cwd: scratch,
+        encoding: 'utf8',
+        env: { ...process.env, DATABASE_URL: url },
+      });
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      // The directory under test, with the transform applied, goes through the runner.
+      const fkCopy = join(scratch, 'prisma', 'migrations', fk);
+      mkdirSync(fkCopy, { recursive: true });
+      const original = readFileSync(join(MIGRATIONS_DIR, fk, 'migration.sql'), 'utf8');
+      const transformed = transform(original);
+      expect(transformed).not.toBe(original);
+      writeFileSync(join(fkCopy, 'migration.sql'), transformed);
+
+      const holder = createClient(url);
+      clients.push(holder);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      const locked = new Promise<void>((resolveLocked) => {
+        holder
+          .$transaction(
+            async (tx) => {
+              await tx.$executeRawUnsafe('LOCK TABLE oauth_tokens IN ACCESS EXCLUSIVE MODE');
+              resolveLocked();
+              await held;
+            },
+            { timeout: 60_000 },
+          )
+          .catch(() => undefined);
+      });
+      await locked;
+      const timer = setTimeout(release, holdMs);
+      const started = Date.now();
+      const res = await new Promise<{ status: number | null; output: string }>((resolveRun) => {
+        const child = spawn(bin[0] as string, [...bin.slice(1), 'migrate', 'deploy'], {
+          cwd: scratch,
+          env: { ...process.env, DATABASE_URL: url },
+        });
+        let output = '';
+        child.stdout.on('data', (c) => {
+          output += String(c);
+        });
+        child.stderr.on('data', (c) => {
+          output += String(c);
+        });
+        child.on('close', (status) => resolveRun({ output, status }));
+      });
+      clearTimeout(timer);
+      release();
+      return { ...res, elapsedMs: Date.now() - started };
+    } finally {
+      rmSync(scratch, { force: true, recursive: true });
+    }
+  }
+
+  it('(e) the fk_indexes migration fails fast behind a writer lock under the REAL runner', async () => {
+    const run = await deployBehindLock(
+      'fkfast',
+      (sql) => sql.replace("lock_timeout = '10s'", "lock_timeout = '500ms'"),
+      20_000,
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.output).toMatch(/lock timeout|55P03/i);
+    // It gave up at its own lock_timeout, not when the 20 s holder let go.
+    expect(run.elapsedMs).toBeLessThan(15_000);
+  }, 90_000);
+
+  it('(e2) control: the old `SET LOCAL` form silently waits behind the lock (the N3 bug)', async () => {
+    const run = await deployBehindLock(
+      'fklocal',
+      (sql) =>
+        sql
+          .replace("SET lock_timeout = '10s'", "SET LOCAL lock_timeout = '500ms'")
+          .replace('RESET lock_timeout;', ''),
+      6_000,
+    );
+    // No timeout fired: it queued until the holder released, then applied.
+    expect(run.status, run.output).toBe(0);
+    expect(run.elapsedMs).toBeGreaterThanOrEqual(5_000);
+  }, 90_000);
+
+  it('(f) the hardened directories restore what they create (idempotent re-run)', async () => {
     const { url, db } = await newDb('fkidx');
     await applyAllLayers(url, db);
     const fkDir = readdirSync(MIGRATIONS_DIR).find((d) => d.endsWith('_oauth_fk_indexes'));
@@ -349,36 +475,13 @@ describe.skipIf(!RUN_DB_TESTS)('mcp_oauth migration', () => {
     expect(await dump(db)).not.toEqual(EXPECTED);
     await db.$executeRawUnsafe(fkSql);
     expect(await dump(db)).toEqual(EXPECTED);
-
-    // M5: behind a long writer the migration must fail within its lock_timeout
-    // (shortened here) instead of waiting indefinitely.
-    await db.$executeRawUnsafe('DROP INDEX "oauth_tokens_client_id_idx"');
-    const holder = createClient(url);
-    clients.push(holder);
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((r) => {
-      release = r;
-    });
-    const locked = new Promise<void>((resolveLocked) => {
-      holder
-        .$transaction(
-          async (tx) => {
-            await tx.$executeRawUnsafe('LOCK TABLE oauth_tokens IN ACCESS EXCLUSIVE MODE');
-            resolveLocked();
-            await held;
-          },
-          { timeout: 60_000 },
-        )
-        .catch(() => undefined);
-    });
-    await locked;
-    const started = Date.now();
-    const quick = fkSql.replace("lock_timeout = '10s'", "lock_timeout = '500ms'");
-    expect(quick).not.toBe(fkSql);
-    await expect(db.$executeRawUnsafe(quick)).rejects.toThrow(/lock timeout|55P03/i);
-    expect(Date.now() - started).toBeLessThan(10_000);
-    release();
-  }, 60_000);
+    const absDir = readdirSync(MIGRATIONS_DIR).find((d) =>
+      d.endsWith('_oauth_token_absolute_expiry'),
+    );
+    const absSql = readFileSync(join(MIGRATIONS_DIR, absDir ?? '', 'migration.sql'), 'utf8');
+    await db.$executeRawUnsafe(absSql);
+    expect(await dump(db)).toEqual(EXPECTED);
+  });
 
   it('(d) prisma migrate diff from the migrations to schema.prisma is empty', async () => {
     const { url } = await newDb('diff');

@@ -20,7 +20,9 @@ export async function runOAuthGcOnce(
   now: Date = new Date(),
 ): Promise<void> {
   try {
-    const result = await runGcWithLock(db, now);
+    const result = await runGcWithLock(db, now, {
+      onStepError: (step, err) => logger.error({ err, step }, 'mcp.oauth_gc.step_failed'),
+    });
     if (result === null) {
       logger.debug('mcp.oauth_gc.skipped_lock_held');
     } else {

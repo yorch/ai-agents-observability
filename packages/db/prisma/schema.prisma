@@ -1007,6 +1007,11 @@ model OAuthToken {
   parentId      String?   @map("parent_id") @db.Uuid
   issuedAt      DateTime  @default(now()) @map("issued_at") @db.Timestamptz(6)
   expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  // End of the whole refresh family (issue time of its first row + the absolute cap),
+  // copied onto every row at mint. Rotation reads it from the presented row, so no row
+  // has to outlive its own expiry to anchor the family, and GC is a plain
+  // `expires_at < cutoff` range delete (REVIEW-final N1).
+  absoluteExpiresAt DateTime @map("absolute_expires_at") @db.Timestamptz(6)
   usedAt        DateTime? @map("used_at") @db.Timestamptz(6)
   revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
   revokedReason String?   @map("revoked_reason")

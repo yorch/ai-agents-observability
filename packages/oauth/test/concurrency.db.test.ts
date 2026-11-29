@@ -25,7 +25,6 @@ import { sha256Base64Url } from '../src/crypto';
 import { OAuthError } from '../src/errors';
 import {
   exchangeAuthorizationCode,
-  MAX_REFRESH_SIBLINGS,
   refreshTokens,
   revokeToken,
   type TokenDeps,
@@ -172,7 +171,7 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
     expect(survivors.some(Boolean), `winner tokens alive per round: ${survivors}`).toBe(false);
   });
 
-  it('N racing refreshes of one token never error out of protocol, and the family ends consistent', async () => {
+  it('strict rotation: N racing refreshes of one token yield at most one child and then a dead family', async () => {
     const first = await redeem(await freshCode());
     const results = await settle(
       Array.from({ length: N }, () =>
@@ -188,17 +187,46 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
       expect(f.reason, String(f.reason)).toBeInstanceOf(OAuthError);
       expect((f.reason as OAuthError).code).toBe('invalid_grant');
     }
-    expect(ok.length).toBeGreaterThanOrEqual(1);
-    expect(ok.length).toBeLessThanOrEqual(1 + MAX_REFRESH_SIBLINGS);
-    // The family is either entirely alive (race resolved as siblings) or entirely dead
-    // (reuse detected): never a half state where some siblings work and the reuse was
-    // reported as a revocation.
-    const states = await Promise.all(ok.map((r) => alive(r.value)));
-    expect(new Set(states).size).toBe(1);
-    // each refresh token can be used at most once more, and the parent never works again
-    // outside the window
-    const children = ok.map((r) => r.value.refresh_token as string);
-    expect(new Set(children).size).toBe(children.length);
+    expect(ok).toHaveLength(1);
+    // The losers presented a rotated token: the whole family, the winner's child included,
+    // is revoked and alerted on. Nothing minted from this parent is alive.
+    const winner = (ok[0] as PromiseFulfilledResult<TokenResponse>).value;
+    expect(await alive(winner)).toBe(false);
+    expect(await alive(first)).toBe(false);
+    await expect(
+      refreshTokens(db, deps, {
+        clientId,
+        refreshToken: winner.refresh_token as string,
+      }),
+    ).rejects.toBeInstanceOf(OAuthError);
+  });
+
+  // X6 (REVIEW-final): under the old 30 s sibling window an attacker replaying a stolen
+  // R1 right after the victim rotated it got a live branch. Strict rotation: the replay
+  // kills the family, the victim's branch included, and an alert-grade row is written.
+  it('X6: a stolen rotated refresh token replayed by an attacker revokes the victim too', async () => {
+    const r1 = await redeem(await freshCode());
+    const victim = await refreshTokens(db, deps, {
+      clientId,
+      refreshToken: r1.refresh_token as string,
+    });
+    const before = await db.auditLog.count({
+      where: { action: 'MCP_TOKEN_REUSE_DETECTED', actorUserId: userId },
+    });
+    const replay = refreshTokens(db, deps, {
+      clientId,
+      refreshToken: r1.refresh_token as string,
+    });
+    await expect(replay).rejects.toMatchObject({ code: 'invalid_grant' });
+    expect(await alive(victim)).toBe(false);
+    expect(
+      await db.auditLog.count({
+        where: { action: 'MCP_TOKEN_REUSE_DETECTED', actorUserId: userId },
+      }),
+    ).toBe(before + 1);
+    await expect(
+      refreshTokens(db, deps, { clientId, refreshToken: victim.refresh_token as string }),
+    ).rejects.toMatchObject({ code: 'invalid_grant' });
   });
 
   it('a refresh racing a revocation cannot leave a working token behind', async () => {

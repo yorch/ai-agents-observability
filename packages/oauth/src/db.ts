@@ -25,7 +25,6 @@ export type McpAuditAction =
   | 'MCP_CONSENT_GRANTED'
   | 'MCP_TOKEN_REVOKED'
   | 'MCP_TOKEN_REUSE_DETECTED'
-  | 'MCP_TOKEN_REFRESH_RACE'
   | 'MCP_STEPUP_APPROVED';
 
 /** One audit row plus its `audit_log_context` side row, in the caller's transaction. */

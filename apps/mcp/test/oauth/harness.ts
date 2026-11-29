@@ -36,6 +36,7 @@ export function baseConfig(overrides: Partial<OAuthConfig> = {}): OAuthConfig {
     mcp_rate_authorize_per_min_ip: 60,
     mcp_rate_register_per_hour_ip: 10,
     mcp_rate_token_failures_per_15min: 20,
+    mcp_rate_token_failures_per_15min_ip: 200,
     mcp_rate_token_per_min_client: 10,
     mcp_rate_token_per_min_ip: 30,
     trusted_proxy_count: 1,

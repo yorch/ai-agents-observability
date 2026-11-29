@@ -9,7 +9,8 @@
 >   Prisma client (or a transaction handle) as an argument. Web (Node 24) and `apps/mcp`
 >   both import it.
 > - **Codes, refresh tokens and confirmations are single use, enforced by one atomic
->   statement**, and reuse outside the race window revokes the whole family.
+>   statement**, and a replayed refresh token revokes the whole family at once (strict
+>   rotation: no grace window, no siblings).
 > - **Web never holds the MCP signing key.** Web mints authorization codes through this
 >   package; only `apps/mcp` signs access tokens.
 
@@ -26,12 +27,12 @@ package owns the state machine and the database rows.
 | `authorize.ts` | Validation of `/oauth/authorize` parameters, and the pending request row (10 min TTL, `AUTH_REQUEST_TTL_MS`). |
 | `consent.ts` | The pure remembered-consent rule. A stored consent only PRE-TICKS the screen (same client and redirect, within `CONSENT_MAX_AGE_MS` = 90 days of the explicit grant, never for `https` IP literals); the screen is never skipped. |
 | `codes.ts` | Authorization codes: 256-bit, stored hashed, 60 s TTL (`AUTH_CODE_TTL_MS`), redeemed by one atomic `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING`. PKCE S256 check. |
-| `tokens.ts` | Mint and rotate. Access JWT claims (`iss`, `sub`, `aud`, `client_id`, `scope`, `fam`, `kind`, `jti`) with `TOKEN_LIFETIMES.accessTtlSeconds` = 600. Refresh rotation in one transaction. `REFRESH_RACE_WINDOW_MS` = 30 s. Also `verifyAccessToken`. |
+| `tokens.ts` | Mint and rotate. Access JWT claims (`iss`, `sub`, `aud`, `client_id`, `scope`, `fam`, `kind`, `jti`) with `TOKEN_LIFETIMES.accessTtlSeconds` = 600. Strict refresh rotation in one transaction (every row carries the family's `absoluteExpiresAt`). Also `verifyAccessToken`. |
 | `revocation.ts` | Revoke a token or a whole family (`revokeFamilyRows`). |
 | `confirmations.ts` | `OAuthConfirmation` rows for previews: consume (single use, bound to user, family, tool, args hash, session), approval flag. TTL 5 min tier 1, 10 min tier 2. |
 | `crypto.ts` | Random tokens, `sha256Hex`, `constantTimeEqual`, `hashCanonicalArgs`. |
 | `gc.ts` | Expired request, code and confirmation cleanup, old token rows, idle clients. Called from `apps/mcp/src/gc.ts`. |
-| `db.ts` | `DbClient`/`DbOrTx`/`Tx` types, `inTx`, `writeAudit`, and the `McpAuditAction` union (`MCP_CONSENT_GRANTED`, `MCP_TOKEN_REVOKED`, `MCP_TOKEN_REUSE_DETECTED`, `MCP_TOKEN_REFRESH_RACE`, `MCP_STEPUP_APPROVED`). |
+| `db.ts` | `DbClient`/`DbOrTx`/`Tx` types, `inTx`, `writeAudit`, and the `McpAuditAction` union (`MCP_CONSENT_GRANTED`, `MCP_TOKEN_REVOKED`, `MCP_TOKEN_REUSE_DETECTED`, `MCP_STEPUP_APPROVED`; the enum value `MCP_TOKEN_REFRESH_RACE` still exists in the database but nothing writes it). |
 | `errors.ts` | `OAuthError` carrying the RFC 6749 error codes the HTTP layer renders. |
 
 It depends on `@ai-agents-observability/auth/server` (key pair types, JWT key helpers),
@@ -42,14 +43,15 @@ It depends on `@ai-agents-observability/auth/server` (key pair types, JWT key he
 - **Bind everything.** A code is bound to `client_id`, `redirect_uri`, `code_challenge`,
   `resource`, `scope` and `user_id`, and the token endpoint re-checks all of them. A
   refresh token is bound to its client; the sibling rule only applies to the same client.
-- **Reuse is a family revoke.** Presenting a used refresh token outside the 30 s race
-  window, from another client, or after its child was used, revokes every row in the
-  family and writes `MCP_TOKEN_REUSE_DETECTED`. Inside the window, a fresh sibling of the
-  same parent is issued and `MCP_TOKEN_REFRESH_RACE` is audited (several processes
-  sharing a credential store). **First use wins:** once one sibling is rotated (or its
-  access token is first used, `markAccessFirstUse`) the others are revoked as
-  `race_loser`. They do not count as a revoked family; a loser replayed after the window
-  is reuse and revokes the family. Deactivating a user: call `revokeAllForUser`. Kill a
+- **Reuse is a family revoke, immediately.** Strict rotation: presenting an already-used
+  refresh token (any time, even after it expired, no grace window, no siblings) revokes
+  every row in the family, writes the alert-grade `MCP_TOKEN_REUSE_DETECTED` row and
+  answers `invalid_grant`; the revocation commits with the audit row. Two concurrent
+  presentations of one token: one wins, the other is reuse and kills the family,
+  the winner's child included. A client retrying a lost response with the same token
+  revokes itself: that is the documented cost, clients must persist the new refresh token
+  before using it. Presenting a token of an already-revoked family is a plain
+  `invalid_grant` (no second alert). Deactivating a user: call `revokeAllForUser`. Kill a
   hostile client: `disableClient`.
 - **Lifetimes are the lowest cap that applies.** Refresh families: 90 days absolute by
   default, 30 days when `GITHUB_ALLOWED_ORG` is set (membership is not re-checked later),
@@ -96,7 +98,7 @@ The consent and approval UI is in `apps/web` and calls this package:
 
 `vitest` in `src/*.test.ts` (run `bun run --cwd packages/oauth test`). Redirect matcher
 corpus, PKCE S256 accept and reject, remembered-consent rules, code single use and reuse,
-refresh rotation, reuse versus race inside and outside 30 s, downscope, tier-2 and
+strict refresh rotation (immediate reuse, concurrent presentation, expired rotated token), downscope, tier-2 and
 `GITHUB_ALLOWED_ORG` caps, confirmation consume (single use, wrong user, tool, args,
 family, session, expiry, unapproved tier 2). HTTP-level flows are in `apps/mcp/test/oauth`
 and `apps/mcp/test/security/oauth-flow.test.ts`.

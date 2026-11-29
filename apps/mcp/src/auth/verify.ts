@@ -1,11 +1,7 @@
 import type { Channel, Principal } from '@ai-agents-observability/access';
 import type { McpPublicKey } from '@ai-agents-observability/auth/server';
 import type { OrgRole } from '@ai-agents-observability/db';
-import {
-  type DbClient,
-  markAccessFirstUse,
-  verifyAccessToken,
-} from '@ai-agents-observability/oauth';
+import { type DbClient, verifyAccessToken } from '@ai-agents-observability/oauth';
 import { ORG_ROLES, type Scope } from '@ai-agents-observability/schemas';
 
 /** A principal that arrived over MCP: the channel carries client, jti, family and scopes. */
@@ -115,11 +111,9 @@ const LAST_USED_MAX_ENTRIES = 10_000;
 const lastTouched = new Map<string, number>();
 
 /**
- * The first use of an access row sets `last_used_at` synchronously AND retires the
- * race siblings of its refresh token (first use wins, `markAccessFirstUse`): the
- * refresh-race rule (DESIGN 1.7) treats a child whose access token was never used as
- * a sibling candidate, so that fact must be durable before the call proceeds. The
- * throttle entry is recorded only AFTER the awaited write succeeds, so a failed
+ * Records that an access row was used (informational: the Connections page and idle
+ * detection; refresh rotation is strict and does not read it). The first write for a
+ * `jti` is awaited and the throttle entry is recorded only AFTER it succeeds, so a failed
  * first write is retried on the next request instead of being skipped for a minute.
  * Later updates are throttled to one per minute per `jti` and do not block.
  */
@@ -129,7 +123,7 @@ export async function touchLastUsed(db: DbClient, jti: string, now: Date): Promi
     return;
   }
   if (last === undefined) {
-    await markAccessFirstUse(db, jti, now);
+    await db.oAuthToken.updateMany({ data: { lastUsedAt: now }, where: { id: jti } });
   } else {
     db.oAuthToken
       .updateMany({ data: { lastUsedAt: now }, where: { id: jti } })

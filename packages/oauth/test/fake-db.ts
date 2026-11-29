@@ -334,21 +334,19 @@ export class FakeDb {
 
   /**
    * The one raw write the package makes outside `$queryRaw`: the set-based token GC
-   * (`DELETE FROM oauth_tokens ... NOT EXISTS ... LIMIT`). Emulated faithfully:
-   * values are [cutoff, cutoff, limit].
+   * (`DELETE FROM oauth_tokens ... WHERE expires_at < cutoff ORDER BY expires_at LIMIT`).
+   * Emulated faithfully: values are [cutoff, limit].
    */
   $executeRaw = async (strings: TemplateStringsArray, ...values: unknown[]): Promise<number> => {
     if (!strings.join('?').includes('DELETE FROM oauth_tokens')) {
       throw new Error('FakeDb.$executeRaw: unsupported statement');
     }
     const cutoff = (values[0] as Date).getTime();
-    const limit = values[2] as number;
+    const limit = values[1] as number;
     const tokens = this.rows('oAuthToken');
-    const alive = new Set(
-      tokens.filter((t) => (t.expiresAt as Date).getTime() >= cutoff).map((t) => t.familyId),
-    );
     const doomed = tokens
-      .filter((t) => (t.expiresAt as Date).getTime() < cutoff && !alive.has(t.familyId))
+      .filter((t) => (t.expiresAt as Date).getTime() < cutoff)
+      .sort((x, y) => (x.expiresAt as Date).getTime() - (y.expiresAt as Date).getTime())
       .slice(0, limit);
     const ids = new Set(doomed.map((t) => t.id));
     this.tables.oAuthToken = tokens.filter((t) => !ids.has(t.id));

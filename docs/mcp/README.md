@@ -23,6 +23,16 @@ It is a separate service on its own hostname. Its design is in
 Access tokens last 10 minutes and refresh silently. Refresh tokens last up to 30 days of
 inactivity, with absolute caps described under "Scopes and tiers".
 
+**Refresh tokens are strictly single use.** Every refresh returns a NEW refresh token and
+the old one dies. If a rotated token is ever presented a second time, at any time and from
+anywhere, the server treats it as theft: it revokes the whole connection (every token of
+that family) and records a security audit event (`MCP_TOKEN_REUSE_DETECTED`). There is no
+grace window. The cost is on the client: it must **persist the new refresh token before it
+uses it**, and several processes must not share one credential file and refresh
+concurrently. A client that loses a refresh response to a network error and retries with
+the same, already-rotated token will revoke its own connection and the user must
+authorize again.
+
 ### What the consent screen shows
 
 - The **client name**, labelled as an unverified application. The name is self-asserted
@@ -144,8 +154,9 @@ address, password, or sign-in method.
 - **Untrusted content.** Recorded text (transcripts, titles, names, paths, notes) is
   marked as data in every response and fenced, so instructions inside it are not treated as
   instructions. This reduces the risk of prompt injection; it does not eliminate it.
-- **Revocation.** Connections can be revoked at any time. Refresh-token reuse revokes the
-  whole family.
+- **Revocation.** Connections can be revoked at any time. Presenting an already-rotated
+  refresh token again (strict rotation, no grace window) revokes the whole family and is
+  audited as `MCP_TOKEN_REUSE_DETECTED`.
 - **Logs.** Tokens, codes and verifiers are never logged.
 
 ## Known limitations

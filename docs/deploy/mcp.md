@@ -78,7 +78,8 @@ All are per-process, because the server is single-replica.
 | `MCP_RATE_AUTHORIZE_PER_MIN_IP` | 60 |
 | `MCP_RATE_TOKEN_PER_MIN_IP` | 30 |
 | `MCP_RATE_TOKEN_PER_MIN_CLIENT` | 10 |
-| `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (keyed on client and IP) |
+| `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (failed token requests, keyed on IP and client) |
+| `MCP_RATE_TOKEN_FAILURES_PER_15MIN_IP` | 200 (failed token requests, per IP ceiling across all clients) |
 | `MCP_RATE_UNAUTH_MCP_PER_MIN_IP` | 60 (failed authentications only) |
 | `MCP_RATE_PROTOCOL_PER_MIN_USER` | 600 |
 | `MCP_RATE_INITIALIZE_PER_MIN_USER` | 20 |
@@ -166,8 +167,9 @@ The MCP service ships with the stack, and it refuses to start without its config
 `MCP_PUBLIC_URL`, `WEB_PUBLIC_URL`, and `TRUSTED_PROXY_COUNT`. Otherwise the `mcp`
 container exits on boot and restarts in a loop. The other services are unaffected.
 
-The release applies two new migrations, run by the migrations runner before services
-start:
+The release applies new migrations, run by the migrations runner before services
+start (four directories: `20261128000000_mcp_oauth`, `20261129000000_grant_denied_audit`,
+`20261130000000_oauth_fk_indexes`, `20261201000000_oauth_token_absolute_expiry`):
 
 - `20261128000000_mcp_oauth`: the OAuth tables (clients, requests, codes, tokens,
   confirmations, consents).
@@ -184,14 +186,17 @@ the MCP tables, stop or scale to zero `web`, `ingest` and `mcp` before the migra
 runner starts, then bring them back after it exits 0 (Helm: scale the three Deployments
 to 0).
 
-`20261128000000_mcp_oauth` and `20261129000000_grant_denied_audit` have none; every migration from `20261130000000_oauth_fk_indexes` on carries a transaction-local `lock_timeout` (and
-`statement_timeout` where it builds indexes), so a later upgrade fails fast instead of
-queueing, and can simply be re-run.
+`20261128000000_mcp_oauth` and `20261129000000_grant_denied_audit` have none; every migration from `20261130000000_oauth_fk_indexes` on starts with a **session-level** `SET lock_timeout` / `SET statement_timeout` (reset at the end of the file), so a later upgrade fails fast instead of queueing. (`SET LOCAL` would be a silent no-op: the runner does not wrap a migration directory in a transaction.) Verified against the real `prisma migrate deploy`.
+
+**A migration directory is NOT atomic.** Prisma 7 applies the statements of a directory
+without one enclosing transaction, so a failure part-way leaves the earlier statements in
+place. Every statement in these directories is idempotent (`IF NOT EXISTS`, guarded `DO`
+blocks), so after recovery a re-run converges.
 
 **Recovery from `P3009`** (the runner reports a failed migration in `_prisma_migrations`,
-for example after the lock wait timed out or the runner was killed): nothing was applied
-(each directory is one transaction). Mark it rolled back, then re-run the runner with
-writers still stopped:
+for example after the lock wait timed out or the runner was killed): some statements of
+that directory may already have been applied; they are idempotent. Mark it rolled back,
+then re-run the runner with writers still stopped:
 
 ```bash
 bunx prisma migrate resolve --rolled-back <migration_dir_name>   # e.g. 20261128000000_mcp_oauth
@@ -202,8 +207,25 @@ rendered and approval is a POST carrying a single-use nonce; a `GET` never appro
 anything. A remembered consent only pre-ticks scopes.
 
 **Operator kill switch.** To disable a hostile client everywhere (sets `disabled_at`,
-revokes every token and consent), run inside the `mcp` container:
-`bun apps/mcp/scripts/disable-client.ts <client_id>`.
+revokes every token and consent), run inside the `mcp` container. The production image
+ships the bundled script next to the server, `dist/disable-client.js`:
+
+```bash
+docker compose -f docker-compose.prod.yml exec mcp bun dist/disable-client.js <client_id>
+```
+
+(Add `-f docker-compose.traefik.yml` if you use the overlay. From a source checkout it is
+`bun apps/mcp/scripts/disable-client.ts <client_id>`.) It exits 0 after disabling, 1 for an
+unknown client and 2 for a malformed id. Find the id in the `client_id` field of the
+`mcp.oauth.*` logs or in `oauth_clients`.
+
+**Strict refresh rotation.** A refresh token is single use with no grace window. Presenting
+an already-rotated token a second time revokes the whole token family and writes the
+`MCP_TOKEN_REUSE_DETECTED` audit row (look for it in the audit log; treat it as a
+security event). A client that retries a refresh whose response it lost, with the same
+token, triggers exactly this and the user must re-authorize: clients must persist the new
+refresh token before using it, and must not share one credential file between concurrent
+processes.
 
 **Env and proxy rules.** The knobs above (`MCP_DB_*`, `MCP_RATE_*`) are all optional with
 defaults. `TRUSTED_PROXY_COUNT` is required with no default (1 behind the Traefik overlay;
@@ -242,7 +264,7 @@ The service logs JSON with pino. The main events:
 | `mcp.read_not_audited`, `mcp.write_not_audited` | An audit row could not be written; the request failed closed. Page on these. |
 
 Audit rows for OAuth events are written to the same `audit_log` as web's: consent granted,
-token revoked, token reuse detected, refresh race, and step-up approved.
+token revoked, token reuse detected (alert-grade: a rotated refresh token was replayed and its family was revoked), and step-up approved.
 
 The service exposes no `/metrics` endpoint. Monitor through the logs above and the
 `/health`/`/readyz` probes.

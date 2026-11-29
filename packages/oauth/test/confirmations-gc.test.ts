@@ -259,12 +259,13 @@ describe('garbage collection', () => {
     expect(w.db.rows('oAuthAuthorizationRequest')).toHaveLength(2);
   });
 
-  it('removes token rows 7 days after expiry but keeps every row of a family that is still alive', async () => {
+  it('removes every token row 7 days after its own expiry, whatever its family is doing', async () => {
     const w = await makeWorld();
     const now = w.clock.now;
     const fam = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
     const row = (familyId: string, expMs: number) =>
       w.db.rows('oAuthToken').push({
+        absoluteExpiresAt: new Date(now.getTime() + 60 * DAY),
         expiresAt: new Date(now.getTime() + expMs),
         familyId,
         id: crypto.randomUUID(),
@@ -272,12 +273,53 @@ describe('garbage collection', () => {
       });
     row(fam(1), -8 * DAY); // dead family
     row(fam(1), -9 * DAY);
-    row(fam(2), -40 * DAY); // old root of a live family
+    row(fam(2), -40 * DAY); // old row of a live family: no anchor duty any more
     row(fam(2), 20 * DAY); // its live newest refresh
     row(fam(3), -3 * DAY); // expired recently
     const r = await gcOAuth(w.db.asDb(), now);
-    expect(r.tokens).toBe(2);
-    expect(w.db.rows('oAuthToken')).toHaveLength(3);
+    expect(r.tokens).toBe(3);
+    expect(w.db.rows('oAuthToken')).toHaveLength(2);
+  });
+
+  it('a failing token step does not stop the idle-client step (gcOAuth and runGcWithLock)', async () => {
+    const w = await makeWorld();
+    const now = w.clock.now;
+    const idle = await w.db.oAuthClient.create({
+      data: {
+        clientName: 'idle',
+        createdAt: new Date(now.getTime() - 15 * DAY),
+        grantTypes: [],
+        redirectUris: [],
+      },
+    });
+    const db = w.db as unknown as { $executeRaw: () => Promise<number> };
+    db.$executeRaw = async () => {
+      throw new Error('statement timeout');
+    };
+    const r = await gcOAuth(w.db.asDb(), now);
+    expect(r.failedSteps).toEqual(['tokens']);
+    expect(r.clients).toBe(1);
+    expect(w.db.rows('oAuthClient').some((c) => c.id === idle.id)).toBe(false);
+
+    const w2 = await makeWorld();
+    await w2.db.oAuthClient.create({
+      data: {
+        clientName: 'idle',
+        createdAt: new Date(w2.clock.now.getTime() - 15 * DAY),
+        grantTypes: [],
+        redirectUris: [],
+      },
+    });
+    (w2.db as unknown as { $executeRaw: () => Promise<number> }).$executeRaw = async () => {
+      throw new Error('statement timeout');
+    };
+    const seen: string[] = [];
+    const r2 = await runGcWithLock(w2.db as never, w2.clock.now, {
+      onStepError: (step) => seen.push(step),
+    });
+    expect(r2?.failedSteps).toEqual(['tokens']);
+    expect(seen).toEqual(['tokens']);
+    expect(r2?.clients).toBe(1);
   });
 
   it('removes clients that never completed a consent after 14 days, but not used ones', async () => {
@@ -327,33 +369,30 @@ describe('garbage collection', () => {
 describe('token gc batching and revocation helpers', () => {
   const DAY = 24 * 3_600_000;
 
-  it('deletes expired token rows in bounded batches, keeping families with a live row', async () => {
+  it('deletes expired token rows in bounded batches and keeps unexpired ones', async () => {
     const w = await makeWorld();
     const now = w.clock.now;
     const old = new Date(now.getTime() - 30 * DAY);
     const alive = new Date(now.getTime() + DAY);
-    const dead = crypto.randomUUID();
-    const kept = crypto.randomUUID();
+    const fam = crypto.randomUUID();
     for (let i = 0; i < 25; i++) {
       w.db.rows('oAuthToken').push({
         clientId: w.clientId,
         expiresAt: old,
-        familyId: dead,
+        familyId: fam,
         id: crypto.randomUUID(),
         kind: 'ACCESS',
       });
     }
-    for (const exp of [old, old, alive]) {
-      w.db.rows('oAuthToken').push({
-        clientId: w.clientId,
-        expiresAt: exp,
-        familyId: kept,
-        id: crypto.randomUUID(),
-        kind: 'REFRESH',
-      });
-    }
+    w.db.rows('oAuthToken').push({
+      clientId: w.clientId,
+      expiresAt: alive,
+      familyId: fam,
+      id: crypto.randomUUID(),
+      kind: 'REFRESH',
+    });
     expect(await gcTokens(w.db.asDb(), now, { batchSize: 4 })).toBe(25);
-    expect(w.db.rows('oAuthToken')).toHaveLength(3);
+    expect(w.db.rows('oAuthToken')).toHaveLength(1);
   });
 
   it('revokeAllForUser revokes tokens and consents; disableClient kills a client everywhere', async () => {

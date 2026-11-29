@@ -7,8 +7,11 @@
 --   * ALTER TYPE ... ADD VALUE IF NOT EXISTS for each AuditAction value
 --   * each foreign key sits in a DO block guarded by pg_constraint (Prisma's
 --     constraint names and ON UPDATE CASCADE kept)
--- Nothing here USES the new enum values, which is what makes ADD VALUE legal
--- inside the transaction Prisma wraps this file in (PG12+).
+-- Nothing here USES the new enum values (so ADD VALUE is legal even if a runner does
+-- wrap the file in a transaction, PG12+). Prisma 7 does NOT run a directory as one
+-- transaction: a failure mid-file leaves earlier statements applied, which is why every
+-- statement is idempotent (recover with `prisma migrate resolve --rolled-back` + re-run).
+-- This file sets no lock_timeout: quiesce web/ingest/mcp writers before applying it.
 -- Layer 1 (prisma migrate deploy): applied exactly once per database by name.
 -- Never edit this file after it has been applied anywhere; add a new directory.
 

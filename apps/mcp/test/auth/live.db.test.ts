@@ -36,6 +36,7 @@ describe.skipIf(!RUN_DB_TESTS)('assertLiveInTx (real Postgres)', () => {
     const familyId = crypto.randomUUID();
     await db.oAuthToken.create({
       data: {
+        absoluteExpiresAt: new Date(Date.now() + 3_600_000),
         audience: 'aud',
         clientId,
         expiresAt: new Date(Date.now() + 600_000),

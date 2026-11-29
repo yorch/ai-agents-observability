@@ -261,6 +261,50 @@ describe('token endpoint rate limiting', () => {
     expect(ok.status).toBe(200);
   });
 
+  it('NAT: one client burning its failure budget does not block another client behind the same IP', async () => {
+    const h = await makeHarness({
+      config: {
+        mcp_rate_token_failures_per_15min: 3,
+        mcp_rate_token_failures_per_15min_ip: 50,
+        mcp_rate_token_per_min_client: 1000,
+        mcp_rate_token_per_min_ip: 1000,
+      },
+    });
+    const broken = await registerClient(h);
+    const healthy = await registerClient(h);
+    const t = await firstTokens(h, healthy);
+    for (let i = 0; i < 6; i++) {
+      await h.form('/oauth/token', refresh(broken, 'mcr_bogus'), { ip: '203.0.113.9' });
+    }
+    expect(
+      (await h.form('/oauth/token', refresh(broken, 'mcr_bogus'), { ip: '203.0.113.9' })).status,
+    ).toBe(429);
+    const ok = await h.form('/oauth/token', refresh(healthy, t.refresh_token), {
+      ip: '203.0.113.9',
+    });
+    expect(ok.status).toBe(200);
+  });
+
+  it('the per-IP failure ceiling still stops one IP spraying many client ids', async () => {
+    const h = await makeHarness({
+      config: {
+        mcp_rate_token_failures_per_15min: 3,
+        mcp_rate_token_failures_per_15min_ip: 5,
+        mcp_rate_token_per_min_client: 1000,
+        mcp_rate_token_per_min_ip: 1000,
+      },
+    });
+    let last = 0;
+    for (let i = 0; i < 8; i++) {
+      last = (
+        await h.form('/oauth/token', refresh(crypto.randomUUID(), 'mcr_bogus'), {
+          ip: '203.0.113.10',
+        })
+      ).status;
+    }
+    expect(last).toBe(429);
+  });
+
   it('spoofed leftmost X-Forwarded-For entries do not change the bucket', async () => {
     const h = await makeHarness({
       config: { mcp_rate_token_per_min_client: 1000, mcp_rate_token_per_min_ip: 2 },

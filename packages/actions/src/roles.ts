@@ -91,15 +91,27 @@ export function isRetryableTxError(err: unknown): boolean {
  * it lost a deadlock / serialization race. Consistent lock ordering is the fix; this
  * only keeps a residual lost race from surfacing as a 500.
  */
-export async function withTxRetry<T>(run: () => Promise<T>): Promise<T> {
+export async function withTxRetry<T>(run: () => Promise<T>, db?: unknown): Promise<T> {
   try {
     return await run();
   } catch (err) {
-    if (!isRetryableTxError(err)) {
+    // A JOINED transaction (apps/mcp `joinTransaction`) is already aborted after a 40P01:
+    // re-running inside it fails with 25P02, which is not retryable and would mask the
+    // original error. Only the OUTER owner of the transaction may retry (REVIEW-final N6).
+    if (!isRetryableTxError(err) || isJoinedTx(db)) {
       throw err;
     }
     return run();
   }
+}
+
+/** Marker a joined transaction handle answers `true` to; see {@link withTxRetry}. */
+export const JOINED_TX = Symbol.for('ai-agents-observability.joinedTx');
+
+function isJoinedTx(db: unknown): boolean {
+  return (
+    db !== null && typeof db === 'object' && (db as Record<symbol, unknown>)[JOINED_TX] === true
+  );
 }
 
 /** Runs `fn` in a transaction; an `ActionFailure` thrown inside rolls back and becomes an outcome. */
@@ -108,7 +120,7 @@ export async function inTransaction<T>(
   fn: (tx: Tx) => Promise<ActionOutcome<T>>,
 ): Promise<ActionOutcome<T>> {
   try {
-    return await withTxRetry(() => ctx.db.$transaction((tx) => fn(tx)));
+    return await withTxRetry(() => ctx.db.$transaction((tx) => fn(tx)), ctx.db);
   } catch (err) {
     return outcomeFromThrown(err);
   }
@@ -127,14 +139,16 @@ export async function liveTx<T>(
   options?: { timeoutMs?: number },
 ): Promise<ActionOutcome<T>> {
   try {
-    return await withTxRetry(() =>
-      db.$transaction(
-        async (tx) => {
-          await lockActor(tx, ctx, 'any');
-          return fn(tx);
-        },
-        options?.timeoutMs ? { timeout: options.timeoutMs } : undefined,
-      ),
+    return await withTxRetry(
+      () =>
+        db.$transaction(
+          async (tx) => {
+            await lockActor(tx, ctx, 'any');
+            return fn(tx);
+          },
+          options?.timeoutMs ? { timeout: options.timeoutMs } : undefined,
+        ),
+      db,
     );
   } catch (err) {
     return outcomeFromThrown(err);

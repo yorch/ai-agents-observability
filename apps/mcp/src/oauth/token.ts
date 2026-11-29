@@ -38,7 +38,7 @@ export function tokenDeps(deps: OAuthDeps): TokenDeps {
  * Rate limits, in this order, all keyed so one party cannot spend another's budget:
  *  1. per IP (before the body is read);
  *  2. per (client_id, IP) request budget;
- *  3. per-IP failure budget (no client_id in the key; see the comment at `failKey`).
+ *  3. failure budgets: per (IP, client_id) and a higher per-IP ceiling (see `failKey`).
  */
 export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
   const app = new Hono();
@@ -65,13 +65,22 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     const clientId = p.get('client_id') ?? '';
     // Only a well-formed id is used as a key part, so garbage cannot mint buckets.
     const clientKey = isUuid(clientId) ? clientId.toLowerCase() : 'invalid';
-    // The failure budget is keyed by the (trusted-proxy parsed) IP ONLY. Anything
-    // that includes a client_id would let an anonymous caller who has seen a victim's
-    // client_id (it is public, in every authorize URL) spend a budget the victim also
-    // uses. Failed attempts are charged to the party making them.
-    const failKey = `token:fail:${ip}`;
+    // Failure budgets (REVIEW-final N5). Both include the trusted-proxy IP, so an
+    // anonymous caller who has seen a victim's client_id (it is public, in every
+    // authorize URL) can only spend a budget under THEIR OWN IP. The first is per
+    // (IP, client_id): behind a corporate NAT one broken client or one developer's
+    // typos no longer lock out every other client on that egress IP. The second is a
+    // higher per-IP ceiling so one IP cannot mint unlimited client_id buckets to
+    // grind through guesses. Strict refresh rotation already kills a family on the
+    // first replay, so no per-refresh-token cap is needed.
+    const failKey = `token:fail:${ip}:${clientKey}`;
     const failRule = {
       limit: deps.config.mcp_rate_token_failures_per_15min,
+      windowMs: FAILURE_WINDOW_MS,
+    };
+    const failIpKey = `token:fail-ip:${ip}`;
+    const failIpRule = {
+      limit: deps.config.mcp_rate_token_failures_per_15min_ip,
       windowMs: FAILURE_WINDOW_MS,
     };
 
@@ -88,9 +97,15 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
       deps.logger.warn({ client_id: clientKey, ip }, 'mcp.oauth.token_failures_limited');
       return tooManyRequests(c, failPeek.retryAfterS);
     }
+    const failIpPeek = deps.limiter.peek(failIpKey, failIpRule);
+    if (!failIpPeek.allowed) {
+      deps.logger.warn({ ip }, 'mcp.oauth.token_failures_limited_ip');
+      return tooManyRequests(c, failIpPeek.retryAfterS);
+    }
 
     const fail = (err: OAuthError): Response => {
       deps.limiter.consume(failKey, failRule);
+      deps.limiter.consume(failIpKey, failIpRule);
       deps.logger.info(
         { client_id: clientKey, error: err.code, grant_type: p.get('grant_type') ?? null },
         'mcp.oauth.token_error',

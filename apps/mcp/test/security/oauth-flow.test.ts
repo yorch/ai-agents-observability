@@ -734,7 +734,7 @@ describe('POST /oauth/token (authorization_code)', () => {
 
 // ── refresh ──────────────────────────────────────────────────────────────────
 
-describe('refresh rotation, reuse detection and the race window', () => {
+describe('refresh rotation and strict reuse detection', () => {
   it('rotates: the new pair works, scope can only shrink, the audience is checked', async () => {
     const clientId = await s.newClient();
     const t = await s.tokens(clientId, { scope: 'me:read me:write' });
@@ -778,32 +778,36 @@ describe('refresh rotation, reuse detection and the race window', () => {
     expect((await s.refresh(a, t.refresh_token)).status).toBe(200);
   });
 
-  it('presenting a spent token INSIDE the 30 s race window issues a sibling, audited, and the first one used wins', async () => {
+  it('STRICT rotation: a spent token replayed immediately is reuse; the victim branch dies too and an alert-grade row is written', async () => {
+    const clientId = await s.newClient();
+    const t = await s.tokens(clientId);
+    const victim = (await (await s.refresh(clientId, t.refresh_token)).json()) as Tokens;
+    expect(await accepted(s, victim.access_token)).toBe(true);
+    // The attacker replays the spent token at once (no grace window, no sibling).
+    expect(await err(await s.refresh(clientId, t.refresh_token))).toBe('invalid_grant');
+    expect(s.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
+    expect(s.db.audits('MCP_TOKEN_REFRESH_RACE')).toHaveLength(0);
+    expect(await accepted(s, victim.access_token)).toBe(false);
+    expect(await err(await s.refresh(clientId, victim.refresh_token))).toBe('invalid_grant');
+    // a second attempt on the dead family does not raise a second alert
+    expect(s.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
+  });
+
+  it('two simultaneous refreshes of one token: one succeeds, the family is then revoked', async () => {
     const clientId = await s.newClient();
     const t = await s.tokens(clientId);
     const [one, two] = await Promise.all([
       s.refresh(clientId, t.refresh_token),
       s.refresh(clientId, t.refresh_token),
     ]);
-    expect([one.status, two.status]).toEqual([200, 200]);
-    const a = (await one.json()) as Tokens;
-    const b = (await two.json()) as Tokens;
-    expect(a.refresh_token).not.toBe(b.refresh_token);
-    // Both access tokens work until one is used; the first use retires the other branch.
-    expect(await accepted(s, a.access_token)).toBe(true);
-    expect(await accepted(s, b.access_token)).toBe(false);
-    expect(await err(await s.refresh(clientId, b.refresh_token))).toBe('invalid_grant');
-    expect(await accepted(s, a.access_token)).toBe(true);
-    expect((await s.refresh(clientId, a.refresh_token)).status).toBe(200);
-    expect(s.db.audits('MCP_TOKEN_REFRESH_RACE')).toHaveLength(1);
-    expect(s.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
-    // The loser replayed after the window is a parallel branch: family revoked.
-    s.clock.now = new Date(s.clock.now.getTime() + 31_000);
-    expect(await err(await s.refresh(clientId, b.refresh_token))).toBe('invalid_grant');
+    expect([one.status, two.status].sort()).toEqual([200, 400]);
+    const okRes = one.status === 200 ? one : two;
+    const winner = (await okRes.json()) as Tokens;
+    expect(await accepted(s, winner.access_token)).toBe(false);
     expect(s.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
   });
 
-  it('REUSE outside the window revokes the whole family: every access and refresh token dies at once', async () => {
+  it('REUSE later revokes the whole family: every access and refresh token dies at once', async () => {
     const clientId = await s.newClient();
     const t = await s.tokens(clientId);
     const r1 = (await (await s.refresh(clientId, t.refresh_token)).json()) as Tokens;
@@ -817,7 +821,7 @@ describe('refresh rotation, reuse detection and the race window', () => {
     expect(await err(await s.refresh(clientId, r1.refresh_token))).toBe('invalid_grant');
   });
 
-  it('reuse INSIDE the window revokes the family when the child access token was already used', async () => {
+  it('reuse revokes the family when the child access token was already used', async () => {
     const clientId = await s.newClient();
     const t = await s.tokens(clientId);
     const child = (await (await s.refresh(clientId, t.refresh_token)).json()) as Tokens;

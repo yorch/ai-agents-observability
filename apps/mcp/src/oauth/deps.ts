@@ -19,6 +19,7 @@ export type OAuthConfig = Pick<
   | 'mcp_rate_authorize_per_min_ip'
   | 'mcp_rate_register_per_hour_ip'
   | 'mcp_rate_token_failures_per_15min'
+  | 'mcp_rate_token_failures_per_15min_ip'
   | 'mcp_rate_token_per_min_client'
   | 'mcp_rate_token_per_min_ip'
   | 'trusted_proxy_count'

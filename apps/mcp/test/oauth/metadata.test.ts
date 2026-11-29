@@ -17,12 +17,10 @@ describe('protected resource metadata (RFC 9728)', () => {
     expect(res.headers.get('cache-control')).toBe('public, max-age=300');
   });
 
-  it('also serves the root form with the same document', async () => {
+  it('does NOT serve the root form (its resource would not match the fetched URL)', async () => {
     const h = await makeHarness();
     const root = await h.req('/.well-known/oauth-protected-resource');
-    const path = await h.req('/.well-known/oauth-protected-resource/mcp');
-    expect(root.status).toBe(200);
-    expect(await root.json()).toEqual(await path.json());
+    expect(root.status).toBe(404);
   });
 
   it('is readable cross-origin and answers preflight', async () => {

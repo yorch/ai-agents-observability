@@ -12,10 +12,9 @@ const CACHE = 'public, max-age=300';
  *
  * `resource` always names the canonical `<MCP_PUBLIC_URL>/mcp`. The path-suffixed
  * URL is the one RFC 9728 section 3.1 derives for that identifier and the one
- * `WWW-Authenticate resource_metadata` advertises. The root form is served as
- * well, with the same document, because some clients probe it first; strict
- * clients that insist on `resource` matching the URL they fetched will simply use
- * the path form (docs/mcp/REVIEW-design.md F10).
+ * `WWW-Authenticate resource_metadata` advertises. The root form is NOT served: its
+ * document would carry a `resource` that does not match the URL it was fetched from,
+ * which strict clients reject (docs/mcp/REVIEW-design.md F10, REVIEW-final N8).
  */
 export function metadataRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
   const app = new Hono();
@@ -33,9 +32,6 @@ export function metadataRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
   };
 
   app.get('/.well-known/oauth-protected-resource/mcp', async (c) =>
-    c.json(await protectedResource(), 200, { 'Cache-Control': CACHE }),
-  );
-  app.get('/.well-known/oauth-protected-resource', async (c) =>
     c.json(await protectedResource(), 200, { 'Cache-Control': CACHE }),
   );
 

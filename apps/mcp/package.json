@@ -8,10 +8,10 @@
   },
   "scripts": {
     "dev": "bun run --watch --env-file=../../.env src/index.ts",
-    "build": "bun build src/index.ts --outdir dist --target bun",
+    "build": "bun build src/index.ts --outdir dist --target bun && bun build scripts/disable-client.ts --outdir dist --target bun",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "test:db": "RUN_DB_TESTS=1 vitest run --passWithNoTests test/auth/live.db.test.ts"
+    "test:db": "RUN_DB_TESTS=1 vitest run test/auth/live.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/access": "workspace:*",

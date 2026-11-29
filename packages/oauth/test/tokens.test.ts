@@ -6,10 +6,6 @@ import { listActiveFamilies, revokeAllUserTokens, revokeFamily } from '../src/re
 import {
   ACCESS_REVOKED_REASON,
   exchangeAuthorizationCode,
-  MAX_REFRESH_SIBLINGS,
-  markAccessFirstUse,
-  RACE_LOSER_REASON,
-  REFRESH_RACE_WINDOW_MS,
   refreshTokens,
   revokeToken,
   verifyAccessToken,
@@ -435,81 +431,76 @@ describe('refresh rotation', () => {
   });
 });
 
-describe('refresh reuse detection and the race window', () => {
-  it('reuse outside the 30 s window revokes the whole family and audits', async () => {
+describe('strict refresh rotation', () => {
+  it('a rotated token presented again at any time revokes the whole family and audits', async () => {
     const w = await makeWorld();
     const { tokens } = await issueFirstTokens(w);
     const next = await refresh(w, tokens.refresh_token);
-    advance(w, REFRESH_RACE_WINDOW_MS + 1000);
+    advance(w, 1000);
     expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/reuse detected/);
     expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
     expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
-    // The legitimate newest token is dead too.
+    // The legitimate newest token is dead too, and does not alert again.
     expect(await codeError(refresh(w, next.refresh_token))).toMatch(/^invalid_grant/);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
   });
 
-  it('concurrent refresh by the same client inside the window yields a sibling, audited as a race', async () => {
+  it('there is no grace window: an immediate replay (client retry of the same token) is reuse', async () => {
     const w = await makeWorld();
     const { tokens } = await issueFirstTokens(w);
-    advance(w, 1000);
-    const [a, b] = await Promise.all([
-      refresh(w, tokens.refresh_token),
-      refresh(w, tokens.refresh_token),
-    ]);
-    expect(a.refresh_token).not.toBe(b.refresh_token);
-    expect(w.db.audits('MCP_TOKEN_REFRESH_RACE')).toHaveLength(1);
-    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
-    const parent = w.db.one('oAuthToken', (r) => r.kind === 'REFRESH' && r.parentId === null);
-    const kids = w.db
-      .rows('oAuthToken')
-      .filter((r) => r.kind === 'REFRESH' && r.parentId === parent.id);
-    expect(kids).toHaveLength(2);
-    expect(new Set(w.db.rows('oAuthToken').map((r) => r.familyId)).size).toBe(1);
-    // First use wins: the sibling used first continues the family; the other is retired.
-    await expect(refresh(w, a.refresh_token)).resolves.toBeTruthy();
-    expect(await codeError(refresh(w, b.refresh_token))).toMatch(/^invalid_grant/);
-    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
-  });
-
-  it('first use wins: the loser is race_loser, inside the window a plain failure, later reuse that revokes the family', async () => {
-    const w = await makeWorld();
-    const { tokens } = await issueFirstTokens(w);
-    advance(w, 1000);
-    const a = await refresh(w, tokens.refresh_token);
-    const b = await refresh(w, tokens.refresh_token); // sibling inside the window
-    const winner = await refresh(w, a.refresh_token); // a is used first
-    const losers = w.db.rows('oAuthToken').filter((r) => r.revokedReason === RACE_LOSER_REASON);
-    expect(losers).toHaveLength(2); // sibling refresh + its access row
-    // The family is NOT revoked and the winner's chain keeps working.
-    await expect(refresh(w, winner.refresh_token)).resolves.toBeTruthy();
-    advance(w, REFRESH_RACE_WINDOW_MS + 1000);
-    // A loser replayed after the window is a parallel branch: reuse, family revoked.
-    expect(await codeError(refresh(w, b.refresh_token))).toMatch(/reuse detected/);
+    await refresh(w, tokens.refresh_token);
+    // Same clock tick, same client, same token: the documented cost of strict rotation.
+    expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/reuse detected/);
     expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
     expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
   });
 
-  it('first use of a sibling ACCESS token retires the other sibling branch', async () => {
+  it('two concurrent presentations of one token: exactly one wins, the family is then revoked', async () => {
     const w = await makeWorld();
     const { tokens } = await issueFirstTokens(w);
     advance(w, 1000);
-    const a = await refresh(w, tokens.refresh_token);
-    const b = await refresh(w, tokens.refresh_token);
-    const bRefresh = w.db
-      .rows('oAuthToken')
-      .filter((r) => r.kind === 'REFRESH' && r.parentId !== null)
-      .at(-1);
-    const bAccess = w.db.one(
-      'oAuthToken',
-      (r) => r.kind === 'ACCESS' && r.parentId === bRefresh?.id,
+    const results = await Promise.allSettled([
+      refresh(w, tokens.refresh_token),
+      refresh(w, tokens.refresh_token),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
+    expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
+    // The winner's new token died with the family.
+    const winner = results.find((r) => r.status === 'fulfilled');
+    const rt = (winner as PromiseFulfilledResult<{ refresh_token: string }>).value.refresh_token;
+    expect(await codeError(refresh(w, rt))).toMatch(/^invalid_grant/);
+  });
+
+  it('a rotated token is reuse even after it has expired', async () => {
+    const w = await makeWorld();
+    const { tokens } = await issueFirstTokens(w);
+    await refresh(w, tokens.refresh_token);
+    advance(w, 40 * 24 * 3600_000);
+    expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/reuse detected/);
+  });
+
+  it('a single legitimate refresh chain keeps working and mints exactly one child each hop', async () => {
+    const w = await makeWorld();
+    let t = (await issueFirstTokens(w)).tokens;
+    for (let i = 0; i < 4; i++) {
+      advance(w, 1000);
+      t = await refresh(w, t.refresh_token);
+    }
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
+    expect(w.db.rows('oAuthToken').filter((r) => r.kind === 'REFRESH')).toHaveLength(5);
+    expect(w.db.rows('oAuthToken').filter((r) => r.revokedAt)).toHaveLength(0);
+  });
+
+  it('every row of a family carries the same absolute deadline', async () => {
+    const w = await makeWorld();
+    const { tokens } = await issueFirstTokens(w);
+    advance(w, 3600_000);
+    await refresh(w, tokens.refresh_token);
+    const deadlines = new Set(
+      w.db.rows('oAuthToken').map((r) => (r.absoluteExpiresAt as Date).getTime()),
     );
-    await markAccessFirstUse(w.db.asDb(), String(bAccess.id), w.clock.now);
-    // b's chain won; a's sibling is retired.
-    expect(
-      w.db.rows('oAuthToken').filter((r) => r.revokedReason === RACE_LOSER_REASON),
-    ).toHaveLength(2);
-    expect(await codeError(refresh(w, a.refresh_token))).toMatch(/^invalid_grant/);
-    await expect(refresh(w, b.refresh_token)).resolves.toBeTruthy();
+    expect(deadlines.size).toBe(1);
   });
 
   it('a downscope never lengthens a step-up family across two hops', async () => {
@@ -530,35 +521,10 @@ describe('refresh reuse detection and the race window', () => {
     expect(tokens.access_token).toBeTruthy();
   });
 
-  it('treats a replay as reuse once the child refresh token has been used', async () => {
+  it('a different client replaying a used token gets invalid_grant and kills nothing', async () => {
     const w = await makeWorld();
     const { tokens } = await issueFirstTokens(w);
     const next = await refresh(w, tokens.refresh_token);
-    await refresh(w, next.refresh_token); // child used
-    expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/reuse detected/);
-    expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
-  });
-
-  it('treats a replay as reuse once the child ACCESS token has been used', async () => {
-    const w = await makeWorld();
-    const { tokens } = await issueFirstTokens(w);
-    await refresh(w, tokens.refresh_token);
-    const childAccess = w.db.one(
-      'oAuthToken',
-      (r) =>
-        r.kind === 'ACCESS' &&
-        w.db.rows('oAuthToken').some((p) => p.id === r.parentId && p.parentId !== null),
-    );
-    childAccess.lastUsedAt = new Date(w.clock.now);
-    advance(w, 1000);
-    expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/reuse detected/);
-    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
-  });
-
-  it('a different client replaying a used token never gets a sibling', async () => {
-    const w = await makeWorld();
-    const { tokens } = await issueFirstTokens(w);
-    await refresh(w, tokens.refresh_token);
     const other = await w.db.oAuthClient.create({
       data: {
         clientName: 'x',
@@ -569,24 +535,17 @@ describe('refresh reuse detection and the race window', () => {
     expect(await codeError(refresh(w, tokens.refresh_token, { clientId: other.id }))).toMatch(
       /^invalid_grant/,
     );
-    expect(w.db.audits('MCP_TOKEN_REFRESH_RACE')).toHaveLength(0);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
+    await expect(refresh(w, next.refresh_token)).resolves.toBeTruthy();
   });
 
-  it('bounds the number of siblings inside the window', async () => {
-    const w = await makeWorld();
-    const { tokens } = await issueFirstTokens(w);
-    for (let i = 0; i < MAX_REFRESH_SIBLINGS; i++) {
-      await refresh(w, tokens.refresh_token);
-    }
-    expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/reuse detected/);
-  });
-
-  it('a replay after family revocation is just invalid_grant', async () => {
+  it('a replay after family revocation is just invalid_grant (no second alert)', async () => {
     const w = await makeWorld();
     const { tokens } = await issueFirstTokens(w);
     await refresh(w, tokens.refresh_token);
     await revokeAllUserTokens(w.db.asDb(), USER_ID, 'x', w.clock.now);
     expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/^invalid_grant/);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
   });
 });
 
