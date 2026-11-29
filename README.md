@@ -104,11 +104,11 @@ Production setup starts from the dedicated template and pins all application ima
 one release:
 
 ```bash
-just prod-init
-# Edit .env.production and fill every required blank value.
-just prod-keys
-just prod-config
-just prod-up
+just prod-init     # create .env.production and generate its passwords/secrets
+just prod-keys     # generate the Ed25519 and MCP keys (never overwrites)
+# Edit .env.production and fill the remaining blank required values.
+just prod-check
+just prod-up       # runs prod-check again before starting
 ```
 
 Set `ENV_FILE=/path/to/env` to use another production env filename. Additional recipes

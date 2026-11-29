@@ -80,9 +80,10 @@ git checkout v1.0.0
 ### 3. Configure environment
 
 ```bash
-cp .env.production.example .env.production
-# Fill every required value in .env.production.
+python3 scripts/prod-env.py init                # do not `cp` the template
 bun run gen:keys -- --env-file=.env.production  # if Bun is available
+# Fill every remaining required value in .env.production, then:
+python3 scripts/prod-env.py check
 ```
 
 Set the `APP_IMAGE_*` variables to the loaded image names. If you loaded the images with their original GHCR refs, the defaults in `docker-compose.prod.yml` already match — but set them explicitly for clarity:

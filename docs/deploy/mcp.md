@@ -162,7 +162,7 @@ your ingress for the paths listed above.
 
 The MCP service ships with the stack, and it refuses to start without its configuration.
 
-**Before running `just prod-up` on an existing install, set the `MCP_*` variables** in
+**`just prod-up` runs `just prod-check`, which fails until the `MCP_*` variables are set** in
 `.env.production`: the keypair and `MCP_HMAC_KEY` (`just prod-keys` adds both),
 `MCP_PUBLIC_URL`, `WEB_PUBLIC_URL`, and `TRUSTED_PROXY_COUNT`. Otherwise the `mcp`
 container exits on boot and restarts in a loop. The other services are unaffected.
