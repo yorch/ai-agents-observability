@@ -1,3 +1,11 @@
+import {
+  type AuditIntent,
+  MAX_JUSTIFICATION_LENGTH,
+  MIN_JUSTIFICATION_LENGTH,
+  normalizeJustification,
+  WEB_CHANNEL,
+  writeAudit,
+} from '@ai-agents-observability/access';
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { AuditAction } from '@ai-agents-observability/db';
 import { headers } from 'next/headers';
@@ -7,38 +15,9 @@ import { getPrisma } from './prisma';
 import { getRequestId } from './request-context';
 import { clientIp } from './request-meta';
 
-export { AuditAction };
+export { AuditAction, MAX_JUSTIFICATION_LENGTH, MIN_JUSTIFICATION_LENGTH, normalizeJustification };
 
-// §8.4 — an org admin may view a transcript the owner did NOT share with the org
-// by supplying a written justification. Keep it long enough to be meaningful and
-// short enough to store inline in the audit row.
-export const MIN_JUSTIFICATION_LENGTH = 10;
-export const MAX_JUSTIFICATION_LENGTH = 1000;
-
-/**
- * Trims and validates a free-text justification. Returns the cleaned string when
- * it is within bounds, or `null` when it is absent / too short / too long — in
- * which case the caller must deny the privileged access.
- */
-export function normalizeJustification(raw: string | null | undefined): string | null {
-  if (!raw) {
-    return null;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length < MIN_JUSTIFICATION_LENGTH || trimmed.length > MAX_JUSTIFICATION_LENGTH) {
-    return null;
-  }
-  return trimmed;
-}
-
-export type AuditParams = {
-  action: AuditAction;
-  actorUserId: string;
-  justification?: string | null;
-  targetSessionId?: string | undefined;
-  targetTeamId?: string | undefined;
-  targetUserId?: string | undefined;
-};
+export type AuditParams = AuditIntent;
 
 async function requestMeta(): Promise<{ ip: string | null; userAgent: string | null }> {
   try {
@@ -55,30 +34,20 @@ async function requestMeta(): Promise<{ ip: string | null; userAgent: string | n
  * when the row was persisted, `false` when the DB insert failed. High-stakes
  * callers (e.g. the transcript proxy) should `await` the result and fail-closed
  * on `false`; lower-stakes call sites may still use `void` for fire-and-forget.
+ *
+ * Web adapter over `writeAudit` in `@ai-agents-observability/access`: it supplies
+ * the request metadata (headers) and the logger.
  */
 export async function writeAuditLog(
   params: AuditParams,
   db: Pick<PrismaClient, 'auditLog'> = getPrisma(),
 ): Promise<boolean> {
-  const { ip, userAgent } = await requestMeta();
-  try {
-    await db.auditLog.create({
-      data: {
-        ...params,
-        ip,
-        justification: params.justification ?? null,
-        targetSessionId: params.targetSessionId ?? null,
-        targetTeamId: params.targetTeamId ?? null,
-        targetUserId: params.targetUserId ?? null,
-        userAgent,
-      },
-    });
-    return true;
-  } catch (err) {
-    logger.error(
-      { action: params.action, actorUserId: params.actorUserId, err, reqId: getRequestId() },
-      'audit.write_failed',
-    );
-    return false;
-  }
+  const meta = await requestMeta();
+  return writeAudit(db, params, meta, WEB_CHANNEL, {
+    onError: (err, i) =>
+      logger.error(
+        { action: i.action, actorUserId: i.actorUserId, err, reqId: getRequestId() },
+        'audit.write_failed',
+      ),
+  });
 }
