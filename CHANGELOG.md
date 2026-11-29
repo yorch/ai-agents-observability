@@ -6,6 +6,17 @@ The format is based on [Conventional Commits](https://conventionalcommits.org/)
 and generated automatically by `scripts/prepare-release.sh` as part of the
 release workflow (`.github/workflows/release.yml`).
 
+## v3.2.0 (2026-11-29)
+
+### Features
+
+- mcp: MCP server with OAuth 2.1 and role-gated tools for every web capability (#292)
+
+### Bug Fixes
+
+- unstick the macOS hook builds, and stop stamping false price provenance (#245)
+- docker: make the Watchtower overlay opt-in and able to pull
+
 ## v3.1.1 (2026-11-04)
 
 ### Bug Fixes

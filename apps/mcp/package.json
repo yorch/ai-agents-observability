@@ -1,6 +1,6 @@
 {
   "name": "@ai-agents-observability/mcp",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "private": true,
   "description": "MCP server and OAuth 2.1 authorization server. Bun + Hono",
   "engines": {

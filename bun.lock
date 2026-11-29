@@ -12,7 +12,7 @@
     },
     "apps/github-app": {
       "name": "@ai-agents-observability/github-app",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/github": "workspace:*",
@@ -33,7 +33,7 @@
     },
     "apps/hook": {
       "name": "@ai-agents-observability/hook",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/schemas": "workspace:*",
       },
@@ -44,7 +44,7 @@
     },
     "apps/ingest": {
       "name": "@ai-agents-observability/ingest",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/actions": "workspace:*",
         "@ai-agents-observability/auth": "workspace:*",
@@ -71,7 +71,7 @@
     },
     "apps/mcp": {
       "name": "@ai-agents-observability/mcp",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/access": "workspace:*",
         "@ai-agents-observability/actions": "workspace:*",
@@ -108,7 +108,7 @@
     },
     "apps/web": {
       "name": "@ai-agents-observability/web",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/access": "workspace:*",
         "@ai-agents-observability/actions": "workspace:*",
@@ -136,7 +136,7 @@
     },
     "packages/access": {
       "name": "@ai-agents-observability/access",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
@@ -149,7 +149,7 @@
     },
     "packages/actions": {
       "name": "@ai-agents-observability/actions",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/access": "workspace:*",
         "@ai-agents-observability/db": "workspace:*",
@@ -164,7 +164,7 @@
     },
     "packages/auth": {
       "name": "@ai-agents-observability/auth",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/github": "workspace:*",
@@ -179,7 +179,7 @@
     },
     "packages/db": {
       "name": "@ai-agents-observability/db",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@aws-sdk/client-s3": "catalog:",
         "@prisma/adapter-pg": "catalog:",
@@ -195,7 +195,7 @@
     },
     "packages/github": {
       "name": "@ai-agents-observability/github",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@octokit/plugin-enterprise-compatibility": "catalog:",
         "@octokit/webhooks": "catalog:",
@@ -209,7 +209,7 @@
     },
     "packages/oauth": {
       "name": "@ai-agents-observability/oauth",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/auth": "workspace:*",
         "@ai-agents-observability/db": "workspace:*",
@@ -224,7 +224,7 @@
     },
     "packages/queries": {
       "name": "@ai-agents-observability/queries",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
@@ -238,7 +238,7 @@
     },
     "packages/redaction": {
       "name": "@ai-agents-observability/redaction",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "devDependencies": {
         "@types/node": "26.6.11",
         "fast-check": "catalog:",
@@ -248,7 +248,7 @@
     },
     "packages/schemas": {
       "name": "@ai-agents-observability/schemas",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "dependencies": {
         "js-yaml": "catalog:",
         "zod": "catalog:",
