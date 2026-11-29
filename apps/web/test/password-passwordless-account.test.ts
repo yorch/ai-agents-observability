@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SCRYPT_TEST_TIMEOUT_MS } from './scrypt-timeout';
+
 /**
  * Regression: an account with no password could be signed into with the literal
  * string `__sentinel__`.
@@ -94,7 +96,11 @@ const PASSWORDLESS_USER = {
   passwordHash: null,
 };
 
-describe('POST /api/auth/password — accounts with no password', () => {
+// The route runs a real (production-cost) scrypt verify against a dummy hash on
+// every rejected login; see scrypt-timeout.ts.
+describe('POST /api/auth/password — accounts with no password', {
+  timeout: SCRYPT_TEST_TIMEOUT_MS,
+}, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.userFindUnique.mockResolvedValue(PASSWORDLESS_USER);
@@ -133,7 +139,7 @@ describe('POST /api/auth/password — accounts with no password', () => {
   });
 });
 
-describe('the property that made the bypass possible', () => {
+describe('the property that made the bypass possible', { timeout: SCRYPT_TEST_TIMEOUT_MS }, () => {
   // Guards the reasoning rather than the route: if a dummy hash is ever again
   // derived from a known plaintext, that plaintext becomes a valid password
   // wherever the hash is used as a comparison target.
