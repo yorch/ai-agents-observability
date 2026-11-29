@@ -44,6 +44,7 @@ async function webCtx(userId: string): Promise<ActionCtx> {
   }
   return {
     actor: { channel: WEB_CHANNEL, userId },
+    // run-kind-exempt: forwards the caller's mandatory reason; each domain function argues its own.
     allRunsDb: (reason) => getAllRunsPrisma(reason),
     db: getPrisma(),
     meta: { ip, requestId: getRequestId(), userAgent },

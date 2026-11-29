@@ -25,6 +25,7 @@ async function requestMeta(): Promise<{ ip: string | null; userAgent: string | n
 export async function webActionCtx(userId: string): Promise<ActionCtx> {
   return {
     actor: { channel: WEB_CHANNEL, userId },
+    // run-kind-exempt: forwards the caller's mandatory reason; each domain function argues its own.
     allRunsDb: (reason) => getAllRunsPrisma(reason),
     db: getPrisma(),
     meta: await requestMeta(),
