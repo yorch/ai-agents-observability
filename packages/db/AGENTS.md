@@ -199,7 +199,7 @@ the custom layer — not folded into the Prisma migration, where the next
 regeneration would drop it. The custom layer started as one file and **grows by
 appending a new numbered file**; `0001_init.sql` is closed.
 
-Current files — **four**:
+Current files — **five**:
 
 - `0001_init.sql` — everything Prisma cannot model, in one file: the `events`
   hypertable (all columns, including `run_kind`, `notification_kind`,
@@ -220,6 +220,9 @@ Current files — **four**:
   fold into `0001_init.sql`, because `0001` is closed.
 - `0003_team_spend_spike_rule.sql` — seeds the `team_spend_spike` alert rule
   (Phase 16 C2), disabled by default. Same rationale as `0002`.
+- `0005_mcp_token_reuse_rule.sql` — seeds the `mcp_token_reuse` security alert rule
+  (M37; fires on `MCP_TOKEN_REUSE_DETECTED` audit rows), **enabled** by default,
+  threshold 1 over 24 h. Same forward-only rationale as `0002`.
 - `0004_audit_action_catchup.sql` — **the repair for this file's own trap.**
   Three `AuditAction` values were added by editing the squashed init migration
   *after* this schema had shipped (`HOOK_TOKEN_REVOKED` and

@@ -109,6 +109,8 @@ requesting account deletion, managing alert channels, changing roles, and changi
 security-control alert rules. The client cannot approve on your behalf: the approval
 page requires your web session, not the client's token.
 
+Replayed refresh tokens or authorization codes revoke the whole token family and now alert admins: the `mcp_token_reuse` security alert rule (enabled by default) fires on `MCP_TOKEN_REUSE_DETECTED` audit rows, and disabling or loosening it is tier 2.
+
 Tier-1 writes (for example, a display name or feedback) need only the client's
 confirmation step: the preview must be confirmed once, with an exact match of the change
 you saw.

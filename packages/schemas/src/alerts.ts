@@ -15,7 +15,8 @@ export type AlertRuleType =
   | 'routing_waste'
   | 'disallowed_model'
   | 'secret_exposure'
-  | 'team_spend_spike';
+  | 'team_spend_spike'
+  | 'mcp_token_reuse';
 
 export type AlertSeverity = 'warn' | 'critical';
 
@@ -114,6 +115,16 @@ export const SECRET_EXPOSURE_DEFAULT_THRESHOLD = 5;
 // UNKNOWN_MODEL_NAMES_IN_ALERT — a bounded list an operator can act on, not the
 // full distribution).
 export const SECRET_EXPOSURE_CLASSES_IN_ALERT = 5;
+
+// MCP token reuse (M37): count of MCP_TOKEN_REUSE_DETECTED audit rows in the
+// window. Each row means a rotated refresh token or a used authorization code was
+// replayed and its token family was revoked. Fires when the count reaches the
+// threshold (overridable via params.threshold; default 1 — a single replay is the
+// signal) over params.windowHours (default 24). Reads audit_log only.
+export const MCP_TOKEN_REUSE_DEFAULT_THRESHOLD = 1;
+export const MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS = 24;
+// Cap on the per-user / per-client entries included in the alert details.
+export const MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT = 5;
 
 // Team spend spike (C2): per-team z-score anomaly detection on daily spend.
 // Same statistical approach as the org-wide spend_spike, but scoped to each

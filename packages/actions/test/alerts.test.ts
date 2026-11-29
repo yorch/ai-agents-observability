@@ -40,6 +40,23 @@ describe('classifyAlertMutation (F18)', () => {
     ).toBe(2);
   });
 
+  it('treats mcp_token_reuse as a security rule (tier 2 to weaken, tier 1 to strengthen)', () => {
+    const t = 'mcp_token_reuse';
+    expect(classifyAlertMutation({ enabled: false, kind: 'rule_enable', ruleType: t })).toBe(2);
+    expect(classifyAlertMutation({ kind: 'rule_silence', ruleType: t })).toBe(2);
+    expect(classifyAlertMutation({ kind: 'alert_acknowledge', ruleType: t })).toBe(2);
+    expect(
+      classifyAlertMutation({
+        after: { threshold: 5 },
+        before: { threshold: 1 },
+        kind: 'rule_params',
+        ruleType: t,
+      }),
+    ).toBe(2);
+    expect(classifyAlertMutation({ enabled: true, kind: 'rule_enable', ruleType: t })).toBe(1);
+    expect(classifyAlertMutation({ kind: 'rule_unsilence', ruleType: t })).toBe(1);
+  });
+
   it('keeps enabling, unsilencing and lowering a security rule at tier 1', () => {
     expect(
       classifyAlertMutation({ enabled: true, kind: 'rule_enable', ruleType: 'secret_exposure' }),

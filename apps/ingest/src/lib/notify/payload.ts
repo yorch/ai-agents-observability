@@ -115,6 +115,10 @@ function describe(ruleType: string, details: Record<string, unknown>): string {
       // them keeps the aggregate-only guarantee, like model names in
       // unknown_model_surge. The list is capped in the evaluator.
       return `${teamSpendSpikeList(details)}spend spiked in the last ${num(details, 'windowDays')} days across one or more teams — see /org/dashboard for per-team details.`;
+    case 'mcp_token_reuse':
+      // Counts only: the user and client identifiers live in the stored details
+      // for an admin, never in a channel message.
+      return `${num(details, 'count')} OAuth token reuse events (a replayed refresh token or authorization code; the token family was revoked) in the last ${num(details, 'windowHours')} hours across ${num(details, 'distinctUsers')} users and ${num(details, 'distinctClients')} MCP clients — review the audit log.`;
     default:
       return 'An alert rule fired.';
   }

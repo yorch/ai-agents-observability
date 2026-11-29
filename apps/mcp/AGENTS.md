@@ -74,6 +74,9 @@ with an opaque RFC 6749 `server_error`.
   revokes the whole family, audits `MCP_TOKEN_REUSE_DETECTED` and answers `invalid_grant`.
   No grace window, no siblings. Clients must persist the new refresh token before using
   it; a retry of a lost refresh response with the same token revokes the family.
+  Detection now alerts admins: the `mcp_token_reuse` alert rule (seeded enabled by
+  `packages/db/sql/migrations/0005_mcp_token_reuse_rule.sql`, evaluated by ingest from
+  `audit_log` only) is in `SECURITY_RULE_TYPES`, so weakening it is tier 2.
 
 ## Token and scope model
 
