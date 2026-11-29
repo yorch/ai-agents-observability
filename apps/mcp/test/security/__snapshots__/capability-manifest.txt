@@ -23,6 +23,8 @@ action:me/sessions/[id]/actions.ts#revokeShare -> me_revoke_session_share
 action:me/sessions/[id]/actions.ts#shareSession -> me_share_session
 action:me/sessions/[id]/actions.ts#submitSessionFeedback -> me_submit_session_feedback
 action:me/sessions/[id]/actions.ts#unlinkSessionPR -> me_unlink_session_pull_request
+action:me/settings/connections/actions.ts#revokeConnectionClient -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
+action:me/settings/connections/actions.ts#revokeConnectionFamily -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
 action:me/settings/privacy/actions.ts#savePrivacySettings -> me_update_privacy_settings
 action:me/settings/profile/actions.ts#saveProfile -> me_update_profile
 page:/ -> EXCLUDED: landing redirect; no data
@@ -52,10 +54,13 @@ page:/me/sessions/[id] -> me_get_session
 page:/me/sessions/[id]/transcript -> me_get_session_transcript
 page:/me/settings -> me_get_privacy_settings, me_get_profile
 page:/me/settings/audit -> me_get_audit_log
+page:/me/settings/connections -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
 page:/me/settings/privacy -> me_get_privacy_settings, me_update_privacy_settings
 page:/me/settings/profile -> me_get_profile, me_update_profile
 page:/me/settings/tokens -> me_list_cli_tokens, me_revoke_cli_token
 page:/me/trends -> me_get_trends
+page:/oauth/approve -> EXCLUDED: step-up approval page: the human approves a tier-2 write out-of-band, never through MCP
+page:/oauth/consent -> EXCLUDED: served by the OAuth consent flow, not a tool
 page:/org/adoption -> org_get_metrics
 page:/org/agents -> org_get_metrics
 page:/org/benchmarks -> org_get_metrics
@@ -117,6 +122,8 @@ route:api/team/[slug]/report/route.ts#GET -> team_get_report
 route:api/team/[slug]/sessions/stream/route.ts#GET -> team_list_active_sessions
 route:health/route.ts#GET -> EXCLUDED: apps/mcp serves its own /health
 route:metrics/route.ts#GET -> EXCLUDED: operational metrics endpoint, not a user capability
+route:oauth/approve/decision/route.ts#POST -> EXCLUDED: step-up approval decision: must be made by the human in the web session, never through MCP
+route:oauth/consent/decision/route.ts#POST -> EXCLUDED: served by the OAuth consent flow, not a tool
 virtual:hook-token-mint -> EXCLUDED: credential minting: hook tokens are issued only through the browser (listing and revoking are exposed)
 virtual:me-email-change -> EXCLUDED: identity change requires web + verification
 virtual:oauth-consent -> EXCLUDED: served by the OAuth consent flow, not a tool
