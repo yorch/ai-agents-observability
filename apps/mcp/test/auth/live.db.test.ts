@@ -1,3 +1,6 @@
+// NEVER run this against a production (or any shared) database: it creates and DELETES
+// rows by broad predicates. CI's throwaway timescale service container is the only
+// intended target.
 // DB-gated tests of assertLiveInTx against REAL Postgres (docs/mcp/REVIEW-db.md B2, M2).
 //
 //   RUN_DB_TESTS=1 DATABASE_URL=postgresql://... bunx vitest run test/auth/live.db.test.ts

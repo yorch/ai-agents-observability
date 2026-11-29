@@ -1,3 +1,6 @@
+// NEVER run this against a production (or any shared) database: it creates and DELETES
+// rows by broad predicates. CI's throwaway timescale service container is the only
+// intended target.
 // DB-gated concurrency tests for the OAuth core, against REAL Postgres (task M24).
 //
 // The in-memory FakeDb runs transactions one at a time, so it cannot show what READ

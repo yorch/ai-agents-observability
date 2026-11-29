@@ -101,9 +101,9 @@ and `MCP_JWT_ED25519_PUBLIC_KEY` and leaves the web pair alone. Re-running it re
 keys, which invalidates every outstanding access token and connection; plan a rotation
 with `MCP_JWT_RETIRED_PUBLIC_KEYS` if that matters.
 
-**`gen:keys` does not generate `MCP_HMAC_KEY`.** Set it yourself, to at least 32 random
-characters, for example with `openssl rand -base64 48`. The service refuses to start
-without it.
+**`gen:keys` also generates `MCP_HMAC_KEY`** (at least 32 characters) when the target file
+does not already hold a non-empty value; an existing one is left alone. The service
+refuses to start without it.
 
 ## Docker Compose
 
@@ -162,7 +162,7 @@ your ingress for the paths listed above.
 The MCP service ships with the stack, and it refuses to start without its configuration.
 
 **Before running `just prod-up` on an existing install, set the `MCP_*` variables** in
-`.env.production`: the keypair (`just prod-keys` adds it), `MCP_HMAC_KEY`,
+`.env.production`: the keypair and `MCP_HMAC_KEY` (`just prod-keys` adds both),
 `MCP_PUBLIC_URL`, `WEB_PUBLIC_URL`, and `TRUSTED_PROXY_COUNT`. Otherwise the `mcp`
 container exits on boot and restarts in a loop. The other services are unaffected.
 
@@ -175,7 +175,42 @@ start:
   enum, so a refused grant (for example a refused self-approval) is no longer audited as
   `GRANT_REQUESTED`.
 
-Both only add objects or enum values; neither drops anything. Old web and ingest containers keep working against the migrated schema.
+Both only add objects or enum values; neither drops anything. Old web and ingest containers keep working against the migrated schema. A third migration, `20261130000000_oauth_fk_indexes`, adds FK-column indexes on the OAuth tables.
+
+**Stop writers first.** `mcp_oauth` has no `lock_timeout`: it takes locks on existing tables
+(the enum and the `users` / `audit_log` foreign keys) and waits behind any open writer
+transaction, while every new statement queues behind it. For the release that first adds
+the MCP tables, stop or scale to zero `web`, `ingest` and `mcp` before the migrations
+runner starts, then bring them back after it exits 0 (Helm: scale the three Deployments
+to 0).
+
+`20261128000000_mcp_oauth` and `20261129000000_grant_denied_audit` have none; every migration from `20261130000000_oauth_fk_indexes` on carries a transaction-local `lock_timeout` (and
+`statement_timeout` where it builds indexes), so a later upgrade fails fast instead of
+queueing, and can simply be re-run.
+
+**Recovery from `P3009`** (the runner reports a failed migration in `_prisma_migrations`,
+for example after the lock wait timed out or the runner was killed): nothing was applied
+(each directory is one transaction). Mark it rolled back, then re-run the runner with
+writers still stopped:
+
+```bash
+bunx prisma migrate resolve --rolled-back <migration_dir_name>   # e.g. 20261128000000_mcp_oauth
+```
+
+**Behaviour to know about.** There is no silent approval: the consent screen is always
+rendered and approval is a POST carrying a single-use nonce; a `GET` never approves
+anything. A remembered consent only pre-ticks scopes.
+
+**Operator kill switch.** To disable a hostile client everywhere (sets `disabled_at`,
+revokes every token and consent), run inside the `mcp` container:
+`bun apps/mcp/scripts/disable-client.ts <client_id>`.
+
+**Env and proxy rules.** The knobs above (`MCP_DB_*`, `MCP_RATE_*`) are all optional with
+defaults. `TRUSTED_PROXY_COUNT` is required with no default (1 behind the Traefik overlay;
+`0` puts every client in one rate-limit bucket) and `X-Real-IP` is never read. In compose
+the host port binds to `${MCP_BIND}` (default `127.0.0.1`), so without the Traefik overlay
+the service is not reachable from other hosts; set `MCP_BIND` only when you front it
+yourself.
 
 Also set the web app's `APP_BASE_URL` and `MCP_PUBLIC_URL` (see above), or its consent and
 approval pages will fail.

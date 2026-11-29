@@ -11,7 +11,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:db": "RUN_DB_TESTS=1 vitest run --passWithNoTests test/gc.db.test.ts test/concurrency.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/auth": "workspace:*",

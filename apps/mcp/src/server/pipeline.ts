@@ -9,7 +9,7 @@ import {
   type RequestMeta,
   writeAuditStrict,
 } from '@ai-agents-observability/access';
-import type { ActionCtx, ActionPolicy } from '@ai-agents-observability/actions';
+import { type ActionCtx, type ActionPolicy, withTxRetry } from '@ai-agents-observability/actions';
 import type { AuditAction, OrgRole, PrismaClient } from '@ai-agents-observability/db';
 import {
   holdsScopes,
@@ -764,80 +764,89 @@ async function executeWrite(
 
   // ── confirm:true → apply inside one transaction ────────────────────────────
   const orgPredicate = orgRolePredicate(meta.access);
-  return deps.db.$transaction(async (rawTx) => {
-    const state = newAuditState();
-    const tx = joinTransaction(rawTx, state);
+  // One retry on a lost deadlock / serialization race (40P01, 40001, Prisma P2034). The
+  // confirmation consume, the handler's writes and the audit rows are all inside this
+  // one transaction, so a rolled-back attempt leaves the token unconsumed and no audit
+  // row behind; per-attempt state (`newAuditState`) is built inside the callback.
+  return withTxRetry(() =>
+    deps.db.$transaction(async (rawTx) => {
+      const state = newAuditState();
+      const tx = joinTransaction(rawTx, state);
 
-    // 1. The actor, token and family are still valid NOW (F8).
-    await assertLiveInTx(rawTx, principal, orgPredicate);
+      // 1. The actor, token and family are still valid NOW (F8).
+      await assertLiveInTx(rawTx, principal, orgPredicate);
 
-    // 2. Access is still granted NOW (a demoted team lead is refused at write time).
-    let accessValue: unknown = prepared.decision?.value;
-    let accessPath = prepared.decision?.path ?? null;
-    const txParts = baseParts(env, prepared, signal, {
-      access: accessValue,
-      accessPath,
-      audit: state,
-      db: tx,
-      inTx: true,
-    });
-    let ctx = await makeCtx(txParts);
-    if (tool.options.resolveAccess) {
-      const decision = await tool.options.resolveAccess(ctx, prepared.input);
-      if (!decision.ok) {
-        throw deniedError(decision.reason);
+      // 2. Access is still granted NOW (a demoted team lead is refused at write time).
+      let accessValue: unknown = prepared.decision?.value;
+      let accessPath = prepared.decision?.path ?? null;
+      const txParts = baseParts(env, prepared, signal, {
+        access: accessValue,
+        accessPath,
+        audit: state,
+        db: tx,
+        inTx: true,
+      });
+      let ctx = await makeCtx(txParts);
+      if (tool.options.resolveAccess) {
+        const decision = await tool.options.resolveAccess(ctx, prepared.input);
+        if (!decision.ok) {
+          throw deniedError(decision.reason);
+        }
+        if (
+          decision.path === 'admin_bypass' &&
+          !holdsScopes(
+            principal.channel.scopes,
+            requiredScopes(meta, prepared.input, {
+              adminBypass: true,
+              ...(prepared.facts ? { facts: prepared.facts } : {}),
+            }),
+          )
+        ) {
+          throw new McpToolError('forbidden', 'Your access changed; the call was refused.');
+        }
+        accessValue = decision.value;
+        accessPath = decision.path;
+        ctx = await makeCtx({ ...txParts, access: accessValue, accessPath });
       }
-      if (
-        decision.path === 'admin_bypass' &&
-        !holdsScopes(
-          principal.channel.scopes,
-          requiredScopes(meta, prepared.input, {
-            adminBypass: true,
-            ...(prepared.facts ? { facts: prepared.facts } : {}),
-          }),
-        )
-      ) {
-        throw new McpToolError('forbidden', 'Your access changed; the call was refused.');
+
+      // 3. Before-image recomputed in the same transaction, then the one-shot consume.
+      const recomputed = tool.options.beforeImage
+        ? await tool.options.beforeImage(ctx, prepared.input)
+        : null;
+      const consumed = await consumeInTx(tx, {
+        ...binding,
+        argsHash,
+        liveTier: prepared.tier,
+        now: deps.now(),
+        recomputedBeforeHash: recomputed,
+        token: input.confirm_token,
+      });
+      // Expose the consumed confirmation's tier so `assertTierHeld` can check the approval
+      // that was actually consumed, not only the scope (review F5).
+      ctx = await makeCtx({
+        ...txParts,
+        access: accessValue,
+        accessPath,
+        consumedTier: consumed.tier,
+      });
+
+      // 4. Decision-mandated audit rows, then the handler.
+      for (const intent of decisionAudit(prepared)) {
+        await ctx.auditWrite({ ...intent });
       }
-      accessValue = decision.value;
-      accessPath = decision.path;
-      ctx = await makeCtx({ ...txParts, access: accessValue, accessPath });
-    }
+      const raw = await tool.handler(ctx, prepared.input);
 
-    // 3. Before-image recomputed in the same transaction, then the one-shot consume.
-    const recomputed = tool.options.beforeImage
-      ? await tool.options.beforeImage(ctx, prepared.input)
-      : null;
-    const consumed = await consumeInTx(tx, {
-      ...binding,
-      argsHash,
-      liveTier: prepared.tier,
-      now: deps.now(),
-      recomputedBeforeHash: recomputed,
-      token: input.confirm_token,
-    });
-    // Expose the consumed confirmation's tier so `assertTierHeld` can check the approval
-    // that was actually consumed, not only the scope (review F5).
-    ctx = await makeCtx({
-      ...txParts,
-      access: accessValue,
-      accessPath,
-      consumedTier: consumed.tier,
-    });
-
-    // 4. Decision-mandated audit rows, then the handler.
-    for (const intent of decisionAudit(prepared)) {
-      await ctx.auditWrite({ ...intent });
-    }
-    const raw = await tool.handler(ctx, prepared.input);
-
-    // 5. Fail closed: a write that wrote no audit row is rolled back.
-    if (meta.auditAction !== null && state.writes === 0) {
-      prepared.logger.error({ tool: meta.name }, 'mcp.write_not_audited');
-      throw new McpToolError('audit_unavailable', 'The write was not audited and was rolled back.');
-    }
-    return finalizeOutput(meta.output, raw, maxBytes, onInvalid);
-  }, WRITE_TX_OPTIONS);
+      // 5. Fail closed: a write that wrote no audit row is rolled back.
+      if (meta.auditAction !== null && state.writes === 0) {
+        prepared.logger.error({ tool: meta.name }, 'mcp.write_not_audited');
+        throw new McpToolError(
+          'audit_unavailable',
+          'The write was not audited and was rolled back.',
+        );
+      }
+      return finalizeOutput(meta.output, raw, maxBytes, onInvalid);
+    }, WRITE_TX_OPTIONS),
+  );
 }
 
 function decisionAudit(prepared: PreparedCall) {

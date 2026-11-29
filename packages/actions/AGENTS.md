@@ -7,7 +7,7 @@
 > The invariants most expensive to lose, restated here:
 > - **Audit is written inside the same transaction as the change.** A change without its
 >   audit row is a bug, not a degraded mode.
-> - **The actor's role is re-read inside the transaction** (`FOR SHARE`). A role carried
+> - **The actor's role is re-read inside the transaction** (`FOR NO KEY UPDATE`, never `FOR SHARE`: two SHARE holders that both upgrade deadlock). A role carried
 >   in from a preview or a token is never trusted for a write.
 > - **Only `queries` may be imported from the read side, and nothing here may import
 >   `apps/*`, `next/*` or `Bun.*`.** `apps/mcp` and web both call these functions.
@@ -23,7 +23,7 @@ function is `(ctx, input) -> ActionOutcome`.
   `ActorRef` carries **only** `{ userId, channel }`. No role goes in.
 - **`errors.ts`**: `ActionError` codes and the `ActionOutcome` shape. Messages are fixed
   text from our code.
-- **`roles.ts`**: org and team role changes. Actor re-read under `FOR SHARE`; the last-admin
+- **`roles.ts`**: org and team role changes. Actor re-read under `FOR NO KEY UPDATE` (`lockActor`; org admins take the ordered admin-set lock `lockActiveAdmins`, by id); the last-admin
   guard runs over locked rows (`FOR NO KEY UPDATE`, which still serialises concurrent
   demotions and does not block FK inserts).
 - **`live-admin.ts`**: the last-admin count and its locking helper.
@@ -60,7 +60,7 @@ and on web it skips the actor's own pending requests.
 Every write function follows the same shape:
 
 1. Open `ctx.db.$transaction`.
-2. Re-read the actor (`FOR SHARE`) and the target rows (locked). Confirm the actor is still
+2. Re-read the actor (`FOR NO KEY UPDATE`, first; for org admins the admin rows locked in id order via `lockActiveAdmins`) and the target rows (locked, in a stable `id` order when iterating, e.g. `approveAllPending`). `inTransaction` retries the whole transaction once on 40P01 / 40001 / P2034 (`withTxRetry`). Confirm the actor is still
    active and still holds the role the decision needs. A demotion between preview and
    write is refused.
 3. Make the change.

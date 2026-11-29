@@ -128,7 +128,7 @@ The pipeline wraps every handler, so no tool can skip a step
 7. Reads: `before_read` audit rows are awaited before any data is returned. Failure
    returns `audit_unavailable`.
 8. Writes: one interactive transaction (`timeout 10 s`, `maxWait 5 s`). First
-   `assertLiveInTx` (actor, token and family re-verified `FOR SHARE`; role re-checked),
+   `assertLiveInTx` (actor row `FOR NO KEY UPDATE`, taken first; for an org admin the admin rows are locked in id order via `lockActiveAdmins`; then the token row `FOR SHARE` and its family re-checked; role re-checked). The whole transaction is retried ONCE on 40P01 / 40001 / Prisma P2034 (`withTxRetry`): the confirmation consume and the audit rows are inside it, so a rolled-back attempt leaves the token reusable and no audit row behind,
    then the confirmation consume (single use, bound to user, client, family, tool, args
    hash and session), then the before-image comparison (a mismatch is `conflict`), then
    the handler, then the decision's audit rows. A write that wrote no audit row is rolled

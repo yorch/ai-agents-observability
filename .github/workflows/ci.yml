@@ -51,8 +51,8 @@ jobs:
       - name: Test
         run: bun run test
 
-  # The three DB-gated suites (packages/db/test/schema.test.ts,
-  # apps/ingest/test/*.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
+  # The DB-gated suites (packages/db schema/oauth-migration, apps/ingest/test/*.db.test.ts,
+  # packages/{oauth,actions}, apps/mcp/test/auth/live.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
   # Their explicit test:db scripts set the opt-in, so this is the only job where
   # they execute.
   # See tasks/P14-014-db-test-isolation.md for why they were never wired up
@@ -113,13 +113,15 @@ jobs:
       - name: Test (DB-gated suites)
         run: bun run --cwd packages/db test:db && bun run --cwd apps/ingest test:db
 
-      # packages/oauth/test/concurrency.db.test.ts: racing code redemptions, refreshes,
-      # revocations, confirmations and approvals against real Postgres row locking (the
-      # in-memory fake serialises transactions, so it cannot show these). The apps/mcp
-      # suites (apps/mcp/test/**) run against that fake and are not DB-gated, so they stay
-      # in the `ci` job. packages/oauth has no `test:db` script yet; invoking vitest
-      # directly keeps package.json untouched.
-      - name: Test (oauth concurrency, DB-gated)
-        env:
-          RUN_DB_TESTS: '1'
-        run: bun run --cwd packages/oauth vitest run test/concurrency.db.test.ts
+      # The remaining DB-gated suites, each behind its own `test:db` script (which sets
+      # RUN_DB_TESTS=1): packages/oauth (gc.db + concurrency.db: real row locking and the
+      # idle-client GC), packages/actions (locking.db: actor/admin lock ordering) and
+      # apps/mcp (auth/live.db: assertLiveInTx). The in-memory fakes used by the plain
+      # `ci` job serialise transactions and cannot show any of this. The schema was
+      # applied above by `db:deploy`, so Layer 2 / Timescale SQL is exercised too.
+      # These suites delete rows: the service container is the only valid target.
+      - name: Test (oauth, actions, mcp DB-gated)
+        run: |
+          bun run --cwd packages/oauth test:db
+          bun run --cwd packages/actions test:db
+          bun run --cwd apps/mcp test:db

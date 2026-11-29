@@ -64,6 +64,7 @@ beforeEach(() => {
   store.applied = [];
   store.value = 'v0';
   store.failNext = false;
+  store.conflictsLeft = 0;
   store.skipAudit = false;
 });
 
@@ -213,6 +214,31 @@ describe('tier-1 confirmation flow', () => {
     expect(h.db.one('oAuthConfirmation').consumedAt).toBeNull();
     expect(h.db.audits()).toHaveLength(0);
     // Not consumed, so a retry within the TTL works.
+    expect((await apply(h, token, sessionId, p.confirm_token)).isError).toBe(false);
+  });
+
+  it('retries the write transaction once on a deadlock/serialization conflict without double-writing audit', async () => {
+    const { h, sessionId, token } = await ready('me:read me:write');
+    const p = await preview(h, token, sessionId);
+    store.conflictsLeft = 1;
+    const res = await apply(h, token, sessionId, p.confirm_token);
+    expect(res.isError).toBe(false);
+    expect(h.db.one('oAuthConfirmation').consumedAt).not.toBeNull();
+    // The failed attempt's audit row was rolled back with it: exactly one survives.
+    expect(h.db.audits()).toHaveLength(1);
+    expect(store.value).toBe('new');
+    // Still single use after the retry.
+    expect((await apply(h, token, sessionId, p.confirm_token)).isError).toBe(true);
+  });
+
+  it('retries only once: a second conflict surfaces as conflict and leaves the token reusable', async () => {
+    const { h, sessionId, token } = await ready('me:read me:write');
+    const p = await preview(h, token, sessionId);
+    store.conflictsLeft = 2;
+    const res = await apply(h, token, sessionId, p.confirm_token);
+    expect(res.errorBody?.error.code).toBe('conflict');
+    expect(h.db.audits()).toHaveLength(0);
+    expect(h.db.one('oAuthConfirmation').consumedAt).toBeNull();
     expect((await apply(h, token, sessionId, p.confirm_token)).isError).toBe(false);
   });
 

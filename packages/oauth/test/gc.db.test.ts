@@ -1,3 +1,6 @@
+// NEVER run this against a production (or any shared) database: it creates and DELETES
+// rows by broad predicates (the GC pass deletes idle clients and their tokens). CI's throwaway timescale service container is the only
+// intended target.
 // DB-gated GC test against REAL Postgres (docs/mcp/REVIEW-db.md B1, M3).
 //
 //   RUN_DB_TESTS=1 DATABASE_URL=postgresql://... bunx vitest run test/gc.db.test.ts

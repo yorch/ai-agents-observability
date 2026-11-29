@@ -217,6 +217,10 @@ describe('grant approval', () => {
     expect(r).toMatchObject({ ok: true, value: { approved: 2, skippedOwn: 1 } });
     const ids = h.tx.accessGrant.updateMany.mock.calls.map((c) => c[0].where.id);
     expect(ids).toEqual(['a', 'b']);
+    // Deadlock avoidance (REVIEW-db m5): pending rows are read in a stable id order.
+    expect(h.tx.accessGrant.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: { id: 'asc' } }),
+    );
     expect(h.audits).toHaveLength(2);
     expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
       new Date(Date.UTC(2026, 0, 1) + 720 * 3_600_000),

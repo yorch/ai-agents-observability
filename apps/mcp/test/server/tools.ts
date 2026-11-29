@@ -288,7 +288,13 @@ export const tooLongTool = defineTool(tooLongMeta, async () => ({
 
 // ── writes ───────────────────────────────────────────────────────────────────
 
-export const store = { applied: [] as string[], failNext: false, skipAudit: false, value: 'v0' };
+export const store = {
+  applied: [] as string[],
+  conflictsLeft: 0,
+  failNext: false,
+  skipAudit: false,
+  value: 'v0',
+};
 
 const writeOutput = writeResult(z.object({ value: untrusted() }));
 
@@ -314,10 +320,20 @@ export const writeTool = defineTool(
       store.failNext = false;
       throw new Error('handler exploded');
     }
+    const priorValue = store.value;
     store.applied.push(input.value);
     store.value = input.value;
     if (!store.skipAudit) {
       await ctx.auditWrite({ targetUserId: ctx.principal.userId });
+    }
+    if (store.conflictsLeft > 0) {
+      // The module-level store is not transactional: undo it as the rollback would.
+      store.applied.pop();
+      store.value = priorValue;
+      // A lost deadlock / write-conflict AFTER the audit row was written: the whole
+      // transaction rolls back, so a retry must not leave two audit rows.
+      store.conflictsLeft -= 1;
+      throw Object.assign(new Error('tx conflict'), { code: 'P2034' });
     }
     return {
       audit_log_id: ctx.auditLogId(),

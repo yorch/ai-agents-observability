@@ -1,3 +1,6 @@
+// NEVER run this against a production (or any shared) database: it creates and DELETES
+// rows by broad predicates. CI's throwaway timescale service container is the only
+// intended target.
 // DB-gated lock-ordering tests against REAL Postgres (docs/mcp/REVIEW-db.md B2).
 //
 //   RUN_DB_TESTS=1 DATABASE_URL=postgresql://... bunx vitest run test/locking.db.test.ts

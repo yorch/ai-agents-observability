@@ -168,7 +168,12 @@ export async function approveAllPending(
     const now = ctx.now();
     const expiresAt = new Date(now.getTime() + hours * HOUR_MS);
 
-    const pending = await tx.accessGrant.findMany({ where: { grantedAt: null, revokedAt: null } });
+    // id order: two concurrent bulk approvals update the same rows, so a stable order
+    // keeps them from taking row locks in opposite orders (deadlock, REVIEW-db m5).
+    const pending = await tx.accessGrant.findMany({
+      orderBy: { id: 'asc' },
+      where: { grantedAt: null, revokedAt: null },
+    });
     const own = ctx.policy.allowSelfApproval
       ? []
       : pending.filter((g) => g.granteeUserId === ctx.actor.userId);
