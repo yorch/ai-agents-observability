@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { newSessionId, writeTranscript } from './lib/e2e-harness';
+import { MULTI_CHUNK_TEST_TIMEOUT_MS, newSessionId, writeTranscript } from './lib/e2e-harness';
 import {
   clearMarkerDeferrals,
   countDeferredMarkers,
@@ -177,32 +177,36 @@ describe('SessionEnd landing mid-upload', () => {
     expect(Date.parse(after.updated_at ?? '')).toBeGreaterThan(Date.parse(earlier));
   });
 
-  it('is not lost: the in-flight upload does not retain a clean marker that has dropped `final`', async () => {
-    const id = newSessionId();
-    mark(id, 2, 1200); // two chunks
-    let chunks = 0;
-    server = Bun.serve({
-      fetch() {
-        chunks += 1;
-        if (chunks === 1) {
-          // The agent exits while chunk 1 is in flight; the hook flags the marker.
-          markShipFinal(id);
-          return new Response('{}', { status: 202 });
-        }
-        return new Response('{}', { status: 200 });
-      },
-      port: 0,
-    });
-    setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
+  it(
+    'is not lost: the in-flight upload does not retain a clean marker that has dropped `final`',
+    async () => {
+      const id = newSessionId();
+      mark(id, 2, 1200); // two chunks
+      let chunks = 0;
+      server = Bun.serve({
+        fetch() {
+          chunks += 1;
+          if (chunks === 1) {
+            // The agent exits while chunk 1 is in flight; the hook flags the marker.
+            markShipFinal(id);
+            return new Response('{}', { status: 202 });
+          }
+          return new Response('{}', { status: 200 });
+        },
+        port: 0,
+      });
+      setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
 
-    await shipPass({ mode: 'drain' });
+      await shipPass({ mode: 'drain' });
 
-    // The upload finished, but the marker is the SessionEnd's, not a clean retained one:
-    // the next pass ships the final transcript.
-    const marker = readMarker(id);
-    expect(marker.final).toBe(true);
-    expect(marker.dirty).not.toBe(false);
-  });
+      // The upload finished, but the marker is the SessionEnd's, not a clean retained one:
+      // the next pass ships the final transcript.
+      const marker = readMarker(id);
+      expect(marker.final).toBe(true);
+      expect(marker.dirty).not.toBe(false);
+    },
+    MULTI_CHUNK_TEST_TIMEOUT_MS,
+  );
 });
 
 /** Rewrite a marker's fields in place, as a previous process or an earlier pass would have left them. */
