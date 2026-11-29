@@ -12,17 +12,17 @@ import {
   getUserCacheSummary,
   getUserModelRouting,
 } from '@ai-agents-observability/queries/insights-queries';
+import { getOwnRecommendations } from '@ai-agents-observability/queries/me-read-queries';
 import { type ME_INSIGHT_VIEWS, meGetInsights } from '@ai-agents-observability/schemas';
 
-import { defineTool, McpToolError } from '../../registry';
+import { defineTool } from '../../registry';
 import { bigString, finiteOrNull, type PanelT, panel, sinceFor, text, textOrNull } from './shared';
 
 type InsightView = (typeof ME_INSIGHT_VIEWS)[number];
 
 /**
  * One insights panel. Each view is one or two named reads from packages/queries, shaped into
- * a single `Panel`. `recommendations` is not offered: `buildRecommendations` needs the inputs
- * the web page assembles from many reads, and that assembly is not a named function.
+ * a single `Panel`.
  */
 export const meGetInsightsTool = defineTool(meGetInsights, async (ctx, input) =>
   viewPanel(input.view, ctx.principal.userId, sinceFor(input.range, ctx.now())),
@@ -256,10 +256,17 @@ async function viewPanel(view: InsightView, userId: string, since: Date): Promis
         ],
       };
     }
-    case 'recommendations':
-      throw new McpToolError(
-        'invalid_input',
-        'The recommendations view is not available over MCP yet.',
+    case 'recommendations': {
+      const recs = await getOwnRecommendations(userId, since);
+      return panel(
+        view,
+        [
+          { key: 'severity', label: 'Severity', unit: 'text' },
+          { key: 'title', label: 'Title', unit: 'text' },
+          { key: 'detail', label: 'Detail', unit: 'text' },
+        ],
+        recs.map((r) => [r.severity, text(r.title), text(r.detail)]),
       );
+    }
   }
 }

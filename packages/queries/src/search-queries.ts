@@ -35,8 +35,12 @@ export type TranscriptMatch = {
   excerpt: string;
   githubLogin: string | null;
   messageIdx: number;
+  /** The `ts_headline` text with the match sentinels still in it, not HTML-escaped. */
+  rawHeadline: string;
   repoName: string | null;
   role: string;
+  /** `ts_rank` of the matched message for the query. */
+  score: number;
   sessionId: string;
   startedAt: Date;
   ts: Date | null;
@@ -89,6 +93,7 @@ export async function searchTranscriptMatches(
       github_name: string | null;
       github_owner: string | null;
       message_idx: number;
+      rank: number | string | null;
       role: string;
       session_id: string;
       started_at: Date;
@@ -100,6 +105,7 @@ export async function searchTranscriptMatches(
       ti.message_idx,
       ti.role,
       ti.ts,
+      ts_rank(ti.content_tsv, plainto_tsquery('english', ${query})) AS rank,
       s.started_at,
       u.github_login,
       r.github_owner,
@@ -127,8 +133,10 @@ export async function searchTranscriptMatches(
     excerpt: highlightExcerpt(r.content_text),
     githubLogin: r.github_login,
     messageIdx: r.message_idx,
+    rawHeadline: r.content_text,
     repoName: r.github_owner && r.github_name ? `${r.github_owner}/${r.github_name}` : null,
     role: r.role,
+    score: Number(r.rank ?? 0),
     sessionId: r.session_id,
     startedAt: r.started_at,
     ts: r.ts,
@@ -210,4 +218,41 @@ export async function searchOwnTranscripts(
     sessions: all.slice(start, start + OWN_PAGE_SIZE),
     total: all.length,
   };
+}
+
+export type OwnTranscriptHit = {
+  /** Plain text: the matched passage, with no highlight markup. */
+  excerpt: string;
+  /** The matched message's index in the transcript index. */
+  messageIdx: number;
+  /** Relevance for the query (`ts_rank`; higher is better). */
+  score: number;
+  sessionId: string;
+};
+
+/**
+ * Ranked own-transcript hits for the MCP search tool: one row per matched message, best first,
+ * scoped in SQL to the caller's own sessions (every run kind, like `searchOwnTranscripts`).
+ * Excerpts are plain text. `query` is trimmed here; under `MIN_QUERY_LENGTH` returns nothing.
+ */
+export async function searchOwnTranscriptHits(
+  userId: string,
+  query: string,
+  limit: number,
+): Promise<OwnTranscriptHit[]> {
+  const q = query.trim();
+  if (q.length < MIN_QUERY_LENGTH) {
+    return [];
+  }
+  const matches = await searchTranscriptMatches(
+    q,
+    { runKind: 'every-run', where: Prisma.sql`AND s.user_id = ${userId}::uuid` },
+    limit,
+  );
+  return matches.map((m) => ({
+    excerpt: m.rawHeadline.replaceAll(HL_START, '').replaceAll(HL_STOP, ''),
+    messageIdx: m.messageIdx,
+    score: m.score,
+    sessionId: m.sessionId,
+  }));
 }

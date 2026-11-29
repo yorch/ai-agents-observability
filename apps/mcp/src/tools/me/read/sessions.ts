@@ -1,5 +1,12 @@
+import { listOwnSessionScores } from '@ai-agents-observability/queries/me-read-queries';
+import {
+  getOwnSessionFeedbackDetail,
+  listActiveSessionShares,
+  listSessionPRLinks,
+} from '@ai-agents-observability/queries/page-queries/me';
 import {
   getSession,
+  getSessionDetailsByIds,
   getSessionEvents,
   getSessionModelBreakdown,
   getSessionSkills,
@@ -72,8 +79,11 @@ export async function summariesFor(
   ctx: ToolCtx,
   sessionIds: readonly string[],
 ): Promise<SessionSummary[]> {
-  const details = await Promise.all(sessionIds.map((id) => getSession(ctx.principal.userId, id)));
-  return details.flatMap((d) => (d ? [summaryOf(d)] : []));
+  const details = await getSessionDetailsByIds(ctx.principal.userId, sessionIds);
+  return sessionIds.flatMap((id) => {
+    const d = details.get(id);
+    return d ? [summaryOf(d)] : [];
+  });
 }
 
 /** A `from`/`to` filter date. An unparseable value is the caller's error, not a database one. */
@@ -107,8 +117,8 @@ export const meListSessionsTool = defineTool(meListSessions, async (ctx, input) 
     offset,
     input.limit,
   );
-  // N+1: `listSessions` rows lack agent type, tokens, tool and turn counts. One `getSession`
-  // per row (bounded by `limit`, owner-scoped). A batch read would remove the N+1.
+  // `listSessions` rows lack agent type, tokens, tool and turn counts: one batched, owner-scoped
+  // read fills them in for the whole page.
   const summaries = await summariesFor(
     ctx,
     items.map((s) => s.sessionId),
@@ -201,7 +211,41 @@ export const meGetSessionTool = defineTool(meGetSession, async (ctx, input) => {
       ),
     ];
   }
-  // `feedback`, `prs` and `shares` are not returned: no named read supplies every field their
-  // schema requires (rubric fields, the PR's repo, the grantee's user id). See the report.
+  if (want.has('scores')) {
+    out.scores = (await listOwnSessionScores(userId, input.session_id)).map((r) => ({
+      name: r.name,
+      value: finiteOrNull(r.value),
+    }));
+  }
+  if (want.has('feedback')) {
+    const f = await getOwnSessionFeedbackDetail(userId, input.session_id);
+    out.feedback = f
+      ? {
+          note: textOrNull(f.note),
+          rubric_shape: f.rubricShape as NonNullable<SessionDetailOut['feedback']>['rubric_shape'],
+          sentiment: f.sentiment as NonNullable<SessionDetailOut['feedback']>['sentiment'],
+          task_outcome: f.taskOutcome as NonNullable<SessionDetailOut['feedback']>['task_outcome'],
+        }
+      : null;
+  }
+  if (want.has('prs')) {
+    const links = await listSessionPRLinks(input.session_id);
+    out.prs = links.map((l) => ({
+      link_source: l.linkSource,
+      number: l.prNumber,
+      repo: text(`${l.pullRequest.repo.githubOwner}/${l.pullRequest.repo.githubName}`),
+      state: l.pullRequest.state as 'OPEN' | 'CLOSED' | 'MERGED',
+      title: textOrNull(l.pullRequest.title),
+    }));
+  }
+  if (want.has('shares')) {
+    const shares = await listActiveSessionShares(input.session_id);
+    out.shares = shares.map((g) => ({
+      expires_at: iso(g.expiresAt),
+      grant_id: g.id,
+      grantee_email: text(g.grantee.email ?? ''),
+      grantee_user_id: g.granteeUserId,
+    }));
+  }
   return out;
 });
