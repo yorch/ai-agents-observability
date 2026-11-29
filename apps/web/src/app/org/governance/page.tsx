@@ -1,11 +1,11 @@
-import { AuditAction } from '@ai-agents-observability/db';
+import { getGovernanceAccessCounts } from '@ai-agents-observability/queries/page-queries/org';
 import { CheckIcon } from '@/components/icons';
 import { OversightPanel } from '@/components/me/OversightPanel';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Cell, EmptyState, Row, Stat, Table } from '@/components/ui';
 import { getOrgOversight } from '@/lib/oversight-queries';
 import { getAgentPrProvenance } from '@/lib/pr-provenance-queries';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
@@ -29,18 +29,12 @@ export default async function GovernancePage({
   const now = new Date();
   const since = daysAgo(range);
 
-  const db = getPrisma();
-  const [oversight, transcriptViews, grantsApproved, activeGrants, pendingGrants, provenance] =
-    await Promise.all([
-      getOrgOversight(since),
-      db.auditLog.count({ where: { action: AuditAction.VIEW_TRANSCRIPT, ts: { gte: since } } }),
-      db.auditLog.count({ where: { action: AuditAction.GRANT_APPROVED, ts: { gte: since } } }),
-      db.accessGrant.count({
-        where: { expiresAt: { gt: now }, grantedAt: { not: null }, revokedAt: null },
-      }),
-      db.accessGrant.count({ where: { grantedAt: null, revokedAt: null } }),
-      getAgentPrProvenance(since),
-    ]);
+  const [oversight, accessCounts, provenance] = await Promise.all([
+    getOrgOversight(since),
+    getGovernanceAccessCounts(since, now),
+    getAgentPrProvenance(since),
+  ]);
+  const { activeGrants, grantsApproved, pendingGrants, transcriptViews } = accessCounts;
 
   return (
     <div className="space-y-8">

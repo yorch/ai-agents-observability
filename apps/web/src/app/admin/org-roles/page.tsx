@@ -1,6 +1,7 @@
 import { OrgRole } from '@ai-agents-observability/db';
+import { listUsersForOrgRoles } from '@ai-agents-observability/queries/page-queries/admin';
 import { ActionForm, Button, Cell, PageHeader, Row, Select, Table } from '@/components/ui';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { setOrgRole } from './actions';
 
@@ -36,12 +37,7 @@ const ORG_ROLE_LABEL: Record<OrgRole, { description: string; label: string }> = 
 export default async function OrgRolesAdminPage() {
   await requireOrgAdmin();
 
-  const users = await getPrisma().user.findMany({
-    orderBy: [{ orgRole: 'asc' }, { githubLogin: 'asc' }],
-    select: { displayName: true, githubLogin: true, id: true, orgRole: true },
-    take: 500,
-    where: { deactivatedAt: null },
-  });
+  const users = await listUsersForOrgRoles();
 
   return (
     <div className="space-y-6">

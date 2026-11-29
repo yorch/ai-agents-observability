@@ -1,3 +1,8 @@
+import {
+  getOwnSessionFeedback,
+  listActiveSessionShares,
+  listSessionPRLinks,
+} from '@ai-agents-observability/queries/page-queries/me';
 import { parseRubricOutcome, parseRubricShape, SCORERS } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -12,7 +17,7 @@ import { ShareSessionButton } from '@/components/me/ShareSessionButton';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { getSessionJudgeScores } from '@/lib/judge-queries';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { readScores } from '@/lib/scores';
 import type {
   ModelBreakdownRow,
@@ -70,15 +75,7 @@ export default async function SessionDetailPage({
     tab === 'timeline'
       ? getSessionVisuals(user.id, id)
       : Promise.resolve([] as SessionVisualPoint[]),
-    getPrisma().accessGrant.findMany({
-      select: { expiresAt: true, grantee: { select: { email: true } }, id: true },
-      where: {
-        expiresAt: { gt: new Date() },
-        grantedAt: { not: null },
-        revokedAt: null,
-        targetSessionId: id,
-      },
-    }),
+    listActiveSessionShares(id),
   ]);
   if (!session) {
     notFound();
@@ -88,10 +85,7 @@ export default async function SessionDetailPage({
   // correlation panel's linked PRs (Jira key / repo come from `session` itself)
   // and, for the owner alone, any judge labels (P13-009).
   const [feedback, priorRubric, prLinkRows, judgeScores] = await Promise.all([
-    getPrisma().sessionFeedback.findUnique({
-      select: { note: true, sentiment: true },
-      where: { sessionId_userId: { sessionId: id, userId: user.id } },
-    }),
+    getOwnSessionFeedback(user.id, id),
     // The rubric answers themselves live in `scores` and nowhere else — see the
     // comment on `submitSessionFeedback`. Prefilling from there rather than from
     // a mirrored column is what makes that single-store rule true end to end.
@@ -103,15 +97,7 @@ export default async function SessionDetailPage({
       },
       { kind: 'owner', ownerUserId: user.id },
     ),
-    getPrisma().sessionPRLink.findMany({
-      orderBy: { prNumber: 'asc' },
-      select: {
-        linkSource: true,
-        prNumber: true,
-        pullRequest: { select: { state: true, title: true } },
-      },
-      where: { sessionId: id },
-    }),
+    listSessionPRLinks(id),
     getSessionJudgeScores(user.id, id),
   ]);
 

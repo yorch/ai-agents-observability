@@ -1,5 +1,6 @@
+import { listTeamRetention } from '@ai-agents-observability/queries/page-queries/admin';
 import { ActionForm, Button, Cell, Input, PageHeader, Row, Table } from '@/components/ui';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { setTeamRetention } from './actions';
 
@@ -18,10 +19,7 @@ function effectiveDays(override: number | null): number {
 export default async function RetentionAdminPage() {
   await requireOrgAdmin();
 
-  const teams = await getPrisma().team.findMany({
-    orderBy: { name: 'asc' },
-    select: { githubSlug: true, id: true, name: true, retentionDays: true },
-  });
+  const teams = await listTeamRetention();
 
   return (
     <div className="space-y-6">

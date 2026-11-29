@@ -1,3 +1,4 @@
+import { getAlertsAdminData } from '@ai-agents-observability/queries/page-queries/admin';
 import {
   type AlertRuleType,
   BUDGET_THRESHOLD_WINDOW_DAYS,
@@ -17,7 +18,7 @@ import {
   Table,
 } from '@/components/ui';
 import { fmtDateTime } from '@/lib/fmt';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import {
   acknowledgeAlert,
@@ -53,22 +54,7 @@ const CHANNEL_TYPE_LABEL: Record<string, string> = {
 export default async function AlertsAdminPage() {
   await requireOrgAdmin();
 
-  const db = getPrisma();
-  const [rules, channels, history, failures] = await Promise.all([
-    db.alertRule.findMany({ orderBy: { name: 'asc' } }),
-    db.alertChannelConfig.findMany({ orderBy: { createdAt: 'asc' } }),
-    // Aggregate-only: rule name + severity + timestamps. NEVER the details JSONB.
-    db.alertEvent.findMany({
-      include: { rule: { select: { name: true } } },
-      orderBy: { firedAt: 'desc' },
-      take: 25,
-    }),
-    db.alertDeliveryLog.findMany({
-      orderBy: { attemptedAt: 'desc' },
-      take: 10,
-      where: { success: false },
-    }),
-  ]);
+  const { channels, failures, history, rules } = await getAlertsAdminData();
 
   return (
     <div className="space-y-8">

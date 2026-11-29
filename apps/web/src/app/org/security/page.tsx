@@ -1,9 +1,9 @@
-import { AuditAction } from '@ai-agents-observability/db';
+import { getSecurityAuditCounts } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Badge, type BadgeTone, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtBytes, fmtDayShort } from '@/lib/fmt';
-import { getPrisma } from '@/lib/prisma';
+import '@/lib/queries-config';
 import { requireOrgViewer } from '@/lib/roles';
 import {
   type CategoryExposureRow,
@@ -62,34 +62,18 @@ export default async function OrgSecurityPage({
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
-  const db = getPrisma();
 
-  const [
-    categories,
-    repoExposure,
-    egress,
-    largeOutputs,
-    redaction,
-    recentExposures,
-    transcriptViews,
-    sessionViews,
-    exports,
-  ] = await Promise.all([
-    getCategoryExposure(since),
-    getRepoExposure(since),
-    getEgressServers(since),
-    getLargeOutputEvents(since),
-    getRedactionExposure(since),
-    getRecentSecretExposures(since),
-    db.auditLog.count({ where: { action: AuditAction.VIEW_TRANSCRIPT, ts: { gte: since } } }),
-    db.auditLog.count({ where: { action: AuditAction.VIEW_SESSION, ts: { gte: since } } }),
-    db.auditLog.count({
-      where: {
-        action: { in: [AuditAction.EXPORT_TEAM, AuditAction.EXPORT_ORG] },
-        ts: { gte: since },
-      },
-    }),
-  ]);
+  const [categories, repoExposure, egress, largeOutputs, redaction, recentExposures, auditCounts] =
+    await Promise.all([
+      getCategoryExposure(since),
+      getRepoExposure(since),
+      getEgressServers(since),
+      getLargeOutputEvents(since),
+      getRedactionExposure(since),
+      getRecentSecretExposures(since),
+      getSecurityAuditCounts(since),
+    ]);
+  const { exports, sessionViews, transcriptViews } = auditCounts;
 
   const highRiskCalls = categories
     .filter((c) => CATEGORY_META[c.category]?.risk === 'high')
