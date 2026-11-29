@@ -1,17 +1,24 @@
+import { getPrisma } from '@ai-agents-observability/queries/db';
 import { Hono } from 'hono';
 import type { Logger } from 'pino';
 
 import type { Config } from './config';
 import { oauthRoutes } from './oauth';
 import { mcpRoutes } from './server';
+import { createDefaultProbes, type ReadinessProbes, readyzRoutes } from './server/readyz';
+
+export type AppOptions = {
+  /** Readiness probes (tests inject fakes); defaults to Postgres and the S3 bucket. */
+  probes?: ReadinessProbes;
+};
 
 /**
  * Builds the HTTP app. This file only wires things together: route logic lives
  * in the sub-apps, which are mounted here as seams (see oauth/index.ts and
- * server/index.ts). Nothing here touches the database, so /health stays a pure
- * liveness check.
+ * server/index.ts). `/health` is a pure liveness check with no dependencies;
+ * `/readyz` probes Postgres and S3 and is internal-only (not in the ingress allowlist).
  */
-export function createApp(config: Config, logger: Logger): Hono {
+export function createApp(config: Config, logger: Logger, opts: AppOptions = {}): Hono {
   const app = new Hono();
   const startedAt = Date.now();
 
@@ -22,6 +29,9 @@ export function createApp(config: Config, logger: Logger): Hono {
       version: config.git_sha,
     }),
   );
+
+  // The Prisma client is only touched when a probe runs, so building the app needs no database.
+  app.route('/', readyzRoutes(opts.probes ?? createDefaultProbes(config, () => getPrisma())));
 
   // Both sub-apps own absolute paths (/oauth/*, /.well-known/*, /mcp), so they
   // mount at the root.

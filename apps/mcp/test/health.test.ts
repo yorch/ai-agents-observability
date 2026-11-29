@@ -43,17 +43,19 @@ describe('GET /health', () => {
     expect(res.status).toBe(200);
   });
 
-  it('does not expose /readyz or /metrics on this app', async () => {
-    const app = createApp(makeConfig(), logger);
+  it('serves /readyz from injected probes and does not expose /metrics', async () => {
+    const app = createApp(makeConfig(), logger, {
+      probes: { db: async () => undefined, s3: async () => undefined },
+    });
 
-    expect((await app.request('/readyz')).status).toBe(404);
+    expect((await app.request('/readyz')).status).toBe(200);
     expect((await app.request('/metrics')).status).toBe(404);
   });
 
-  it('mounts the oauth and server seams without error (both are empty today)', async () => {
+  it('mounts the oauth and server seams; /mcp is 503 until configureMcp() runs', async () => {
     const app = createApp(makeConfig(), logger);
 
     expect((await app.request('/oauth/token')).status).toBe(404);
-    expect((await app.request('/mcp')).status).toBe(404);
+    expect((await app.request('/mcp')).status).toBe(503);
   });
 });

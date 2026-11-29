@@ -1,33 +1,89 @@
-import pino from 'pino';
+import { configureQueries, getAllRunsPrisma, getPrisma } from '@ai-agents-observability/queries/db';
 
 import { createApp } from './app';
 import { loadConfig } from './config';
+import { startOAuthGc } from './gc';
+import { createLogger } from './lib/logger';
+import { configureOAuth, createRateLimiter, loadOAuthKeys } from './oauth';
+import { configureMcp, mcpSessions } from './server';
+import { createBucketProbe } from './server/readyz';
+import { defaultRegistry, registerAllTools } from './tools/registry';
 
-const config = loadConfig();
+async function main(): Promise<void> {
+  const config = loadConfig();
+  const logger = createLogger({
+    level: config.log_level,
+    pretty: config.node_env !== 'production',
+  });
 
-const logger = pino({
-  level: config.log_level,
-  ...(config.node_env !== 'production' ? { transport: { target: 'pino-pretty' } } : {}),
-});
+  // The one shared Prisma client (one pool, `run_kind` guard). The OAuth routes, the
+  // GC and the MCP server all use it; apps/mcp never builds a client of its own.
+  configureQueries({ databaseUrl: config.database_url });
+  const db = getPrisma();
 
-const app = createApp(config, logger);
+  const keys = await loadOAuthKeys(config);
+  const limiter = createRateLimiter();
 
-const server = Bun.serve({
-  fetch: app.fetch,
-  port: config.port,
-});
+  configureOAuth({
+    config,
+    db,
+    keyPair: keys.keyPair,
+    limiter,
+    logger,
+    publicKeys: keys.publicKeys,
+  });
+  startOAuthGc(db as never, logger);
 
-logger.info({ port: config.port, version: config.git_sha }, 'mcp service started');
+  configureMcp({
+    allRunsDb: (reason) => getAllRunsPrisma(reason),
+    config,
+    db,
+    ensureTools: () => registerAllTools(defaultRegistry),
+    limiter,
+    logger,
+    publicKeys: keys.publicKeys,
+    registry: defaultRegistry,
+  });
+  await registerAllTools(defaultRegistry);
 
-process.on('SIGTERM', () => {
-  logger.info('SIGTERM received, starting graceful shutdown');
-
-  server.stop(false);
-
-  const timeout = setTimeout(() => {
-    logger.warn('graceful shutdown timeout exceeded, forcing exit');
+  // Like ingest: prove the transcript bucket is reachable at boot, so a bad endpoint or
+  // credential is a startup failure rather than a first-request one.
+  try {
+    await createBucketProbe(config)();
+  } catch (err) {
+    logger.fatal({ bucket: config.s3_bucket, err }, 'S3 bucket is not reachable');
     process.exit(1);
-  }, 10_000);
+  }
 
-  timeout.unref();
+  const app = createApp(config, logger);
+
+  const server = Bun.serve({
+    fetch: app.fetch,
+    // SSE streams idle between keep-alive frames (15 s); Bun's default 10 s idle
+    // timeout would cut them.
+    idleTimeout: 60,
+    port: config.port,
+  });
+
+  logger.info({ port: config.port, version: config.git_sha }, 'mcp service started');
+
+  process.on('SIGTERM', () => {
+    logger.info('SIGTERM received, starting graceful shutdown');
+
+    server.stop(false);
+    void mcpSessions.closeAll();
+
+    const timeout = setTimeout(() => {
+      logger.warn('graceful shutdown timeout exceeded, forcing exit');
+      process.exit(1);
+    }, 10_000);
+
+    timeout.unref();
+  });
+}
+
+main().catch((err) => {
+  // loadConfig() and key loading fail loud: a bad deployment must not limp along.
+  console.error(err);
+  process.exit(1);
 });
