@@ -74,7 +74,7 @@ export class SessionStore {
   }
 
   /**
-   * Register a session. Past the per-user or global cap the least recently seen sessions
+   * Register a session. Past the per-(user, client) or global cap the least recently seen sessions
    * are closed first, so one user (or one flood of initialize calls) cannot exhaust memory.
    */
   add(session: Omit<McpSession, 'createdAt' | 'lastSeenAt'>): McpSession {
@@ -83,7 +83,13 @@ export class SessionStore {
     this.sessions.set(full.id, full);
 
     const mine = [...this.sessions.values()]
-      .filter((s) => s.binding.userId === full.binding.userId)
+      // Per (user, client), not per user (review F12): one rogue client of a user must not
+      // be able to evict that user's session in another client, which may hold an approved
+      // tier-2 confirmation bound to it. The global cap still bounds total memory.
+      .filter(
+        (s) =>
+          s.binding.userId === full.binding.userId && s.binding.clientId === full.binding.clientId,
+      )
       .sort((a, b) => a.lastSeenAt - b.lastSeenAt);
     for (const old of mine.slice(
       0,

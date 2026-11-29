@@ -265,11 +265,12 @@ describe('rate limits', () => {
   it('charges transcript bytes against the per-user window and refunds the unused reservation', async () => {
     const reserve = auditedMeta.limits.maxBytes;
     const { h, sessionId, token } = await ready('me:read', {
-      config: { config: { mcp_rate_transcript_bytes_per_10min_user: reserve * 2 } },
+      config: { config: { mcp_rate_transcript_bytes_per_10min_user: reserve * 3 } },
     });
     const first = await h.call(token, sessionId, 'test_audited_read', { session_id: 's1' });
     expect(first.isError).toBe(false);
-    // The ~130-byte result refunded almost all of the 64 KiB reservation, so many more fit.
+    // The reservation is two copies of the cap (structuredContent + text); the small result
+    // refunds almost all of it, so many more calls fit.
     for (let i = 0; i < 20; i++) {
       expect(
         (await h.call(token, sessionId, 'test_audited_read', { session_id: `s${i}` })).isError,
@@ -279,9 +280,9 @@ describe('rate limits', () => {
 
   it('refuses transcript reads once the byte window is exhausted', async () => {
     const reserve = auditedMeta.limits.maxBytes;
-    // A window smaller than one reservation can never admit a transcript call.
+    // A window smaller than one (two-copy) reservation can never admit a transcript call.
     const { h, sessionId, token } = await ready('me:read', {
-      config: { config: { mcp_rate_transcript_bytes_per_10min_user: reserve - 1 } },
+      config: { config: { mcp_rate_transcript_bytes_per_10min_user: reserve * 2 - 1 } },
     });
     const res = await h.call(token, sessionId, 'test_audited_read', { session_id: 's1' });
     expect(res.errorBody?.error.code).toBe('rate_limited');

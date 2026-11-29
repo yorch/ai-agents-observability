@@ -12,7 +12,13 @@ import {
 import { loadModelPrices } from '@ai-agents-observability/queries/price-source';
 import { ADAPTER_AGENT_TYPES, adminGetSettings } from '@ai-agents-observability/schemas';
 
-import { asUntrusted, defineTool, type RegisteredTool, type ToolCtx } from '../registry';
+import {
+  asUntrusted,
+  defineTool,
+  McpToolError,
+  type RegisteredTool,
+  type ToolCtx,
+} from '../registry';
 import { iso, maskTarget } from './shared';
 
 type Cell = number | boolean | null | string | { untrusted: true; value: string };
@@ -262,7 +268,14 @@ async function build(
 
 const getSettings = defineTool(adminGetSettings, async (ctx, input) => {
   const table = await build(ctx, input.section, input.agent_type);
-  const start = input.cursor ? (await ctx.cursor.decode<{ at: number }>(input.cursor)).at : 0;
+  let start = 0;
+  if (input.cursor) {
+    const at = (await ctx.cursor.decode<{ at: unknown }>(input.cursor)).at;
+    if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) {
+      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+    }
+    start = at;
+  }
   const end = Math.min(table.rows.length, start + input.limit);
   const next = end < table.rows.length ? await ctx.cursor.encode({ at: end }) : null;
   return {

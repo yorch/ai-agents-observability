@@ -5,6 +5,7 @@ import {
   addChannel,
   classifyAlertMutation,
   deleteChannel,
+  isThresholdRaise,
   setChannelEnabled,
   setRuleEnabled,
   silenceRule,
@@ -94,11 +95,31 @@ describe('classifyAlertMutation (F18)', () => {
       'channel_update_target',
       'channel_enable',
       'channel_delete',
+      // Disabling every sink switches alert delivery off (review F2).
+      'channel_disable',
     ] as const) {
       expect(classifyAlertMutation({ kind })).toBe(2);
     }
-    expect(classifyAlertMutation({ kind: 'channel_disable' })).toBe(1);
-    expect(classifyAlertMutation({ kind: 'alert_acknowledge' })).toBe(1);
+    expect(classifyAlertMutation({ kind: 'alert_acknowledge', ruleType: 'spend_spike' })).toBe(1);
+    expect(classifyAlertMutation({ kind: 'alert_acknowledge', ruleType: 'secret_exposure' })).toBe(
+      2,
+    );
+    // Unknown rule type fails closed.
+    expect(classifyAlertMutation({ kind: 'alert_acknowledge' })).toBe(2);
+  });
+
+  it('treats a shorter or removed budget window as loosening (review F6)', () => {
+    expect(
+      isThresholdRaise({ budgetUsd: 100, windowDays: 30 }, { budgetUsd: 100, windowDays: 1 }),
+    ).toBe(true);
+    expect(isThresholdRaise({ budgetUsd: 100, windowDays: 30 }, { budgetUsd: 100 })).toBe(true);
+    expect(
+      isThresholdRaise({ budgetUsd: 100, windowDays: 30 }, { budgetUsd: 100, windowDays: 30 }),
+    ).toBe(false);
+    expect(
+      isThresholdRaise({ budgetUsd: 100, windowDays: 7 }, { budgetUsd: 100, windowDays: 30 }),
+    ).toBe(false);
+    expect(isThresholdRaise({ budgetUsd: 100 }, { budgetUsd: 50, windowDays: 1 })).toBe(true);
   });
 });
 
@@ -233,6 +254,8 @@ describe('rules', () => {
 
   it('acknowledges with an audit row and keeps the legacy messages', async () => {
     const db = makeDb();
+    db.alertEvent.findUnique.mockResolvedValue({ ruleId: 'r1' });
+    db.alertRule.findUnique.mockResolvedValue({ ruleType: 'spend_spike' });
     db.alertEvent.updateMany
       .mockResolvedValueOnce({ count: 1 })
       .mockResolvedValueOnce({ count: 0 });
@@ -384,7 +407,7 @@ describe('channels (SSRF finding)', () => {
         },
       },
     );
-    expect(off).toMatchObject({ ok: true, value: { tier: 1 } });
+    expect(off).toMatchObject({ ok: true, value: { tier: 2 } });
     expect(audits(db).map((a) => a.action)).toEqual([
       'ALERT_CHANNEL_CHANGED',
       'ALERT_CHANNEL_CHANGED',

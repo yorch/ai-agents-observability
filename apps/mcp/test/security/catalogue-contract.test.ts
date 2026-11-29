@@ -123,7 +123,10 @@ describe('catalogue consistency', () => {
       ['admin_trigger_job', { confirm: false, job: 'judge-sessions' }],
       ['admin_trigger_job', { confirm: false, job: 'sweep-retention' }],
       ['admin_update_job_config', { confirm: false, enabled: true, job: 'judge-sessions' }],
+      ['admin_trigger_job', { confirm: false, job: 'evaluate-alerts' }],
+      ['admin_update_job_config', { confirm: false, enabled: false, job: 'evaluate-alerts' }],
       ['admin_set_alert_channel_enabled', { channel_id: 'c1', confirm: false, enabled: true }],
+      ['admin_set_alert_channel_enabled', { channel_id: 'c1', confirm: false, enabled: false }],
     ];
     for (const [name, args] of risky) {
       const t = TOOL_BY_NAME.get(name);
@@ -140,7 +143,6 @@ describe('catalogue consistency', () => {
     // and the safe arguments stay tier 1, so tier 2 is not simply "always on"
     for (const [name, args] of [
       ['admin_trigger_job', { confirm: false, job: 'sync-prices' }],
-      ['admin_set_alert_channel_enabled', { channel_id: 'c1', confirm: false, enabled: false }],
     ] as const) {
       const t = TOOL_BY_NAME.get(name);
       if (t) {

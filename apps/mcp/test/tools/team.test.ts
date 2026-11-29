@@ -249,6 +249,36 @@ describe('team_get_member', () => {
     expect(sessions.items.map((i) => i.session_id)).toEqual([IDS.sessionA]);
   });
 
+  it('writes one audit row per distinct member viewed on ONE token, and dedupes only repeats of the same member (review F1)', async () => {
+    const members = [IDS.owner, IDS.member, IDS.maintainer];
+    const { sessionId, token } = await session(h, IDS.lead, 'team:read');
+    const view = async (userId: string) => {
+      T.getMemberForTeam.mockResolvedValue(profile({ githubLogin: `m-${userId}`, userId }));
+      const res = await h.call(token, sessionId, 'team_get_member', {
+        login: `m-${userId}`,
+        team: 'core',
+      });
+      expect(res.isError).toBe(false);
+    };
+    // A team-level poll first: it must not swallow the per-member rows that follow.
+    await h.call(token, sessionId, 'team_list_active_sessions', { team: 'core' });
+    const afterPoll = h.db.audits('VIEW_SESSION').length;
+    for (const m of members) {
+      await view(m);
+    }
+    await view(members[0] as string); // repeat of the same member: deduped (same actor, token, tool, target)
+    const rows = h.db.audits('VIEW_SESSION').slice(afterPoll);
+    expect(rows.map((r) => (r as { targetUserId?: string }).targetUserId).sort()).toEqual(
+      [...members].sort(),
+    );
+    // every member's own audit feed (targetUserId) has exactly one row from this lead
+    for (const m of members) {
+      expect(rows.filter((r) => (r as { targetUserId?: string }).targetUserId === m)).toHaveLength(
+        1,
+      );
+    }
+  });
+
   it('is not_found when the member hides their stats or does not exist (same answer)', async () => {
     T.getMemberForTeam.mockResolvedValueOnce(profile({ canViewStats: false }));
     const hidden = await callAs(h, IDS.lead, 'team:read', 'team_get_member', {

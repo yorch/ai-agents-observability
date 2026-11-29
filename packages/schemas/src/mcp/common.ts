@@ -105,7 +105,12 @@ export const sessionFilterFields = {
 
 // ── Output fragments ─────────────────────────────────────────────────────────
 
-/** A cell in a generic table panel. */
+/**
+ * A cell in a generic table panel. `labelString` stays because handlers put enum and
+ * status values straight into cells; it is now content-checked (no control or bidi
+ * characters), and `toCell` wraps every query string as untrusted (review F9; removing it
+ * outright is deferred: it needs every handler's cells audited).
+ */
 export const Cell = z.union([z.number(), z.boolean(), z.null(), labelString(), untrusted()]);
 
 export const PanelColumn = z.object({

@@ -70,6 +70,11 @@ export type ToolCtx<A = unknown> = {
   accessPath: AccessPath | null;
   /** True while running inside the confirmed-write transaction. */
   inTx: boolean;
+  /**
+   * Tier of the confirmation row consumed to apply this write (2 means a web approval was
+   * recorded); null outside a confirmed write.
+   */
+  consumedTier: 1 | 2 | null;
   cursor: BoundCursor;
   /**
    * Fail-closed audit for a sensitive READ ("A" tools). Awaits the row; on failure it

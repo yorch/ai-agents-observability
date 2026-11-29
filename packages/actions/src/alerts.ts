@@ -1,4 +1,7 @@
-import { BudgetThresholdParamsSchema } from '@ai-agents-observability/schemas';
+import {
+  BUDGET_THRESHOLD_WINDOW_DAYS,
+  BudgetThresholdParamsSchema,
+} from '@ai-agents-observability/schemas';
 
 import { type AlertTargetOptions, type AlertTargetType, validateAlertTarget } from './alert-target';
 import type { ActionCtx } from './ctx';
@@ -35,7 +38,7 @@ export type AlertMutation =
   | { kind: 'rule_silence'; ruleType: string }
   | { kind: 'rule_unsilence'; ruleType: string }
   | { kind: 'rule_params'; ruleType: string; before: unknown; after: unknown }
-  | { kind: 'alert_acknowledge' }
+  | { kind: 'alert_acknowledge'; ruleType?: string | undefined }
   | { kind: 'channel_add' }
   | { kind: 'channel_update_target' }
   | { kind: 'channel_enable' }
@@ -67,6 +70,18 @@ export function isThresholdRaise(before: unknown, after: unknown): boolean {
       return true;
     }
   }
+  // A shorter window (or a removed one, which falls back to the default) makes a budget
+  // fire later or less often: loosening, same as a larger threshold.
+  const bw = b.windowDays === undefined ? BUDGET_THRESHOLD_WINDOW_DAYS : Number(b.windowDays);
+  const aw = a.windowDays === undefined ? undefined : Number(a.windowDays);
+  if (a.windowDays !== undefined || b.windowDays !== undefined) {
+    if (aw === undefined || !Number.isFinite(aw) || !Number.isFinite(bw)) {
+      return true;
+    }
+    if (aw < bw) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -77,10 +92,12 @@ export function isThresholdRaise(before: unknown, after: unknown): boolean {
  * present), but the same value is returned from each write for parity.
  *
  *  - disabling, silencing, or raising the thresholds of a SECURITY rule: 2
- *  - adding, re-targeting, enabling or deleting a notification channel: 2
- *    (a sink is an exfiltration path; delete moved to `admin:privilege`)
- *  - everything else (enabling a rule, unsilencing, disabling a channel,
- *    acknowledging, changing a non-security rule): 1
+ *  - adding, re-targeting, enabling, disabling or deleting a notification
+ *    channel: 2 (a sink is an exfiltration path; disabling every sink switches
+ *    alerting off, which is the same outcome as silencing a security rule)
+ *  - acknowledging an event of a security rule (or of an unknown rule): 2
+ *  - everything else (enabling a rule, unsilencing, acknowledging a
+ *    non-security event, changing a non-security rule): 1
  */
 export function classifyAlertMutation(m: AlertMutation): 1 | 2 {
   switch (m.kind) {
@@ -94,10 +111,12 @@ export function classifyAlertMutation(m: AlertMutation): 1 | 2 {
     case 'channel_update_target':
     case 'channel_enable':
     case 'channel_delete':
-      return 2;
-    case 'rule_unsilence':
-    case 'alert_acknowledge':
     case 'channel_disable':
+      return 2;
+    case 'alert_acknowledge':
+      // Fail closed: an event whose rule type is unknown is treated as a security one.
+      return m.ruleType === undefined || isSecurityRuleType(m.ruleType) ? 2 : 1;
+    case 'rule_unsilence':
       return 1;
   }
 }
@@ -345,6 +364,13 @@ export async function acknowledgeAlert(
     return actionFail('invalid_input', 'Missing alert id — refresh and try again.');
   }
   return adminWrite(ctx, async (tx) => {
+    const event = await tx.alertEvent.findUnique({
+      select: { ruleId: true },
+      where: { id: BigInt(input.alertId) },
+    });
+    const eventRule = event
+      ? await tx.alertRule.findUnique({ select: { ruleType: true }, where: { id: event.ruleId } })
+      : null;
     const { count } = await tx.alertEvent.updateMany({
       data: { acknowledgedAt: ctx.now(), acknowledgedByUserId: ctx.actor.userId },
       where: { acknowledgedAt: null, id: BigInt(input.alertId) },
@@ -353,7 +379,13 @@ export async function acknowledgeAlert(
       return fail('not_found', 'Alert already acknowledged or not found — refresh and try again.');
     }
     await auditAdmin(tx, ctx, 'ALERT_ACKNOWLEDGED', `acknowledged alert ${input.alertId}`);
-    return { message: 'Acknowledged.', tier: classifyAlertMutation({ kind: 'alert_acknowledge' }) };
+    return {
+      message: 'Acknowledged.',
+      tier: classifyAlertMutation({
+        kind: 'alert_acknowledge',
+        ruleType: eventRule?.ruleType,
+      }),
+    };
   });
 }
 

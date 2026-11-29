@@ -28,8 +28,12 @@ const AgentTypeEnum = z.enum(AGENT_TYPES);
 const PRIVILEGE: readonly Scope[] = ['admin:privilege'];
 const NONE: readonly Scope[] = [];
 
-/** Jobs that read transcripts with a paid model or control retention (design 4.2). */
-export const SENSITIVE_JOBS = ['judge-sessions', 'sweep-retention'] as const;
+/**
+ * Jobs that read transcripts with a paid model, control retention, or evaluate and deliver
+ * alerts (design 4.2; review F2: switching `evaluate-alerts` off silences every security
+ * rule). Mirrors `SENSITIVE_JOBS` in packages/actions/src/jobs.ts.
+ */
+export const SENSITIVE_JOBS = ['judge-sessions', 'sweep-retention', 'evaluate-alerts'] as const;
 
 export function isSensitiveJob(job: string): boolean {
   return (SENSITIVE_JOBS as readonly string[]).includes(job);
@@ -103,7 +107,7 @@ export const adminUpdateBudgetThreshold = write({
   access: 'admin',
   auditAction: 'ALERT_RULE_CHANGED',
   description:
-    'Set the budget and window of a budget_threshold rule. Raising a threshold (loosening detection) needs step-up approval.',
+    'Set the budget and window of a budget_threshold rule. Raising the budget or shortening the window (loosening detection) needs step-up approval.',
   idempotent: true,
   input: z.object({
     ...confirmFields,
@@ -127,13 +131,16 @@ export const adminUpdateBudgetThreshold = write({
 export const adminAcknowledgeAlert = write({
   access: 'admin',
   auditAction: 'ALERT_ACKNOWLEDGED',
-  description: 'Acknowledge a fired alert event.',
+  description:
+    'Acknowledge a fired alert event. Acknowledging an event of a security-control rule needs step-up approval.',
   idempotent: true,
   input: z.object({ ...confirmFields, event_id: uuidInput }),
   name: 'admin_acknowledge_alert',
   output: writeResult(TargetResult),
   scopes: ['admin:write'],
+  scopesFor: (_i, facts) => (ruleIsSecurity(facts) ? PRIVILEGE : NONE),
   tier: 1,
+  tierFor: (_i, facts) => tierOf(ruleIsSecurity(facts) ? PRIVILEGE : NONE),
   title: 'Acknowledge an alert',
 });
 
@@ -212,7 +219,7 @@ export const adminUpdateJobConfig = write({
   access: 'admin',
   auditAction: 'ADMIN_JOB_CONFIG_CHANGED',
   description:
-    'Enable, disable or reschedule a configurable job. judge-sessions and sweep-retention need step-up approval.',
+    'Enable, disable or reschedule a configurable job. judge-sessions, sweep-retention and evaluate-alerts need step-up approval.',
   idempotent: true,
   input: z.object({
     ...confirmFields,
@@ -234,7 +241,7 @@ export const adminTriggerJob = write({
   access: 'admin',
   auditAction: 'ADMIN_JOB_TRIGGERED',
   description:
-    'Request a one-off run of a job web can trigger. judge-sessions and sweep-retention need step-up approval.',
+    'Request a one-off run of a job web can trigger. judge-sessions, sweep-retention and evaluate-alerts need step-up approval.',
   idempotent: false,
   input: z.object({ ...confirmFields, job: jobName }),
   name: 'admin_trigger_job',
@@ -271,15 +278,13 @@ export const adminSetAlertChannelEnabled = write({
   access: 'admin',
   auditAction: 'ALERT_CHANNEL_CHANGED',
   description:
-    'Enable or disable an alert channel. Enabling needs step-up approval and re-validates the stored target.',
+    'Enable or disable an alert channel. Both need step-up approval (disabling channels switches alert delivery off); enabling re-validates the stored target.',
   idempotent: true,
   input: z.object({ ...confirmFields, channel_id: channelId, enabled: z.boolean() }),
   name: 'admin_set_alert_channel_enabled',
   output: writeResult(TargetResult),
-  scopes: ['admin:write'],
-  scopesFor: (i) => (i.enabled ? PRIVILEGE : NONE),
-  tier: 1,
-  tierFor: (i) => tierOf(i.enabled ? PRIVILEGE : NONE),
+  scopes: ['admin:privilege'],
+  tier: 2,
   title: 'Enable or disable an alert channel',
 });
 

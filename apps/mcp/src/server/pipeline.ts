@@ -86,6 +86,10 @@ export type CallEnv = {
 /**
  * Bounded map of "already audited" keys (insertion-order eviction). An entry may expire
  * (`ttlMs`), which is how the hourly active-session poll audit is deduped.
+ *
+ * SINGLE-REPLICA ASSUMPTION (review F12): per process; a restart or an eviction under a key
+ * flood only causes an EXTRA audit row, never a missing one, so this fails toward more
+ * audit rows.
  */
 export class AuditDedupe {
   private readonly keys = new Map<string, number>();
@@ -117,25 +121,46 @@ export class AuditDedupe {
 export const TEAM_POLL_AUDIT_TTL_MS = 60 * 60_000;
 
 /**
- * Audit intents whose repeats are collapsed, with the key and lifetime of the dedupe entry
- * (design 4.2): a transcript page once per (actor, session, token) for the token's life, and
- * the team active-session poll once per (actor, team, token) per hour. Other intents are
- * written every time.
+ * Audit intents whose repeats are collapsed (design 4.2): a transcript page once per
+ * (actor, token, tool, access path, session) for the token's life, and the team
+ * active-session poll once per (actor, token, tool, access path, team[, member]) per hour.
+ * Other intents are written every time.
+ *
+ * Review F1/F4: `/me/settings/audit` is the record of who looked at whom, so the key
+ * carries EVERY target on the row (session, user, team) and the tool and access path; two
+ * different people or sessions viewed on one token each get their own row. An intent that
+ * carries a justification (the accountability record of a non-opted-in admin read) is
+ * never collapsed.
  */
 export function auditDedupeKey(
   row: {
     action: string;
+    justification?: string | null | undefined;
     targetSessionId?: string | null | undefined;
     targetTeamId?: string | null | undefined;
+    targetUserId?: string | null | undefined;
   },
   principal: { userId: string; channel: { jti: string } },
+  via: { tool?: string | null | undefined; accessPath?: string | null | undefined } = {},
 ): { key: string; ttlMs?: number } | null {
-  const who = `${principal.userId}|${principal.channel.jti}`;
+  if (row.justification) {
+    return null;
+  }
+  const who = [
+    principal.userId,
+    principal.channel.jti,
+    via.tool ?? '',
+    via.accessPath ?? '',
+    row.action,
+    `s:${row.targetSessionId ?? ''}`,
+    `u:${row.targetUserId ?? ''}`,
+    `t:${row.targetTeamId ?? ''}`,
+  ].join('|');
   if (row.action === 'VIEW_TRANSCRIPT' && row.targetSessionId) {
-    return { key: `${who}|${row.targetSessionId}` };
+    return { key: who };
   }
   if (row.action === 'VIEW_SESSION' && row.targetTeamId && !row.targetSessionId) {
-    return { key: `${who}|team:${row.targetTeamId}`, ttlMs: TEAM_POLL_AUDIT_TTL_MS };
+    return { key: who, ttlMs: TEAM_POLL_AUDIT_TTL_MS };
   }
   return null;
 }
@@ -201,6 +226,8 @@ type CtxParts = {
   access: unknown;
   accessPath: ToolCtx['accessPath'];
   audit: AuditState;
+  /** Tier of the confirmation consumed for this apply call (writes only). */
+  consumedTier?: 1 | 2 | null;
 };
 
 function newAuditState(): AuditState {
@@ -259,7 +286,10 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
     auditLogId: () => p.audit.lastId,
     async auditRead(intent) {
       const row = intentFor(intent);
-      const dedupe = auditDedupeKey(row, principal);
+      const dedupe = auditDedupeKey(row, principal, {
+        accessPath: p.accessPath,
+        tool: tool.name,
+      });
       if (dedupe) {
         const nowMs = deps.now().getTime();
         if (env.auditSeen.has(dedupe.key, nowMs)) {
@@ -279,6 +309,7 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
       }
       await auditInTx(p.db, intentFor(intent), meta, principal.channel);
     },
+    consumedTier: p.consumedTier ?? null,
     cursor: await bindCursor(env, p),
     db: p.db,
     effectiveTools: () =>
@@ -549,11 +580,14 @@ function checkClassLimit(env: CallEnv, userId: string, rate: RateClass, maxBytes
     }
   } else if (rate === 'transcript') {
     // Reserve the worst case up front (a page can be at most `maxBytes`), refund after.
-    const d = limiter.consume(`mcp:transcript:${userId}`, rules.transcript, maxBytes);
+    // A result goes out twice (structuredContent + the fenced text), so the worst case is
+    // two copies of the cap.
+    const worst = maxBytes * 2;
+    const d = limiter.consume(`mcp:transcript:${userId}`, rules.transcript, worst);
     if (!d.allowed) {
       throw limitedError(d.retryAfterS);
     }
-    return maxBytes;
+    return worst;
   }
   return 0;
 }
@@ -613,7 +647,7 @@ export async function executeCall(
     throw err;
   }
   if (reserved > 0) {
-    refundTranscript(env, principal.userId, reserved, result.bytes);
+    refundTranscript(env, principal.userId, reserved, result.wireTotal);
   }
   return result;
 }
@@ -774,13 +808,21 @@ async function executeWrite(
     const recomputed = tool.options.beforeImage
       ? await tool.options.beforeImage(ctx, prepared.input)
       : null;
-    await consumeInTx(tx, {
+    const consumed = await consumeInTx(tx, {
       ...binding,
       argsHash,
       liveTier: prepared.tier,
       now: deps.now(),
       recomputedBeforeHash: recomputed,
       token: input.confirm_token,
+    });
+    // Expose the consumed confirmation's tier so `assertTierHeld` can check the approval
+    // that was actually consumed, not only the scope (review F5).
+    ctx = await makeCtx({
+      ...txParts,
+      access: accessValue,
+      accessPath,
+      consumedTier: consumed.tier,
     });
 
     // 4. Decision-mandated audit rows, then the handler.

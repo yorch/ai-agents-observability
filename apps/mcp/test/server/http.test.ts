@@ -426,6 +426,19 @@ describe('session binding to (user, client, token family)', () => {
     expect(h.sessions.get(s3.sessionId)).toBeDefined();
   });
 
+  it("caps sessions per (user, client): a rogue client cannot evict another client's session (review F12)", async () => {
+    const h = await setup({ sessionOpts: { maxPerUser: 2 } });
+    const other = await h.mint({ clientId: CLIENT_2 });
+    const keep = await h.init(other.token);
+    const a = await h.mint({ clientId: CLIENT_1 });
+    for (let i = 0; i < 4; i++) {
+      h.clock.now = new Date(h.clock.now.getTime() + 1000);
+      await h.init(a.token);
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.sessions.get(keep.sessionId)).toBeDefined();
+  });
+
   it('evicts sessions idle past the window', async () => {
     const h = await setup({ sessionOpts: { idleMs: 60_000 } });
     const a = await h.mint({ ttlSeconds: 7200 });

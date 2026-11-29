@@ -1,7 +1,7 @@
 import { getSession } from '@ai-agents-observability/queries/sessions-queries';
 import { readTranscriptTurnsPage } from '@ai-agents-observability/queries/transcript-turns';
 import { meGetSessionTranscript } from '@ai-agents-observability/schemas';
-
+import { fitTurnsToWire } from '../../org/transcripts';
 import { defineTool, McpToolError } from '../../registry';
 import { offsetOf, text } from './shared';
 
@@ -42,17 +42,21 @@ export const meGetSessionTranscriptTool = defineTool(meGetSessionTranscript, asy
   }
 
   const page = await readTranscriptTurnsPage(stream, { maxBytes: input.max_bytes, startIndex });
+  // The query reader sizes by raw bytes; re-fit to the escaped wire size so the output cap
+  // never has to trim (and lose the cursor). The cursor resumes at the first dropped turn.
+  const wrapped = page.turns.map((t) => ({
+    at: t.at,
+    index: t.index,
+    role: t.role,
+    text: text(t.text),
+  }));
+  const { kept, resumeAt } = fitTurnsToWire(wrapped, input.max_bytes);
+  const next = resumeAt ?? page.nextIndex;
   return {
     bytes: page.bytes,
-    next_cursor:
-      page.nextIndex === null ? null : await ctx.cursor.encode({ offset: page.nextIndex }),
+    next_cursor: next === null ? null : await ctx.cursor.encode({ offset: next }),
     session_id: session.sessionId,
-    truncated: page.truncated,
-    turns: page.turns.map((t) => ({
-      at: t.at,
-      index: t.index,
-      role: t.role,
-      text: text(t.text),
-    })),
+    truncated: page.truncated || resumeAt !== null,
+    turns: kept,
   };
 });

@@ -10,7 +10,7 @@ import {
   toolErrorFromAction,
   unwrapAction,
 } from '../registry';
-import { applied, entry, iso, isUuid, notFound, text, uuidOrNotFound } from './shared';
+import { applied, entry, iso, isUuid, lockRows, notFound, text, uuidOrNotFound } from './shared';
 
 type GrantRow = {
   id: string;
@@ -19,6 +19,10 @@ type GrantRow = {
   grantedAt: Date | null;
   revokedAt: Date | null;
   expiresAt: Date | null;
+  targetUserId?: string | null;
+  targetSessionId?: string | null;
+  justification?: string;
+  grantee?: { githubLogin: string | null; displayName: string | null } | null;
 };
 
 function grantState(g: GrantRow) {
@@ -31,6 +35,29 @@ function grantState(g: GrantRow) {
   };
 }
 
+const clip = (value: string, max: number) =>
+  value.length <= max ? value : `${value.slice(0, max)}...`;
+const quote = (value: string | null | undefined, max = 60) =>
+  JSON.stringify(clip((value ?? '').replace(/\s+/g, ' '), max));
+
+/** `who gains <scope> access to <target> for N hours, because "<justification>"`. */
+async function describeGrant(ctx: ToolCtx, g: GrantRow, hours: number): Promise<string> {
+  const who = quote(g.grantee?.githubLogin ?? g.grantee?.displayName ?? g.granteeUserId);
+  let target = 'an unspecified target';
+  if (g.targetSessionId) {
+    target = `session ${g.targetSessionId}`;
+  } else if (g.targetUserId) {
+    const u = isUuid(g.targetUserId)
+      ? await ctx.db.user.findUnique({
+          select: { displayName: true, githubLogin: true },
+          where: { id: g.targetUserId },
+        })
+      : null;
+    target = `all sessions of ${quote(u?.githubLogin ?? u?.displayName ?? g.targetUserId)}`;
+  }
+  return `${who} gains ${g.scope} access to ${target} for ${hours}h; reason ${quote(g.justification, 200)}`;
+}
+
 const SELF_REFUSAL = 'You cannot approve your own access request; ask another admin.';
 
 /** The grants named by `ids`, in id order, or `not_found` if any is missing or malformed. */
@@ -39,7 +66,11 @@ async function loadGrants(ctx: ToolCtx, ids: readonly string[]): Promise<GrantRo
   if (unique.some((id) => !isUuid(id))) {
     throw notFound();
   }
-  const rows = await ctx.db.accessGrant.findMany({ where: { id: { in: unique } } });
+  await lockRows(ctx, 'access_grants', unique);
+  const rows = await ctx.db.accessGrant.findMany({
+    include: { grantee: { select: { displayName: true, githubLogin: true } } },
+    where: { id: { in: unique } },
+  });
   if (rows.length !== unique.length) {
     throw notFound();
   }
@@ -95,10 +126,21 @@ const approve = defineTool(
         diff: [
           entry('grants_approved', 0, grants.length),
           entry('expires_at', null, text(expires)),
-          ...grants.map((g) => entry(`grant ${g.id}`, text('pending'), text(g.scope))),
+          entry('hours', null, input.hours),
+          // WHO gains access to WHAT (review F10): grantee login, the target person or
+          // session, the scope and the stated justification, each quoted and truncated.
+          ...(await Promise.all(
+            grants.map(async (g) =>
+              entry(
+                `grant ${g.id}`,
+                text('pending'),
+                text(await describeGrant(ctx, g, input.hours)),
+              ),
+            ),
+          )),
         ],
         targets: grants.map((g) => g.id),
-        will_change: 'Approve these access grants for transcript access',
+        will_change: `Give each listed person transcript access to the stated target for ${input.hours} hours`,
       };
     },
   },

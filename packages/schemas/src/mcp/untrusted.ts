@@ -34,9 +34,17 @@ function trusted(kind: TrustedStringKind, base: z.ZodString): z.ZodString {
   return base.meta({ [STRING_KIND_META]: kind });
 }
 
+/**
+ * Ids are minted by us: uuids, bigint ids, slugs, opaque cursors and tokens. The pattern
+ * is the content check behind the label (review F9): recorded text with spaces, quotes,
+ * newlines or non-ASCII cannot pass as an id, so a careless handler fails the output parse
+ * instead of emitting unfenced text.
+ */
+const ID_RE = /^[A-Za-z0-9_.:@~=+/-]+$/;
+
 /** An identifier minted by us (uuid, bigint id, slug of our own, opaque cursor/token). */
 export function idString(): z.ZodString {
-  return trusted('id', z.string().min(1).max(512));
+  return trusted('id', z.string().min(1).max(512).regex(ID_RE));
 }
 
 /** An ISO-8601 timestamp or date (`YYYY-MM-DD`) produced by our code. */
@@ -44,9 +52,13 @@ export function isoDateTime(): z.ZodString {
   return trusted('date', z.string().min(8).max(40));
 }
 
+/** Control, zero-width and bidi-override characters: never valid in a label (review F9). */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: this is the point of the pattern
+const LABEL_RE = /^[^\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]+$/;
+
 /** A fixed label from our own code (a column key, a metric name, a display label of an enum). */
 export function labelString(): z.ZodString {
-  return trusted('label', z.string().min(1).max(200));
+  return trusted('label', z.string().min(1).max(200).regex(LABEL_RE));
 }
 
 /** A BigInt or Decimal serialised as a string (design 4.1 "Output caps"). */

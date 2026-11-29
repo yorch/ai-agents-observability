@@ -24,7 +24,7 @@ export function makeDb(
       findUnique: vi.fn(),
       update: vi.fn(),
     },
-    alertEvent: { updateMany: vi.fn() },
+    alertEvent: { findUnique: vi.fn(), updateMany: vi.fn() },
     alertRule: { findUnique: vi.fn(), update: vi.fn() },
     auditLog: { create: vi.fn(async () => ({})) },
     jobConfig: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },

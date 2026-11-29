@@ -49,7 +49,7 @@ describe('per-class rate limits apply to every tool of the class', () => {
         mcp_rate_tool_calls_per_min_user: 1000,
         mcp_rate_tool_expensive_per_min_user: LIMIT,
         mcp_rate_tool_writes_per_min_user: LIMIT,
-        mcp_rate_transcript_bytes_per_10min_user: 65_536,
+        mcp_rate_transcript_bytes_per_10min_user: 131_072,
       },
     });
   });

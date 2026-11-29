@@ -79,7 +79,8 @@ describe('triggerJob', () => {
     const db = makeDb();
     db.jobConfig.updateMany.mockResolvedValue({ count: 1 });
     const r = await triggerJob(makeCtx(db), { jobName: 'evaluate-alerts' });
-    expect(r).toMatchObject({ ok: true, value: { tier: 1 } });
+    // evaluate-alerts delivers security alerts: a manual run is tier 2 (review F2).
+    expect(r).toMatchObject({ ok: true, value: { tier: 2 } });
     expect(db.jobConfig.updateMany).toHaveBeenCalledWith({
       data: { runRequestedAt: new Date('2026-01-01T00:00:00Z') },
       where: { enabled: true, jobName: 'evaluate-alerts' },
@@ -121,5 +122,17 @@ describe('classifyJobMutation', () => {
     expect(classifyJobMutation({ enabled: false, jobName: 'refresh-caggs', kind: 'config' })).toBe(
       1,
     );
+  });
+
+  it('treats every change to or run of evaluate-alerts as tier 2 (review F2)', () => {
+    for (const enabled of [true, false]) {
+      for (const wasEnabled of [true, false]) {
+        expect(
+          classifyJobMutation({ enabled, jobName: 'evaluate-alerts', kind: 'config', wasEnabled }),
+        ).toBe(2);
+      }
+    }
+    expect(classifyJobMutation({ jobName: 'evaluate-alerts', kind: 'trigger' })).toBe(2);
+    expect(classifyJobMutation({ jobName: 'refresh-caggs', kind: 'trigger' })).toBe(1);
   });
 });

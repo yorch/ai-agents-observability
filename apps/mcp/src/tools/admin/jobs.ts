@@ -14,13 +14,14 @@ import {
   type ToolCtx,
   unwrapAction,
 } from '../registry';
-import { applied, assertTierHeld, entry, iso, notFound } from './shared';
+import { applied, assertTierHeld, entry, iso, lockRows, notFound } from './shared';
 
 /** A configurable job's stored row, or the error a caller should see. */
 async function loadJob(ctx: ToolCtx, job: string) {
   if (!CONFIGURABLE_JOBS.has(job)) {
     throw new McpToolError('invalid_input', 'This job has no editable schedule or manual run.');
   }
+  await lockRows(ctx, 'job_config', [job]);
   const row = await ctx.db.jobConfig.findUnique({ where: { jobName: job } });
   if (!row) {
     throw notFound();

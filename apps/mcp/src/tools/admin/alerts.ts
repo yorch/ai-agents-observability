@@ -33,6 +33,7 @@ import {
   isOrgAdminPrincipal,
   iso,
   isUuid,
+  lockRows,
   NON_ADMIN_FACTS,
   notFound,
   text,
@@ -41,6 +42,7 @@ import {
 
 /** One rule, or `not_found`. A malformed id is `not_found`, never a Prisma error. */
 async function loadRule(ctx: ToolCtx, ruleId: string) {
+  await lockRows(ctx, 'alert_rules', [uuidOrNotFound(ruleId)]);
   const rule = await ctx.db.alertRule.findUnique({ where: { id: uuidOrNotFound(ruleId) } });
   if (!rule) {
     throw notFound();
@@ -168,10 +170,31 @@ const updateBudget = defineTool(
   },
 );
 
+/** Is the event's rule a security control? Absent facts fail closed (tier 2). */
+async function resolveEventFact(ctx: ToolCtx, eventId: string): Promise<ToolFacts> {
+  if (!isOrgAdminPrincipal(ctx) || !/^\d{1,18}$/.test(eventId)) {
+    return NON_ADMIN_FACTS;
+  }
+  const ev = await ctx.db.alertEvent.findUnique({
+    select: { ruleId: true },
+    where: { id: BigInt(eventId) },
+  });
+  if (!ev) {
+    return NON_ADMIN_FACTS;
+  }
+  const rule = await ctx.db.alertRule.findUnique({
+    select: { ruleType: true },
+    where: { id: ev.ruleId },
+  });
+  // An event whose rule cannot be read is treated as a security one (fail closed).
+  return { securityRule: rule ? isSecurityRuleType(rule.ruleType) : true };
+}
+
 const acknowledge = defineTool(
   adminAcknowledgeAlert,
   async (ctx, input) => {
-    unwrapAction(await acknowledgeAlert(ctx.actionCtx(), { alertId: input.event_id }));
+    const out = unwrapAction(await acknowledgeAlert(ctx.actionCtx(), { alertId: input.event_id }));
+    assertTierHeld(ctx, out.tier);
     return applied(ctx, { target_id: input.event_id });
   },
   {
@@ -191,6 +214,7 @@ const acknowledge = defineTool(
         will_change: 'Acknowledge this alert event',
       };
     },
+    resolveFacts: (ctx, input) => resolveEventFact(ctx, input.event_id),
   },
 );
 

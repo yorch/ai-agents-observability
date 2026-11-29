@@ -76,8 +76,14 @@ function unitFor(key: string, sample: unknown): Unit {
   return 'count';
 }
 
+/**
+ * Column keys and labels are derived from query object keys. Keep only identifier
+ * characters so a key that happens to be recorded text (a model or tool name) can never
+ * reach the trusted `labelString` slot verbatim (review F9).
+ */
 function cleanKey(key: string): string {
-  return (key.length > 0 ? key : 'value').slice(0, 200);
+  const cleaned = key.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 200);
+  return cleaned.length > 0 ? cleaned : 'value';
 }
 
 /** One query value to a panel cell. Every recorded string is wrapped as untrusted. */

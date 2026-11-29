@@ -121,7 +121,10 @@ export type ConsumeParams = ConfirmBinding & {
  *  - `approval_required` for a tier-2 token whose web approval has not happened;
  *  - `conflict` when the before-image changed since the preview.
  */
-export async function consumeInTx(tx: TxDb, params: ConsumeParams): Promise<{ id: string }> {
+export async function consumeInTx(
+  tx: TxDb,
+  params: ConsumeParams,
+): Promise<{ id: string; tier: 1 | 2 }> {
   const now = params.now ?? new Date();
   if (!params.token) {
     throw new McpToolError(
@@ -195,5 +198,7 @@ export async function consumeInTx(tx: TxDb, params: ConsumeParams): Promise<{ id
       'The target changed since the preview. Preview the change again.',
     );
   }
-  return { id: consumed.id };
+  // The consume above only matches a tier-2 row that has `approved_at`, so a consumed row
+  // of tier 2 is an approved one. A row we could not read before consuming is reported as 1.
+  return { id: consumed.id, tier: row?.tier === 2 ? 2 : 1 };
 }

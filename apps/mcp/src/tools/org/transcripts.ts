@@ -20,6 +20,51 @@ type Role = Turn['role'];
 
 const MAX_LINE_BYTES = 1024 * 1024;
 
+const wireEncoder = new TextEncoder();
+
+/** Fixed envelope of a page (preface, boundary, ids, cursor, flags) kept out of the turn budget. */
+export const PAGE_ENVELOPE_BYTES = 4096;
+/** Per-turn JSON framing around the text (`at`, `index`, `role`, the untrusted wrapper). */
+const TURN_FRAME_BYTES = 128;
+
+/**
+ * What a turn's text costs ON THE WIRE (review F8): the JSON-escaped form, which is what
+ * both `structuredContent` and the fenced text carry. A quote or backslash costs 2 bytes
+ * and a control character 6, so a raw byte count under-measures escape-heavy text by up to
+ * 6x and the output cap would have to trim (and lose the cursor).
+ */
+export function turnWireBytes(body: string): number {
+  return wireEncoder.encode(JSON.stringify(body)).length + TURN_FRAME_BYTES;
+}
+
+/** The turn budget for a page whose per-copy cap is `maxBytes`. */
+export function turnBudget(maxBytes: number): number {
+  return Math.max(512, maxBytes - PAGE_ENVELOPE_BYTES);
+}
+
+/**
+ * Keep the longest prefix of `turns` whose wire size fits `maxBytes`. Returns the kept
+ * turns and the `index` of the first dropped turn (null when nothing was dropped), so a
+ * caller can mint a cursor that resumes exactly at the cut.
+ */
+export function fitTurnsToWire<T extends { index: number; text: { value: string } }>(
+  turns: readonly T[],
+  maxBytes: number,
+): { kept: T[]; resumeAt: number | null } {
+  const budget = turnBudget(maxBytes);
+  let used = 0;
+  const kept: T[] = [];
+  for (const t of turns) {
+    const cost = turnWireBytes(t.text.value);
+    if (kept.length > 0 && used + cost > budget) {
+      return { kept, resumeAt: t.index };
+    }
+    used += cost;
+    kept.push(t);
+  }
+  return { kept, resumeAt: null };
+}
+
 function textOfContent(content: unknown): string {
   if (typeof content === 'string') {
     return content;
@@ -106,6 +151,7 @@ export async function readTranscriptPage(input: ReadPageInput): Promise<Transcri
   const decoder = new TextDecoder('utf-8', { fatal: false });
   const encoder = new TextEncoder();
 
+  const budget = turnBudget(input.maxBytes);
   const turns: Turn[] = [];
   let used = 0;
   let consumed = 0; // bytes of the decompressed stream seen so far
@@ -135,15 +181,20 @@ export async function readTranscriptPage(input: ReadPageInput): Promise<Transcri
     }
     const turn = turnOfLine(text, index);
     let body = turn.text;
-    let size = encoder.encode(body).length;
-    if (turns.length > 0 && used + size > input.maxBytes) {
+    let size = turnWireBytes(body);
+    if (turns.length > 0 && used + size > budget) {
       more = true;
       return false;
     }
-    if (size > input.maxBytes) {
-      // A single oversized turn: keep the part that fits, flag the page.
-      body = decoder.decode(encoder.encode(body).slice(0, input.maxBytes)).replace(/�+$/, '');
-      size = encoder.encode(body).length;
+    if (size > budget) {
+      // A single oversized turn: keep the part that fits on the wire, flag the page.
+      let keep = Math.max(1, Math.floor(budget / 6));
+      body = decoder.decode(encoder.encode(body).slice(0, keep)).replace(/�+$/, '');
+      while (turnWireBytes(body) > budget && keep > 1) {
+        keep = Math.floor(keep / 2);
+        body = decoder.decode(encoder.encode(body).slice(0, keep)).replace(/�+$/, '');
+      }
+      size = turnWireBytes(body);
       truncated = true;
     }
     turns.push({ ...turn, text: asUntrusted(body) });

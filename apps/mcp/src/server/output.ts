@@ -147,8 +147,9 @@ function applyMaxTruncation(raw: unknown, issues: readonly Issue[]): unknown {
 /**
  * The cap applies to each copy the client receives (`structuredContent` and the fenced
  * `content[0].text`), fence overhead included: the fenced text is the larger of the two, so
- * bounding it bounds both. (The two copies are not summed: a 64 KiB transcript turn must
- * still fit a 100 KiB response.)
+ * bounding it bounds both. (The two copies are not summed against the cap: a 64 KiB
+ * transcript turn must still fit a 100 KiB response. They ARE summed for the rate budget:
+ * see `FinalizedOutput.bytes`.)
  */
 const MEASURE_BOUNDARY = '0'.repeat(32);
 export function wireBytes(value: unknown): number {
@@ -162,6 +163,8 @@ export type FinalizedOutput = {
   structured: Record<string, unknown>;
   text: string;
   bytes: number;
+  /** Bytes of both copies together (structuredContent + the text block). */
+  wireTotal: number;
   truncated: boolean;
 };
 
@@ -207,10 +210,14 @@ export function finalizeOutput(
     throw new McpToolError('internal', 'The tool produced an invalid result.');
   }
   truncated = truncated || value.truncated === true;
+  const text = renderFencedText(value);
   return {
     bytes: jsonBytes(value),
     structured: value,
-    text: renderFencedText(value),
+    text,
     truncated,
+    // Total egress: both copies are on the wire (structuredContent + the fenced text).
+    // The transcript rate budget is charged with this (review F8).
+    wireTotal: jsonBytes(value) + encoder.encode(text).length,
   };
 }

@@ -142,6 +142,7 @@ function seed(h: McpHarness) {
     ['index-transcripts', true],
     ['judge-sessions', false],
     ['sweep-retention', true],
+    ['evaluate-alerts', true],
     ['run-deletions', true],
   ] as const) {
     db.rows('jobConfig').push({
@@ -176,7 +177,11 @@ function seed(h: McpHarness) {
       targetUserId: USER_D,
     });
   }
-  db.rows('alertEvent').push({ acknowledgedAt: null, id: 7n });
+  // Event 7 fired on the budget rule (tier 1 to acknowledge); event 8 on the security rule.
+  db.rows('alertEvent').push(
+    { acknowledgedAt: null, id: 7n, ruleId: R_BUD },
+    { acknowledgedAt: null, id: 8n, ruleId: R_SEC },
+  );
 
   // `SELECT ... FOR SHARE` (live checks) and the admin lock used by setOrgRole.
   (db as unknown as { $queryRaw: unknown }).$queryRaw = async (
@@ -519,9 +524,10 @@ describe('alert rules: security classification drives tier and scope', () => {
     expect(code(res)).toBe('invalid_input');
   });
 
-  it('acknowledges an alert event (tier 1, audited); an unknown id is not_found', async () => {
+  it('acknowledges a non-security event at tier 1 (audited); an unknown id is not_found', async () => {
     const e = await ready(T1);
-    const { res } = await flow(e, 'admin_acknowledge_alert', { event_id: '7' });
+    const { p, res } = await flow(e, 'admin_acknowledge_alert', { event_id: '7' });
+    expect(p).toMatchObject({ approval_required: false, tier: 1 });
     expect(res.structured).toMatchObject({ result: { target_id: '7' }, status: 'applied' });
     expect(e.h.db.audits('ALERT_ACKNOWLEDGED')).toHaveLength(1);
     expect(code(await preview(e, 'admin_acknowledge_alert', { event_id: '999' }))).toBe(
@@ -530,6 +536,24 @@ describe('alert rules: security classification drives tier and scope', () => {
     expect(code(await preview(e, 'admin_acknowledge_alert', { event_id: 'abc' }))).toBe(
       'not_found',
     );
+  });
+
+  it('acknowledging a security-rule event is tier 2 (review F2): 403 without admin:privilege, web approval with it', async () => {
+    const lacking = await ready(T1);
+    const denied = await raw(lacking, 'admin_acknowledge_alert', { confirm: false, event_id: '8' });
+    expect(denied.status).toBe(403);
+
+    const e = await ready(ALL);
+    const p = await previewOk(e, 'admin_acknowledge_alert', { event_id: '8' });
+    expect(p).toMatchObject({ approval_required: true, tier: 2 });
+    expect(
+      code(await apply(e, 'admin_acknowledge_alert', { event_id: '8' }, p.confirm_token)),
+    ).toBe('approval_required');
+    expect(e.h.db.audits('ALERT_ACKNOWLEDGED')).toHaveLength(0);
+    await approveLast(e);
+    const done = await apply(e, 'admin_acknowledge_alert', { event_id: '8' }, p.confirm_token);
+    expect(done.structured).toMatchObject({ status: 'applied' });
+    expect(e.h.db.audits('ALERT_ACKNOWLEDGED')).toHaveLength(1);
   });
 
   it('a malformed or unknown rule id is not_found, never an internal error', async () => {
@@ -602,27 +626,34 @@ describe('confirmation integrity', () => {
     expect(row(e, 'user', (r) => r.id === USER_B).orgRole).toBe('MEMBER');
   });
 
-  it('rolls back a classification mismatch: a tier-2 result on a token without admin:privilege throws', () => {
-    const ctx = { principal: { channel: { scopes: new Set(['admin:write']) } } };
-    expect(() => assertTierHeld(ctx as unknown as ToolCtx, 2)).toThrow(
+  it('rolls back a classification mismatch: a tier-2 result needs the scope AND a consumed tier-2 approval (review F5)', () => {
+    const mk = (scopes: string[], consumedTier: 1 | 2 | null) =>
+      ({ consumedTier, principal: { channel: { scopes: new Set(scopes) } } }) as unknown as ToolCtx;
+    // no scope
+    expect(() => assertTierHeld(mk(['admin:write'], 2), 2)).toThrow(
       'This change needs step-up approval.',
     );
-    expect(() => assertTierHeld(ctx as unknown as ToolCtx, 1)).not.toThrow();
-    const priv = { principal: { channel: { scopes: new Set(['admin:privilege']) } } };
-    expect(() => assertTierHeld(priv as unknown as ToolCtx, 2)).not.toThrow();
+    // scope held, but the consumed confirmation was only tier 1 (an unapproved token)
+    expect(() => assertTierHeld(mk(['admin:privilege'], 1), 2)).toThrow(
+      'This change needs step-up approval.',
+    );
+    expect(() => assertTierHeld(mk(['admin:privilege'], null), 2)).toThrow();
+    expect(() => assertTierHeld(mk(['admin:write'], 1), 1)).not.toThrow();
+    expect(() => assertTierHeld(mk(['admin:privilege'], 2), 2)).not.toThrow();
   });
 });
 
 // ── channels ─────────────────────────────────────────────────────────────────
 
 describe('alert channels (outbound data sinks)', () => {
-  it('adds an email channel only with step-up approval, masked in the preview, audited', async () => {
+  it('adds an email channel only with step-up approval, full address in the preview, audited', async () => {
     const e = await ready(ALL);
     const args = { target: 'secret.person@example.net', type: 'email' };
     const p = await previewOk(e, 'admin_add_alert_channel', args);
     expect(p).toMatchObject({ approval_required: true, tier: 2 });
-    expect(JSON.stringify(p.diff)).toContain('*@example.net');
-    expect(JSON.stringify(p.diff)).not.toContain('secret.person');
+    // The approver sees the full address and that the destination is new (review F3).
+    expect(JSON.stringify(p.diff)).toContain('secret.person@example.net');
+    expect(p.will_change).toContain('NEW alert destination');
     expect(code(await apply(e, 'admin_add_alert_channel', args, p.confirm_token))).toBe(
       'approval_required',
     );
@@ -673,14 +704,19 @@ describe('alert channels (outbound data sinks)', () => {
     expect(e.h.db.rows('oAuthConfirmation')).toHaveLength(0);
   });
 
-  it('enabling a channel is tier 2 (403 without admin:privilege); disabling is tier 1', async () => {
+  it('enabling AND disabling a channel are tier 2 (403 without admin:privilege)', async () => {
     const lacking = await ready(T1);
-    const denied = await raw(lacking, 'admin_set_alert_channel_enabled', {
-      channel_id: C_EMAIL,
-      confirm: false,
-      enabled: true,
-    });
-    expect(denied.status).toBe(403);
+    for (const [channel, enabled] of [
+      [C_EMAIL, true],
+      [C_ON, false],
+    ] as const) {
+      const denied = await raw(lacking, 'admin_set_alert_channel_enabled', {
+        channel_id: channel,
+        confirm: false,
+        enabled,
+      });
+      expect(denied.status).toBe(403);
+    }
 
     const e = await ready(ALL);
     const on = await flow(e, 'admin_set_alert_channel_enabled', {
@@ -691,14 +727,48 @@ describe('alert channels (outbound data sinks)', () => {
     expect(on.res.structured).toMatchObject({ status: 'applied' });
     expect(row(e, 'alertChannelConfig', (r) => r.id === C_EMAIL).enabled).toBe(true);
 
-    const e2 = await ready(T1);
-    const off = await flow(e2, 'admin_set_alert_channel_enabled', {
+    const off = await flow(e, 'admin_set_alert_channel_enabled', {
       channel_id: C_ON,
       enabled: false,
     });
-    expect(off.p).toMatchObject({ approval_required: false, tier: 1 });
+    expect(off.p).toMatchObject({ approval_required: true, tier: 2 });
     expect(off.res.structured).toMatchObject({ status: 'applied' });
-    expect(row(e2, 'alertChannelConfig', (r) => r.id === C_ON).enabled).toBe(false);
+    expect(row(e, 'alertChannelConfig', (r) => r.id === C_ON).enabled).toBe(false);
+  });
+
+  it('shows a Slack sink with workspace/webhook ids, a masked token tail and a stable fingerprint (review F3)', async () => {
+    const e = await ready(ALL);
+    // The token tail is assembled at runtime so no webhook-shaped literal sits in the repo
+    // (push protection flags those, even in fixtures).
+    const tail = ['abcdefgh', 'ijklmnop', 'qrstuvwx'].join('');
+    const mine = `https://hooks.slack.com/services/T0ORGWKSP/B0ORGHOOK/${tail}`;
+    const evil = `https://hooks.slack.com/services/T0ATTACKER/B0EVILHOOK/${tail}`;
+    const pMine = await previewOk(e, 'admin_add_alert_channel', {
+      target: mine,
+      type: 'slack_webhook',
+    });
+    const pEvil = await previewOk(e, 'admin_add_alert_channel', {
+      target: evil,
+      type: 'slack_webhook',
+    });
+    const a = JSON.stringify(pMine.diff);
+    const b = JSON.stringify(pEvil.diff);
+    expect(a).toContain('hooks.slack.com/services/T0ORGWKSP/B0ORGHOOK/');
+    expect(b).toContain('hooks.slack.com/services/T0ATTACKER/B0EVILHOOK/');
+    expect(a).not.toContain('abcdefghijklmnopqrstuvwx');
+    expect(a).toMatch(/fingerprint [0-9a-f]{8}/);
+    expect(a.match(/fingerprint ([0-9a-f]{8})/)?.[1]).not.toBe(
+      b.match(/fingerprint ([0-9a-f]{8})/)?.[1],
+    );
+    expect(pMine.will_change).toContain('NEW alert destination');
+    // stable: the same URL yields the same fingerprint
+    const again = await previewOk(e, 'admin_add_alert_channel', {
+      target: mine,
+      type: 'slack_webhook',
+    });
+    expect(JSON.stringify(again.diff).match(/fingerprint ([0-9a-f]{8})/)?.[1]).toBe(
+      a.match(/fingerprint ([0-9a-f]{8})/)?.[1],
+    );
   });
 
   it('refuses to re-arm a legacy webhook channel even after approval (mcp sink policy)', async () => {
@@ -772,6 +842,26 @@ describe('jobs', () => {
       row(e, 'jobConfig', (r) => r.jobName === 'sweep-retention').runRequestedAt,
     ).toBeInstanceOf(Date);
     expect(e.h.db.audits('ADMIN_JOB_TRIGGERED')).toHaveLength(1);
+  });
+
+  it('evaluate-alerts (the only evaluator of security rules) is tier 2 for disable, reschedule and run (review F2)', async () => {
+    const lacking = await ready(T1);
+    for (const [tool, args] of [
+      ['admin_update_job_config', { enabled: false, job: 'evaluate-alerts' }],
+      ['admin_update_job_config', { job: 'evaluate-alerts', run_hour_utc: 4 }],
+      ['admin_trigger_job', { job: 'evaluate-alerts' }],
+    ] as const) {
+      const res = await raw(lacking, tool, { ...args, confirm: false });
+      expect(res.status, JSON.stringify(args)).toBe(403);
+    }
+    const e = await ready(ALL);
+    const off = await flow(e, 'admin_update_job_config', {
+      enabled: false,
+      job: 'evaluate-alerts',
+    });
+    expect(off.p).toMatchObject({ approval_required: true, tier: 2 });
+    expect(off.res.structured).toMatchObject({ status: 'applied' });
+    expect(row(e, 'jobConfig', (r) => r.jobName === 'evaluate-alerts').enabled).toBe(false);
   });
 
   it('triggers a normal job at tier 1', async () => {

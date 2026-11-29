@@ -254,9 +254,9 @@ describe('me_get_session_transcript', () => {
   });
 
   it('is limited by the transcript byte rate class', async () => {
-    // Each call reserves up to 64 KiB before it reads; a 100 KB budget allows one in flight.
+    // Each call reserves up to two 64 KiB copies before it reads; a 200 KB budget allows one in flight.
     const { h, sessionId, token } = await setup(USER_A, {
-      mcp_rate_transcript_bytes_per_10min_user: 100_000,
+      mcp_rate_transcript_bytes_per_10min_user: 200_000,
     });
     const args = { max_bytes: 65_536, session_id: SESSION };
     const first = await h.call(token, sessionId, 'me_get_session_transcript', args);

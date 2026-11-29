@@ -31,11 +31,21 @@ export const CONFIGURABLE_JOBS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The only evaluator of alert rules (including `secret_exposure`); the scheduler skips it
+ * when disabled, so turning it off or moving its schedule switches security alerting off.
+ */
+export const ALERT_EVALUATION_JOB = 'evaluate-alerts';
+
+/**
  * Jobs whose schedule is a privilege decision: enabling `judge-sessions` starts
  * paid model reads of developer transcripts; touching `sweep-retention` can stop
  * transcripts ageing out.
  */
-export const SENSITIVE_JOBS: ReadonlySet<string> = new Set(['judge-sessions', 'sweep-retention']);
+export const SENSITIVE_JOBS: ReadonlySet<string> = new Set([
+  'judge-sessions',
+  'sweep-retention',
+  ALERT_EVALUATION_JOB,
+]);
 
 export type JobMutation =
   | { kind: 'config'; jobName: string; enabled: boolean; wasEnabled?: boolean | undefined }
@@ -45,9 +55,14 @@ export type JobMutation =
  * Approval tier on mcp. Tier 2: newly enabling `judge-sessions` (paid model
  * reads of transcripts), disabling `sweep-retention`, or triggering a
  * `sweep-retention` run (it deletes data). Rescheduling an already-enabled
- * `judge-sessions` and every other job is tier 1.
+ * `judge-sessions` and every other job is tier 1. `evaluate-alerts`: every change and
+ * every run is tier 2 (it is what delivers security alerts).
  */
 export function classifyJobMutation(m: JobMutation): 1 | 2 {
+  // Any change to, or manual run of, the alert evaluator is tier 2 (review F2).
+  if (m.jobName === ALERT_EVALUATION_JOB) {
+    return 2;
+  }
   if (m.kind === 'trigger') {
     return m.jobName === 'sweep-retention' ? 2 : 1;
   }

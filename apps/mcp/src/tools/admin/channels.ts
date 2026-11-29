@@ -22,14 +22,16 @@ import {
 import {
   applied,
   assertTierHeld,
+  describeTarget,
   entry,
-  maskTarget,
+  lockRows,
   notFound,
   text,
   uuidOrNotFound,
 } from './shared';
 
 async function loadChannel(ctx: ToolCtx, channelId: string) {
+  await lockRows(ctx, 'alert_channel_config', [uuidOrNotFound(channelId)]);
   const row = await ctx.db.alertChannelConfig.findUnique({
     where: { id: uuidOrNotFound(channelId) },
   });
@@ -91,10 +93,11 @@ const add = defineTool(
         beforeHash: null,
         diff: [
           entry('channel_type', null, text(input.type)),
-          entry('target', null, text(maskTarget(input.type, value))),
+          entry('target', null, text(await describeTarget(input.type, value))),
           entry('enabled', null, true),
         ],
-        will_change: 'Add an alert channel that will receive alert notifications',
+        will_change:
+          'Add a NEW alert destination that will receive alert notifications from the org (check the fingerprint against the destination you expect)',
       };
     },
   },
@@ -118,21 +121,21 @@ const setEnabled = defineTool(
     },
     async preview(ctx, input) {
       const row = await loadChannel(ctx, input.channel_id);
+      const shown = await describeTarget(
+        row.channelType,
+        channelTarget(row.channelType, row.config),
+      );
       return {
         beforeHash: await hashBeforeImage(channelState(row)),
         diff: [
           entry('channel_type', text(row.channelType), text(row.channelType)),
-          entry(
-            'target',
-            text(maskTarget(row.channelType, channelTarget(row.channelType, row.config))),
-            text(maskTarget(row.channelType, channelTarget(row.channelType, row.config))),
-          ),
+          entry('target', text(shown), text(shown)),
           entry('enabled', row.enabled, input.enabled),
         ],
         targets: [row.id],
         will_change: input.enabled
           ? 'Enable this alert channel (its stored target is validated again)'
-          : 'Disable this alert channel',
+          : 'Disable this alert channel (alert delivery to this destination stops)',
       };
     },
   },
@@ -151,15 +154,15 @@ const remove = defineTool(
     },
     async preview(ctx, input) {
       const row = await loadChannel(ctx, input.channel_id);
+      const shown = await describeTarget(
+        row.channelType,
+        channelTarget(row.channelType, row.config),
+      );
       return {
         beforeHash: await hashBeforeImage(channelState(row)),
         diff: [
           entry('channel_type', text(row.channelType), null),
-          entry(
-            'target',
-            text(maskTarget(row.channelType, channelTarget(row.channelType, row.config))),
-            null,
-          ),
+          entry('target', text(shown), null),
         ],
         targets: [row.id],
         will_change: 'Delete this alert channel',

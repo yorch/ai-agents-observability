@@ -19,7 +19,7 @@ const EXPECTED: Record<string, string> = {
   admin_delete_alert_channel: 'admin|admin:privilege|2|ALERT_CHANNEL_CHANGED',
   admin_get_settings: 'admin|admin:read|1|-',
   admin_revoke_grant: 'admin|admin:privilege|2|GRANT_REVOKED',
-  admin_set_alert_channel_enabled: 'admin|admin:write|1|ALERT_CHANNEL_CHANGED',
+  admin_set_alert_channel_enabled: 'admin|admin:privilege|2|ALERT_CHANNEL_CHANGED',
   admin_set_alert_rule_enabled: 'admin|admin:write|1|ALERT_RULE_CHANGED',
   admin_set_model_policy: 'admin|admin:write|1|MODEL_POLICY_CHANGED',
   admin_set_org_role: 'admin|admin:privilege|2|ROLE_GRANT',
@@ -414,7 +414,13 @@ const BRANCHES: Branch[] = [
     2,
     ['admin:privilege', 'admin:write'],
   ],
-  ['admin_trigger_job', { ...confirm, job: 'evaluate-alerts' }, undefined, 1, ['admin:write']],
+  [
+    'admin_trigger_job',
+    { ...confirm, job: 'evaluate-alerts' },
+    undefined,
+    2,
+    ['admin:privilege', 'admin:write'],
+  ],
   [
     'admin_trigger_job',
     { ...confirm, job: 'judge-sessions' },
@@ -422,16 +428,32 @@ const BRANCHES: Branch[] = [
     2,
     ['admin:privilege', 'admin:write'],
   ],
+  // evaluate-alerts is the only evaluator of security rules (review F2): tier 2 for any change.
   [
-    'admin_set_alert_channel_enabled',
-    { ...confirm, channel_id: 'c', enabled: false },
+    'admin_update_job_config',
+    { ...confirm, job: 'evaluate-alerts' },
     undefined,
+    2,
+    ['admin:privilege', 'admin:write'],
+  ],
+  [
+    'admin_acknowledge_alert',
+    { ...confirm, event_id: '7' },
+    { securityRule: false },
     1,
     ['admin:write'],
   ],
   [
-    'admin_set_alert_channel_enabled',
-    { ...confirm, channel_id: 'c', enabled: true },
+    'admin_acknowledge_alert',
+    { ...confirm, event_id: '7' },
+    { securityRule: true },
+    2,
+    ['admin:privilege', 'admin:write'],
+  ],
+  // Fail closed: an event whose rule type was not resolved is treated as a security one.
+  [
+    'admin_acknowledge_alert',
+    { ...confirm, event_id: '7' },
     undefined,
     2,
     ['admin:privilege', 'admin:write'],
@@ -469,7 +491,12 @@ describe('scopesFor / tierFor', () => {
   });
 
   it('classifies the sensitive jobs', () => {
-    expect([...SENSITIVE_JOBS].sort()).toEqual(['judge-sessions', 'sweep-retention']);
+    expect([...SENSITIVE_JOBS].sort()).toEqual([
+      'evaluate-alerts',
+      'judge-sessions',
+      'sweep-retention',
+    ]);
+    expect(isSensitiveJob('evaluate-alerts')).toBe(true);
     expect(isSensitiveJob('judge-sessions')).toBe(true);
     expect(isSensitiveJob('sync-teams')).toBe(false);
   });

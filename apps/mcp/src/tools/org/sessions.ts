@@ -340,6 +340,11 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
 
 // ── org_search_transcripts ───────────────────────────────────────────────────
 
+/**
+ * Daily transcript-search cap. SINGLE-REPLICA ASSUMPTION (review F12): this counter is
+ * per process and resets on restart; apps/mcp runs one replica. Persisting it needs a table
+ * and is deferred; the per-10-minute transcript byte budget is the other bound.
+ */
 const DAILY_CAP = 200;
 const dailyCalls = new Map<string, number>();
 
