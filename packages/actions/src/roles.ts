@@ -33,10 +33,21 @@ const ROLE_OK: Record<OrgRoleNeed | 'any', (role: OrgRole) => boolean> = {
 };
 
 /**
- * F8: re-read the actor's role INSIDE the write transaction, under `FOR SHARE`,
- * so a demotion or deactivation that lands while a form (or an mcp elicitation)
- * was open cannot be outrun. Throws `ActionFailure('forbidden')` (rolling the
- * transaction back) when the actor no longer qualifies. Returns the live role.
+ * F8: re-read the actor's role INSIDE the write transaction, under
+ * `FOR NO KEY UPDATE`, so a demotion or deactivation that lands while a form (or
+ * an mcp elicitation) was open cannot be outrun. Throws
+ * `ActionFailure('forbidden')` (rolling the transaction back) when the actor no
+ * longer qualifies. Returns the live role.
+ *
+ * Why NO KEY UPDATE and not SHARE (REVIEW-db B2): a write transaction that takes
+ * `FOR SHARE` on the actor row and later updates that same row (or locks it
+ * `FOR NO KEY UPDATE` via {@link lockActiveAdmins}) is a lock UPGRADE, and two
+ * such transactions deadlock deterministically (4 parallel `updateProfile` calls by
+ * one user: 60 of 80 died with 40P01). Taking the strongest mode the transaction
+ * will need ONCE, first, makes same-user writes queue instead. It is compatible
+ * with the `FOR KEY SHARE` that audit/grant foreign-key inserts take on `users`.
+ * It is re-entrant, so a caller that already holds the row (the MCP pipeline's
+ * `assertLiveInTx`) pays nothing.
  */
 export async function lockActor(
   tx: Tx,
@@ -45,12 +56,50 @@ export async function lockActor(
 ): Promise<OrgRole> {
   const rows = await tx.$queryRaw<LiveRow[]>`
     SELECT org_role AS "orgRole", deactivated_at AS "deactivatedAt"
-    FROM users WHERE id = ${ctx.actor.userId}::uuid FOR SHARE`;
+    FROM users WHERE id = ${ctx.actor.userId}::uuid FOR NO KEY UPDATE`;
   const row = rows[0];
   if (!row || row.deactivatedAt !== null || !ROLE_OK[need](row.orgRole)) {
     throw new ActionFailure('forbidden', 'Not permitted.');
   }
   return row.orgRole;
+}
+
+/**
+ * True for a Postgres deadlock (40P01), serialization failure (40001) or Prisma's
+ * write-conflict code (P2034): the whole interactive transaction was rolled back
+ * and is safe to run again.
+ */
+export function isRetryableTxError(err: unknown): boolean {
+  const e = err as {
+    code?: unknown;
+    meta?: { code?: unknown; message?: unknown };
+    message?: unknown;
+  };
+  if (e?.code === 'P2034' || e?.code === '40P01' || e?.code === '40001') {
+    return true;
+  }
+  const pg = e?.meta?.code;
+  if (pg === '40P01' || pg === '40001') {
+    return true;
+  }
+  const text = `${String(e?.message ?? '')} ${String(e?.meta?.message ?? '')}`;
+  return /deadlock detected/i.test(text);
+}
+
+/**
+ * Backstop for B2: run an interactive transaction, retrying the WHOLE thing once if
+ * it lost a deadlock / serialization race. Consistent lock ordering is the fix; this
+ * only keeps a residual lost race from surfacing as a 500.
+ */
+export async function withTxRetry<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (!isRetryableTxError(err)) {
+      throw err;
+    }
+    return run();
+  }
 }
 
 /** Runs `fn` in a transaction; an `ActionFailure` thrown inside rolls back and becomes an outcome. */
@@ -59,7 +108,7 @@ export async function inTransaction<T>(
   fn: (tx: Tx) => Promise<ActionOutcome<T>>,
 ): Promise<ActionOutcome<T>> {
   try {
-    return await ctx.db.$transaction((tx) => fn(tx));
+    return await withTxRetry(() => ctx.db.$transaction((tx) => fn(tx)));
   } catch (err) {
     return outcomeFromThrown(err);
   }
@@ -68,7 +117,7 @@ export async function inTransaction<T>(
 /**
  * F7: a "me" write. Same shape as {@link inTransaction}, but the first statement
  * is the locked live-actor check (`lockActor(..., 'any')`: active, not
- * deactivated, `FOR SHARE`), so a deactivation that commits mid-request cannot
+ * deactivated, `FOR NO KEY UPDATE`), so a deactivation that commits mid-request cannot
  * be outrun. `db` is explicit because some writes use the all-runs client.
  */
 export async function liveTx<T>(
@@ -78,12 +127,14 @@ export async function liveTx<T>(
   options?: { timeoutMs?: number },
 ): Promise<ActionOutcome<T>> {
   try {
-    return await db.$transaction(
-      async (tx) => {
-        await lockActor(tx, ctx, 'any');
-        return fn(tx);
-      },
-      options?.timeoutMs ? { timeout: options.timeoutMs } : undefined,
+    return await withTxRetry(() =>
+      db.$transaction(
+        async (tx) => {
+          await lockActor(tx, ctx, 'any');
+          return fn(tx);
+        },
+        options?.timeoutMs ? { timeout: options.timeoutMs } : undefined,
+      ),
     );
   } catch (err) {
     return outcomeFromThrown(err);

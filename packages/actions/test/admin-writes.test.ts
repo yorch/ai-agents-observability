@@ -18,7 +18,7 @@ import {
 type Row = Record<string, unknown>;
 
 type Opts = {
-  /** Live role row for the FOR SHARE actor read; null = no such user. */
+  /** Live role row for the FOR NO KEY UPDATE actor read; null = no such user. */
   actor?: { orgRole: string; deactivatedAt?: Date | null } | null;
   /** Rows returned by the admin FOR UPDATE lock. */
   admins?: { id: string }[];
@@ -42,7 +42,11 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
       if (sql.includes("org_role = 'ORG_ADMIN'")) {
         return opts.admins ?? [{ id: ACTOR }];
       }
-      if (sql.includes('WHERE id =') && sql.includes('FOR NO KEY UPDATE')) {
+      if (
+        sql.includes('WHERE id =') &&
+        sql.includes('FOR NO KEY UPDATE') &&
+        !sql.includes('deactivated_at')
+      ) {
         return opts.target === null ? [] : [opts.target ?? { orgRole: 'MEMBER' }];
       }
       const a = opts.actor === undefined ? { orgRole: 'ORG_ADMIN' } : opts.actor;
@@ -87,7 +91,7 @@ describe('live in-transaction role re-check (F8)', () => {
     expect(r).toMatchObject({ code: 'forbidden', ok: false });
     expect(h.tx.accessGrant.updateMany).not.toHaveBeenCalled();
     expect(h.audits).toHaveLength(0);
-    expect(h.calls[0]).toContain('FOR SHARE');
+    expect(h.calls[0]).toContain('FOR NO KEY UPDATE');
   });
 
   it('refuses a deactivated actor', async () => {

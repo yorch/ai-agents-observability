@@ -177,13 +177,38 @@ export async function makeMcpHarness(
   });
   const logger = createLogger({ destination: sink, level: 'debug' });
 
-  // `SELECT ... FOR SHARE` on users, answered from the fake table.
+  // The raw reads of assertLiveInTx, answered from the fake tables by SQL text:
+  // the user probe / lock, the ordered admin-set lock, and the token-row lock.
   (db as unknown as { $queryRaw: unknown }).$queryRaw = async (
-    _strings: TemplateStringsArray,
-    id: string,
+    strings: TemplateStringsArray,
+    ...values: unknown[]
   ) => {
-    const u = db.rows('user').find((r) => r.id === id);
-    return u ? [{ deactivated_at: u.deactivatedAt ?? null, org_role: u.orgRole }] : [];
+    const sql = strings.join('?');
+    if (sql.includes('FROM oauth_tokens')) {
+      const t = db.rows('oAuthToken').find((r) => r.id === values[0]);
+      return t
+        ? [
+            {
+              client_id: t.clientId,
+              family_id: t.familyId,
+              kind: t.kind,
+              revoked_at: t.revokedAt ?? null,
+              user_id: t.userId,
+            },
+          ]
+        : [];
+    }
+    if (sql.includes('ORDER BY id')) {
+      return db
+        .rows('user')
+        .filter((r) => r.orgRole === 'ORG_ADMIN' && !r.deactivatedAt)
+        .map((r) => ({ id: r.id }));
+    }
+    if (sql.includes('FROM users')) {
+      const u = db.rows('user').find((r) => r.id === values[0]);
+      return u ? [{ deactivated_at: u.deactivatedAt ?? null, org_role: u.orgRole }] : [];
+    }
+    return [];
   };
 
   const sessions = new SessionStore({ ...opts.sessionOpts, now: () => clock.now.getTime() });

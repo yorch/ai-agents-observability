@@ -43,11 +43,14 @@ export async function revokeAllForUser(
   now: Date = new Date(),
 ): Promise<{ tokens: number; consents: number }> {
   return inTx(db, async (tx) => {
-    const tokens = await revokeAllUserTokens(tx, userId, reason, now);
+    // Consents FIRST: a code exchange holds its consent row FOR SHARE until it commits
+    // (REVIEW-db M1), so this UPDATE waits for an in-flight mint and the token
+    // statement below then sees, and revokes, what it minted.
     const consents = await tx.oAuthConsent.updateMany({
       data: { revokedAt: now },
       where: { revokedAt: null, userId },
     });
+    const tokens = await revokeAllUserTokens(tx, userId, reason, now);
     return { consents: consents.count, tokens };
   });
 }
@@ -73,12 +76,13 @@ export async function disableClient(
     if (!exists) {
       return false;
     }
-    await tx.oAuthToken.updateMany({
-      data: { revokedAt: now, revokedReason: 'client_disabled' },
-      where: { clientId, revokedAt: null },
-    });
+    // Consents before tokens, as in revokeAllForUser (M1).
     await tx.oAuthConsent.updateMany({
       data: { revokedAt: now },
+      where: { clientId, revokedAt: null },
+    });
+    await tx.oAuthToken.updateMany({
+      data: { revokedAt: now, revokedReason: 'client_disabled' },
       where: { clientId, revokedAt: null },
     });
     return true;

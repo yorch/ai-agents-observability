@@ -243,7 +243,11 @@ export async function consumeConfirmation(
       expiresAt: { gt: now },
       familyId: input.familyId,
       // A row bound to a session only matches that session; an unbound row matches any.
-      OR: [{ mcpSessionId: null }, { mcpSessionId: input.mcpSessionId ?? '\u0000no-session' }],
+      // No session id -> only unbound rows. (Never bind a sentinel string: a NUL byte is
+      // rejected by Postgres with 22021.)
+      OR: input.mcpSessionId
+        ? [{ mcpSessionId: null }, { mcpSessionId: input.mcpSessionId }]
+        : [{ mcpSessionId: null }],
       tokenHash,
       tool: input.tool,
       userId: input.userId,

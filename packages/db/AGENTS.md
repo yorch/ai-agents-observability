@@ -98,6 +98,51 @@ directory runs exactly once on every fresh and every upgraded database, and
   text guard. One `ADD VALUE IF NOT EXISTS` and nothing else: the template for a
   future enum-only change.
 
+- Third user: `20261130000000_oauth_fk_indexes` (REVIEW-db B1/M5): `client_id`
+  indexes on the OAuth child tables (all `ON DELETE CASCADE` from `oauth_clients`;
+  without them every deleted client scanned each child table and OAuth GC wedged),
+  plus `oauth_authorization_codes(user_id)`. Index-only, `CREATE INDEX IF NOT EXISTS`,
+  and it starts with `SET LOCAL lock_timeout`/`statement_timeout` (see below).
+  `test/oauth-fk-indexes-migration.test.ts` is its text guard; `oauth-migration.test.ts`
+  (e) re-applies it and proves it fails fast behind a writer.
+
+### Applied migrations are pinned (REVIEW-db M4)
+
+`test/migration-checksums.test.ts` compares the sha256 of every
+`prisma/migrations/*/migration.sql` with `test/fixtures/migration-checksums.json`. Editing
+an applied directory (which Prisma silently ignores on upgraded databases, and which
+`migrate diff` does not catch because the schema then matches) now fails the test. A
+**new** directory fails it too until you pin it, on purpose, in the same diff:
+
+```bash
+bun run packages/db/scripts/update-migration-checksums.ts
+```
+
+If that changes an EXISTING entry, you edited an applied migration: revert it and put
+the change in a new directory.
+
+### Upgrade locking (REVIEW-db M5)
+
+`prisma migrate deploy` runs each directory in one transaction, and `migrations-runner`
+runs **before** the services are recreated, so the old `web`/`ingest`/`mcp` are still
+writing. New directories that take table locks (index builds, FK adds, `ALTER TABLE`)
+must begin with `SET LOCAL lock_timeout = '10s'` (and a `statement_timeout`), so an
+upgrade fails fast instead of queueing behind a long writer and, in turn, queueing every
+later writer behind itself. `20261130000000_oauth_fk_indexes` does this. A failed
+attempt rolls back and Prisma records it as failed; later deploys then refuse with
+**P3009** until a human runs:
+
+```bash
+prisma migrate resolve --rolled-back <directory>   # then re-run migrations-runner
+```
+
+Hardened migrations are safe to retry. Operator guidance (for `docs/deploy/mcp.md` and
+`docs/deploy/release-process.md`): for a release that adds the MCP tables, stop or scale
+to zero `web`, `ingest` and `mcp` before running the runner, or retry after the
+`P3009` recovery above. The already-shipped `20261128000000_mcp_oauth` has no
+`lock_timeout` and cannot be edited (M4); it takes `SHARE ROW EXCLUSIVE` on `users` and
+`audit_log` for the length of its transaction, so quiesce writers for that one.
+
 The reset procedure below is still the way to reset **your local database**, but
 a local database that already ran `db:deploy` does not need it for a change made
 as a new directory: `bun run db:deploy` applies the new directory.

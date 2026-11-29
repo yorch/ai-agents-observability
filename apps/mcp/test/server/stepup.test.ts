@@ -360,9 +360,14 @@ describe('tier-2 writes need out-of-band web approval', () => {
       userId: USER_A,
     });
     // The demotion commits after the request was authenticated but before the row lock.
-    (h.db as unknown as { $queryRaw: unknown }).$queryRaw = async () => [
-      { deactivated_at: null, org_role: 'MEMBER' },
-    ];
+    const rawDb = h.db as unknown as {
+      $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => Promise<unknown>;
+    };
+    const original = rawDb.$queryRaw;
+    rawDb.$queryRaw = async (strings, ...values) =>
+      strings.join('?').includes('FROM users')
+        ? [{ deactivated_at: null, org_role: 'MEMBER' }]
+        : original(strings, ...values);
     const res = await apply(h, token, sessionId, p.confirm_token, 'test_admin_write', 'priv');
     expect(res.errorBody?.error.code).toBe('forbidden');
     expect(store.applied).toEqual([]);

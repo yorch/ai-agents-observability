@@ -12,7 +12,7 @@ export function makeDb(
   role: { orgRole: string; deactivatedAt?: Date | null } | null = { orgRole: 'ORG_ADMIN' },
 ) {
   const db: MockDb = {
-    // The locked live-actor read (`lockActor`: SELECT ... FOR SHARE). Records its
+    // The locked live-actor read (`lockActor`: SELECT ... FOR NO KEY UPDATE). Records its
     // SQL text so tests can assert the lock is taken.
     $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
       db.lockSql.push(strings.join('?').replace(/\s+/g, ' ').trim());

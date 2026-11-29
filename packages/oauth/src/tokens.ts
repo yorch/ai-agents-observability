@@ -69,7 +69,13 @@ export async function isFamilyRevoked(tx: DbOrTx, familyId: string): Promise<boo
     select: { id: true },
     where: {
       familyId,
-      NOT: [{ revokedReason: ACCESS_REVOKED_REASON }, { revokedReason: RACE_LOSER_REASON }],
+      // A row revoked with NO reason still counts as a family revocation (a future
+      // revokedAt-only writer must not silently stop killing the family): SQL's
+      // NOT IN would drop NULLs, so say so explicitly.
+      OR: [
+        { revokedReason: null },
+        { revokedReason: { notIn: [ACCESS_REVOKED_REASON, RACE_LOSER_REASON] } },
+      ],
       revokedAt: { not: null },
     },
   });
@@ -144,7 +150,16 @@ async function mintPair(
       userId: input.userId,
     },
   });
-  await tx.oAuthClient.update({ data: { lastUsedAt: now }, where: { id: input.clientId } });
+  // Throttled (REVIEW-db m3): an unconditional UPDATE here makes every mint for one
+  // client serialise on its row lock until commit. `lastUsedAt` also gates idle-client
+  // GC, which needs only day-level precision, so touch it at most every 5 minutes.
+  await tx.oAuthClient.updateMany({
+    data: { lastUsedAt: now },
+    where: {
+      id: input.clientId,
+      OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: new Date(now.getTime() - 5 * 60_000) } }],
+    },
+  });
 
   return {
     access_token: signed.token,
@@ -236,6 +251,14 @@ async function assertUserAndConsentActive(
   if (!user || user.deactivatedAt) {
     return 'user is not active';
   }
+  // M1: take the consent row FOR SHARE BEFORE reading it and keep it until this
+  // transaction commits. A concurrent `revokeConsent` (UPDATE oauth_consents) then
+  // either committed first (the read below sees it) or waits for this mint to commit,
+  // after which its token revocation statement sees, and kills, the tokens minted here.
+  await tx.$queryRaw`
+    SELECT 1 FROM oauth_consents
+     WHERE user_id = ${userId}::uuid AND client_id = ${clientId}::uuid
+       FOR SHARE`;
   const consent = await tx.oAuthConsent.findUnique({
     select: { revokedAt: true },
     where: { userId_clientId: { clientId, userId } },
@@ -493,7 +516,11 @@ export async function refreshTokens(
       return reuse('child_already_used');
     }
     const accessRows = await tx.oAuthToken.findMany({
-      where: { kind: 'ACCESS', parentId: { in: children.map((c) => c.id) } },
+      where: {
+        familyId: row.familyId,
+        kind: 'ACCESS',
+        parentId: { in: children.map((c) => c.id) },
+      },
     });
     if (accessRows.some((a) => a.lastUsedAt || a.revokedAt)) {
       return reuse('child_access_already_used');

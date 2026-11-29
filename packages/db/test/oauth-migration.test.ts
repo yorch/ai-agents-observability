@@ -164,16 +164,22 @@ const EXPECTED: string[] = [
   'constraint oauth_tokens oauth_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE',
   'index audit_log_context CREATE INDEX audit_log_context_client_id_idx ON public.audit_log_context USING btree (client_id)',
   'index audit_log_context CREATE UNIQUE INDEX audit_log_context_pkey ON public.audit_log_context USING btree (audit_log_id)',
+  'index oauth_authorization_codes CREATE INDEX oauth_authorization_codes_client_id_idx ON public.oauth_authorization_codes USING btree (client_id)',
   'index oauth_authorization_codes CREATE INDEX oauth_authorization_codes_expires_at_idx ON public.oauth_authorization_codes USING btree (expires_at)',
+  'index oauth_authorization_codes CREATE INDEX oauth_authorization_codes_user_id_idx ON public.oauth_authorization_codes USING btree (user_id)',
   'index oauth_authorization_codes CREATE UNIQUE INDEX oauth_authorization_codes_code_hash_key ON public.oauth_authorization_codes USING btree (code_hash)',
   'index oauth_authorization_codes CREATE UNIQUE INDEX oauth_authorization_codes_pkey ON public.oauth_authorization_codes USING btree (id)',
+  'index oauth_authorization_requests CREATE INDEX oauth_authorization_requests_client_id_idx ON public.oauth_authorization_requests USING btree (client_id)',
   'index oauth_authorization_requests CREATE INDEX oauth_authorization_requests_expires_at_idx ON public.oauth_authorization_requests USING btree (expires_at)',
   'index oauth_authorization_requests CREATE UNIQUE INDEX oauth_authorization_requests_pkey ON public.oauth_authorization_requests USING btree (id)',
   'index oauth_clients CREATE UNIQUE INDEX oauth_clients_pkey ON public.oauth_clients USING btree (id)',
+  'index oauth_confirmations CREATE INDEX oauth_confirmations_client_id_idx ON public.oauth_confirmations USING btree (client_id)',
   'index oauth_confirmations CREATE INDEX oauth_confirmations_user_id_expires_at_idx ON public.oauth_confirmations USING btree (user_id, expires_at)',
   'index oauth_confirmations CREATE UNIQUE INDEX oauth_confirmations_pkey ON public.oauth_confirmations USING btree (id)',
   'index oauth_confirmations CREATE UNIQUE INDEX oauth_confirmations_token_hash_key ON public.oauth_confirmations USING btree (token_hash)',
+  'index oauth_consents CREATE INDEX oauth_consents_client_id_idx ON public.oauth_consents USING btree (client_id)',
   'index oauth_consents CREATE UNIQUE INDEX oauth_consents_pkey ON public.oauth_consents USING btree (user_id, client_id)',
+  'index oauth_tokens CREATE INDEX oauth_tokens_client_id_idx ON public.oauth_tokens USING btree (client_id)',
   'index oauth_tokens CREATE INDEX oauth_tokens_expires_at_idx ON public.oauth_tokens USING btree (expires_at)',
   'index oauth_tokens CREATE INDEX oauth_tokens_family_id_idx ON public.oauth_tokens USING btree (family_id)',
   'index oauth_tokens CREATE INDEX oauth_tokens_user_id_revoked_at_idx ON public.oauth_tokens USING btree (user_id, revoked_at)',
@@ -324,6 +330,55 @@ describe.skipIf(!RUN_DB_TESTS)('mcp_oauth migration', () => {
     await db.$executeRawUnsafe(migrationSql());
     expect(await dump(db)).toEqual(EXPECTED);
   });
+
+  it('(e) the fk_indexes migration restores dropped indexes, and fails fast behind a writer lock', async () => {
+    const { url, db } = await newDb('fkidx');
+    await applyAllLayers(url, db);
+    const fkDir = readdirSync(MIGRATIONS_DIR).find((d) => d.endsWith('_oauth_fk_indexes'));
+    const fkSql = readFileSync(join(MIGRATIONS_DIR, fkDir ?? '', 'migration.sql'), 'utf8');
+    for (const idx of [
+      'oauth_tokens_client_id_idx',
+      'oauth_authorization_codes_client_id_idx',
+      'oauth_authorization_codes_user_id_idx',
+      'oauth_authorization_requests_client_id_idx',
+      'oauth_confirmations_client_id_idx',
+      'oauth_consents_client_id_idx',
+    ]) {
+      await db.$executeRawUnsafe(`DROP INDEX "${idx}"`);
+    }
+    expect(await dump(db)).not.toEqual(EXPECTED);
+    await db.$executeRawUnsafe(fkSql);
+    expect(await dump(db)).toEqual(EXPECTED);
+
+    // M5: behind a long writer the migration must fail within its lock_timeout
+    // (shortened here) instead of waiting indefinitely.
+    await db.$executeRawUnsafe('DROP INDEX "oauth_tokens_client_id_idx"');
+    const holder = createClient(url);
+    clients.push(holder);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const locked = new Promise<void>((resolveLocked) => {
+      holder
+        .$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe('LOCK TABLE oauth_tokens IN ACCESS EXCLUSIVE MODE');
+            resolveLocked();
+            await held;
+          },
+          { timeout: 60_000 },
+        )
+        .catch(() => undefined);
+    });
+    await locked;
+    const started = Date.now();
+    const quick = fkSql.replace("lock_timeout = '10s'", "lock_timeout = '500ms'");
+    expect(quick).not.toBe(fkSql);
+    await expect(db.$executeRawUnsafe(quick)).rejects.toThrow(/lock timeout|55P03/i);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    release();
+  }, 60_000);
 
   it('(d) prisma migrate diff from the migrations to schema.prisma is empty', async () => {
     const { url } = await newDb('diff');

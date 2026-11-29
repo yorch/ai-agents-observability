@@ -17,6 +17,7 @@ import {
   createConfirmation,
   hashCanonicalArgs,
 } from '../src/confirmations';
+import { revokeConsent } from '../src/consent';
 import { sha256Base64Url } from '../src/crypto';
 import { OAuthError } from '../src/errors';
 import {
@@ -290,4 +291,92 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
     );
     expect(winners.filter((r) => r !== null)).toHaveLength(1);
   });
+
+  it('m1: consuming without an mcp session id does not throw (no NUL sentinel) and matches only unbound rows', async () => {
+    const argsHash = await hashCanonicalArgs({ a: 3 });
+    const base = {
+      argsHash,
+      clientId,
+      familyId: crypto.randomUUID(),
+      tool: 'me_update_profile',
+      userId,
+    };
+    const bound = await createConfirmation(db, {
+      ...base,
+      mcpSessionId: 'sess-x',
+      summary: {},
+      tier: 1,
+    });
+    expect(await consumeConfirmation(db, { ...base, token: bound.token })).toBeNull();
+    const unbound = await createConfirmation(db, { ...base, summary: {}, tier: 1 });
+    expect(await consumeConfirmation(db, { ...base, token: unbound.token })).not.toBeNull();
+  });
+
+  // M1 (docs/mcp/REVIEW-db.md): a code exchange racing revokeConsent must never leave
+  // a live access token behind a revoked consent.
+  const liveAccessRows = () =>
+    db.oAuthToken.count({
+      where: { clientId, kind: 'ACCESS', revokedAt: null, userId },
+    });
+
+  it('M1: an exchange that starts behind an in-flight consent revocation mints nothing', async () => {
+    await db.oAuthToken.updateMany({
+      data: { revokedAt: new Date(), revokedReason: 'test_reset' },
+      where: { clientId, userId },
+    });
+    const code = await freshCode();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let revokerHoldsRow: () => void = () => undefined;
+    const holding = new Promise<void>((r) => {
+      revokerHoldsRow = r;
+    });
+    const revoker = db.$transaction(
+      async (tx) => {
+        await tx.oAuthConsent.updateMany({
+          data: { revokedAt: new Date() },
+          where: { clientId, revokedAt: null, userId },
+        });
+        revokerHoldsRow();
+        await gate;
+        await tx.oAuthToken.updateMany({
+          data: { revokedAt: new Date(), revokedReason: 'consent_revoked' },
+          where: { clientId, revokedAt: null, userId },
+        });
+      },
+      { timeout: 30_000 },
+    );
+    await holding;
+    const exchange = settle([redeem(code)]);
+    await new Promise((r) => setTimeout(r, 400)); // the exchange is parked on the row lock
+    release();
+    await revoker;
+    const [res] = await exchange;
+    expect(res?.status).toBe('rejected');
+    expect(await liveAccessRows()).toBe(0);
+  }, 30_000);
+
+  it('M1: exchange racing revokeConsent never leaves a live token (randomised rounds)', async () => {
+    for (let round = 0; round < 12; round++) {
+      await db.oAuthToken.updateMany({
+        data: { revokedAt: new Date(), revokedReason: 'test_reset' },
+        where: { clientId, userId },
+      });
+      const code = await freshCode();
+      const jitter = round % 3 === 0 ? 0 : (round % 3) * 4;
+      await settle([
+        redeem(code),
+        new Promise<void>((r) => setTimeout(r, jitter)).then(() =>
+          revokeConsent(db, { clientId, userId }),
+        ),
+      ] as Promise<unknown>[]);
+      const consent = await db.oAuthConsent.findUniqueOrThrow({
+        where: { userId_clientId: { clientId, userId } },
+      });
+      expect(consent.revokedAt, `round ${round}`).not.toBeNull();
+      expect(await liveAccessRows(), `round ${round}`).toBe(0);
+    }
+  }, 60_000);
 });

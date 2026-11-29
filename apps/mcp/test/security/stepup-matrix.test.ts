@@ -400,7 +400,7 @@ describe.each(TIER2)('tier 2: $name needs out-of-band web approval', (c) => {
     const real = h.db.$queryRaw;
     (h.db as unknown as { $queryRaw: unknown }).$queryRaw = async (...a: unknown[]) => {
       // authentication read the role through the token row; the only `$queryRaw` of a
-      // write request is the in-transaction FOR SHARE lock, so demote just before it
+      // write request is the in-transaction FOR NO KEY UPDATE lock, so demote just before it
       user.orgRole = 'MEMBER';
       return (real as (...x: unknown[]) => Promise<unknown>)(...a);
     };

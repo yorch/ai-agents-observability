@@ -112,6 +112,12 @@ export async function recordConsent(
 ): Promise<void> {
   const now = input.now ?? new Date();
   await inTx(db, async (tx: Tx) => {
+    // Serialise concurrent consents for the same (user, client): without the row lock
+    // both read the same stored scopes and the second upsert drops the first's union.
+    await tx.$queryRaw`
+      SELECT 1 FROM oauth_consents
+       WHERE user_id = ${input.userId}::uuid AND client_id = ${input.clientId}::uuid
+         FOR UPDATE`;
     const existing = await getRememberedConsent(tx, input.userId, input.clientId, now);
     const keep =
       existing && existing.redirectUri === input.redirectUri ? existing.scopes : ([] as Scope[]);

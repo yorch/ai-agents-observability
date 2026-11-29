@@ -3,13 +3,14 @@ import type { Prisma, PrismaClient } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { ActionFailure, type ActionOutcome, actionFail, actionOk, isActionFailure } from './errors';
-import { lockActor } from './roles';
+import { lockActor, withTxRetry } from './roles';
 
 export type Tx = Prisma.TransactionClient;
 
 /**
  * The in-transaction LIVE role re-check (F8/F1): `lockActor(tx, ctx, 'admin')`,
- * i.e. `SELECT ... FOR SHARE`, so a concurrent demotion or deactivation cannot
+ * i.e. `SELECT ... FOR NO KEY UPDATE` (the strongest mode this transaction needs, taken once
+ * and first; see `lockActor`), so a concurrent demotion or deactivation cannot
  * commit between this check and the write. Refusal is `forbidden`.
  */
 export async function assertLiveOrgAdmin(tx: Tx, ctx: Pick<ActionCtx, 'actor'>): Promise<void> {
@@ -44,10 +45,12 @@ export async function adminWrite<T>(
   fn: (tx: Tx) => Promise<T>,
 ): Promise<ActionOutcome<T>> {
   try {
-    const value = await ctx.db.$transaction(async (tx) => {
-      await assertLiveOrgAdmin(tx, ctx);
-      return fn(tx);
-    });
+    const value = await withTxRetry(() =>
+      ctx.db.$transaction(async (tx) => {
+        await assertLiveOrgAdmin(tx, ctx);
+        return fn(tx);
+      }),
+    );
     return actionOk(value);
   } catch (err) {
     if (isActionFailure(err)) {

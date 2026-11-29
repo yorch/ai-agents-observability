@@ -14,6 +14,8 @@ type Where = Record<string, unknown>;
 const RELATIONS: Record<string, Record<string, { table: string; fk: string }>> = {
   oAuthClient: {
     authorizationCodes: { fk: 'clientId', table: 'oAuthAuthorizationCode' },
+    authorizationRequests: { fk: 'clientId', table: 'oAuthAuthorizationRequest' },
+    confirmations: { fk: 'clientId', table: 'oAuthConfirmation' },
     consents: { fk: 'clientId', table: 'oAuthConsent' },
     tokens: { fk: 'clientId', table: 'oAuthToken' },
   },
@@ -329,6 +331,29 @@ export class FakeDb {
   }
 
   $queryRaw = async () => this.rawResult;
+
+  /**
+   * The one raw write the package makes outside `$queryRaw`: the set-based token GC
+   * (`DELETE FROM oauth_tokens ... NOT EXISTS ... LIMIT`). Emulated faithfully:
+   * values are [cutoff, cutoff, limit].
+   */
+  $executeRaw = async (strings: TemplateStringsArray, ...values: unknown[]): Promise<number> => {
+    if (!strings.join('?').includes('DELETE FROM oauth_tokens')) {
+      throw new Error('FakeDb.$executeRaw: unsupported statement');
+    }
+    const cutoff = (values[0] as Date).getTime();
+    const limit = values[2] as number;
+    const tokens = this.rows('oAuthToken');
+    const alive = new Set(
+      tokens.filter((t) => (t.expiresAt as Date).getTime() >= cutoff).map((t) => t.familyId),
+    );
+    const doomed = tokens
+      .filter((t) => (t.expiresAt as Date).getTime() < cutoff && !alive.has(t.familyId))
+      .slice(0, limit);
+    const ids = new Set(doomed.map((t) => t.id));
+    this.tables.oAuthToken = tokens.filter((t) => !ids.has(t.id));
+    return doomed.length;
+  };
 
   // Transactions run one at a time, like row-lock serialisation in Postgres: a
   // second refresh of the same token waits for the first to commit, then sees its

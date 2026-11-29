@@ -967,6 +967,7 @@ model OAuthAuthorizationRequest {
   client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([expiresAt])
+  @@index([clientId])
   @@map("oauth_authorization_requests")
 }
 
@@ -988,6 +989,8 @@ model OAuthAuthorizationCode {
   user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([expiresAt])
+  @@index([clientId])
+  @@index([userId])
   @@map("oauth_authorization_codes")
 }
 
@@ -1015,6 +1018,7 @@ model OAuthToken {
   @@index([familyId])
   @@index([userId, revokedAt])
   @@index([expiresAt])
+  @@index([clientId])
   @@map("oauth_tokens")
 }
 
@@ -1030,6 +1034,7 @@ model OAuthConsent {
   client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@id([userId, clientId])
+  @@index([clientId])
   @@map("oauth_consents")
 }
 
@@ -1056,6 +1061,7 @@ model OAuthConfirmation {
   client OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt])
+  @@index([clientId])
   @@map("oauth_confirmations")
 }
 

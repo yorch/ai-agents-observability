@@ -14,7 +14,9 @@ export type DbOrTx = PrismaClient | Prisma.TransactionClient;
  */
 export async function inTx<T>(db: DbOrTx, fn: (tx: Tx) => Promise<T>): Promise<T> {
   if ('$transaction' in db && typeof db.$transaction === 'function') {
-    return (db as PrismaClient).$transaction((tx) => fn(tx));
+    // Explicit bounds (REVIEW-db m9): Prisma's defaults (2 s wait / 5 s run) turn pool
+    // pressure into `Unable to start a transaction` -> server_error.
+    return (db as PrismaClient).$transaction((tx) => fn(tx), { maxWait: 5_000, timeout: 10_000 });
   }
   return fn(db as Tx);
 }

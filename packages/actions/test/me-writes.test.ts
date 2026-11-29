@@ -206,7 +206,7 @@ describe('revokeHookToken', () => {
   });
 });
 
-describe('F7: every me write re-checks the actor live, under FOR SHARE', () => {
+describe('F7: every me write re-checks the actor live, under FOR NO KEY UPDATE', () => {
   const gone = { deactivatedAt: new Date(), orgRole: 'MEMBER' };
 
   it('refuses a deactivated actor in each domain function and writes nothing', async () => {
@@ -235,6 +235,6 @@ describe('F7: every me write re-checks the actor live, under FOR SHARE', () => {
     expect(tx.visibilityPolicy?.upsert).not.toHaveBeenCalled();
     expect(tx.user?.update).not.toHaveBeenCalled();
     expect(lockSql.length).toBeGreaterThanOrEqual(6);
-    expect(lockSql.every((q) => q.includes('FOR SHARE'))).toBe(true);
+    expect(lockSql.every((q) => q.includes('FOR NO KEY UPDATE'))).toBe(true);
   });
 });

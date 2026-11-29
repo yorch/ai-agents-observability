@@ -141,10 +141,10 @@ describe('live role re-check', () => {
     db.alertRule.findUnique.mockResolvedValue(secretRule);
     await setRuleEnabled(makeCtx(db), { enabled: true, ruleId: 'r1' });
     expect(db.$transaction).toHaveBeenCalledTimes(1);
-    // F1: the in-transaction check is the locked read (FOR SHARE), not a plain findUnique.
+    // F1: the in-transaction check is the locked read (FOR NO KEY UPDATE), not a plain findUnique.
     const roleCall = db.$queryRaw.mock.invocationCallOrder[0] as number;
     expect(roleCall).toBeLessThan(db.alertRule.update.mock.invocationCallOrder[0] as number);
-    expect(db.lockSql[0]).toContain('FOR SHARE');
+    expect(db.lockSql[0]).toContain('FOR NO KEY UPDATE');
     expect(db.user.findUnique).not.toHaveBeenCalled();
   });
 

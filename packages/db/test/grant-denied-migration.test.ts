@@ -22,10 +22,6 @@ const schema = readFileSync(join(DB, 'prisma/schema.prisma'), 'utf8');
 describe('grant_denied_audit migration text', () => {
   it('exists and sorts after init and mcp_oauth', () => {
     expect(dir).toBeDefined();
-    const all = readdirSync(join(DB, 'prisma/migrations'))
-      .filter((d) => d !== 'migration_lock.toml')
-      .sort();
-    expect(all.at(-1)).toBe(dir);
     expect((dir as string) > '20261128000000_mcp_oauth').toBe(true);
   });
 

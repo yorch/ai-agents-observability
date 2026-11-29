@@ -24,97 +24,168 @@ export type GcResult = {
   clients: number;
 };
 
-export async function gcAuthorizationRequests(db: DbOrTx, now: Date): Promise<number> {
-  const res = await db.oAuthAuthorizationRequest.deleteMany({
-    where: { expiresAt: { lt: new Date(now.getTime() - GC_RETENTION.shortLivedMs) } },
-  });
-  return res.count;
-}
-
-export async function gcAuthorizationCodes(db: DbOrTx, now: Date): Promise<number> {
-  const res = await db.oAuthAuthorizationCode.deleteMany({
-    where: { expiresAt: { lt: new Date(now.getTime() - GC_RETENTION.shortLivedMs) } },
-  });
-  return res.count;
-}
-
-export async function gcConfirmations(db: DbOrTx, now: Date): Promise<number> {
-  const res = await db.oAuthConfirmation.deleteMany({
-    where: { expiresAt: { lt: new Date(now.getTime() - GC_RETENTION.shortLivedMs) } },
-  });
-  return res.count;
-}
-
-/** Rows examined and deleted per statement, so no single statement or list is unbounded. */
+/** Rows deleted per statement and per transaction, so nothing is unbounded. */
 export const GC_BATCH_SIZE = 1000;
 /** Wall-clock budget of one GC pass; the next pass resumes where this one stopped. */
 export const GC_MAX_RUN_MS = 45_000;
-/** Interactive-transaction timeout for the GC pass (it holds the advisory lock). */
-export const GC_TX_TIMEOUT_MS = 60_000;
+/** Interactive-transaction timeout of ONE batch (each holds the advisory lock only that long). */
+export const GC_TX_TIMEOUT_MS = 15_000;
+
+type BatchOpts = { batchSize?: number };
+
+const cutoffShort = (now: Date) => new Date(now.getTime() - GC_RETENTION.shortLivedMs);
+
+/** One batch of expired authorization requests. Returns the number deleted. */
+export async function gcAuthorizationRequestsBatch(
+  db: DbOrTx,
+  now: Date,
+  size = GC_BATCH_SIZE,
+): Promise<number> {
+  const rows = await db.oAuthAuthorizationRequest.findMany({
+    select: { id: true },
+    take: size,
+    where: { expiresAt: { lt: cutoffShort(now) } },
+  });
+  if (rows.length === 0) {
+    return 0;
+  }
+  const res = await db.oAuthAuthorizationRequest.deleteMany({
+    where: { id: { in: rows.map((r) => r.id) } },
+  });
+  return res.count;
+}
+
+/** One batch of expired authorization codes. */
+export async function gcAuthorizationCodesBatch(
+  db: DbOrTx,
+  now: Date,
+  size = GC_BATCH_SIZE,
+): Promise<number> {
+  const rows = await db.oAuthAuthorizationCode.findMany({
+    select: { id: true },
+    take: size,
+    where: { expiresAt: { lt: cutoffShort(now) } },
+  });
+  if (rows.length === 0) {
+    return 0;
+  }
+  const res = await db.oAuthAuthorizationCode.deleteMany({
+    where: { id: { in: rows.map((r) => r.id) } },
+  });
+  return res.count;
+}
+
+/** One batch of expired confirmations. */
+export async function gcConfirmationsBatch(
+  db: DbOrTx,
+  now: Date,
+  size = GC_BATCH_SIZE,
+): Promise<number> {
+  const rows = await db.oAuthConfirmation.findMany({
+    select: { id: true },
+    take: size,
+    where: { expiresAt: { lt: cutoffShort(now) } },
+  });
+  if (rows.length === 0) {
+    return 0;
+  }
+  const res = await db.oAuthConfirmation.deleteMany({
+    where: { id: { in: rows.map((r) => r.id) } },
+  });
+  return res.count;
+}
 
 /**
- * Delete token rows that expired more than 7 days ago, in bounded batches. A family
- * that still has a live (or recently expired) row keeps ALL its rows: the family's
- * first row anchors its absolute lifetime, so it must outlive its own sliding expiry.
- * Each batch looks only at its own family ids, so no unbounded `notIn` list is built.
+ * One batch of token rows that expired more than 7 days ago, as ONE set-based
+ * statement (no id list is bound, so no parameter limit applies). A family that still
+ * has a live (or recently expired) row keeps ALL its rows: the family's first row
+ * anchors its absolute lifetime, so it must outlive its own sliding expiry.
  */
-export async function gcTokens(
+export async function gcTokensBatch(db: DbOrTx, now: Date, size = GC_BATCH_SIZE): Promise<number> {
+  const cutoff = new Date(now.getTime() - GC_RETENTION.tokensMs);
+  return (db as unknown as RawExec).$executeRaw`
+    DELETE FROM oauth_tokens
+     WHERE id IN (
+       SELECT t.id FROM oauth_tokens t
+        WHERE t.expires_at < ${cutoff}
+          AND NOT EXISTS (
+            SELECT 1 FROM oauth_tokens a
+             WHERE a.family_id = t.family_id AND a.expires_at >= ${cutoff})
+        LIMIT ${size})`;
+}
+
+/**
+ * One batch of clients registered > 14 days ago that never got a consent, token, code,
+ * confirmation or IN-FLIGHT authorization request (deleting one mid-flow would cascade
+ * the request away and fail the consent insert; REVIEW-db M3).
+ */
+export async function gcIdleClientsBatch(
+  db: DbOrTx,
+  now: Date,
+  size = GC_BATCH_SIZE,
+): Promise<number> {
+  const where = {
+    authorizationCodes: { none: {} },
+    authorizationRequests: { none: {} },
+    confirmations: { none: {} },
+    consents: { none: {} },
+    createdAt: { lt: new Date(now.getTime() - GC_RETENTION.idleClientMs) },
+    lastUsedAt: null,
+    tokens: { none: {} },
+  };
+  const rows = await db.oAuthClient.findMany({ select: { id: true }, take: size, where });
+  if (rows.length === 0) {
+    return 0;
+  }
+  const res = await db.oAuthClient.deleteMany({
+    where: { ...where, id: { in: rows.map((r) => r.id) } },
+  });
+  return res.count;
+}
+
+type BatchFn = (db: DbOrTx, now: Date, size: number) => Promise<number>;
+
+/** Run a batch function to exhaustion (or the deadline) on one handle. */
+async function drain(
+  fn: BatchFn,
+  db: DbOrTx,
+  now: Date,
+  size: number,
+  deadlineMs?: number,
+): Promise<number> {
+  const started = Date.now();
+  let total = 0;
+  for (;;) {
+    if (deadlineMs !== undefined && Date.now() - started > deadlineMs) {
+      return total;
+    }
+    const n = await fn(db, now, size);
+    total += n;
+    if (n < size) {
+      return total;
+    }
+  }
+}
+
+export const gcAuthorizationRequests = (db: DbOrTx, now: Date, o: BatchOpts = {}) =>
+  drain(gcAuthorizationRequestsBatch, db, now, o.batchSize ?? GC_BATCH_SIZE);
+export const gcAuthorizationCodes = (db: DbOrTx, now: Date, o: BatchOpts = {}) =>
+  drain(gcAuthorizationCodesBatch, db, now, o.batchSize ?? GC_BATCH_SIZE);
+export const gcConfirmations = (db: DbOrTx, now: Date, o: BatchOpts = {}) =>
+  drain(gcConfirmationsBatch, db, now, o.batchSize ?? GC_BATCH_SIZE);
+export const gcIdleClients = (db: DbOrTx, now: Date, o: BatchOpts = {}) =>
+  drain(gcIdleClientsBatch, db, now, o.batchSize ?? GC_BATCH_SIZE);
+
+/** Delete expired token rows in bounded set-based batches. */
+export function gcTokens(
   db: DbOrTx,
   now: Date,
   opts: { batchSize?: number; deadlineMs?: number } = {},
 ): Promise<number> {
-  const cutoff = new Date(now.getTime() - GC_RETENTION.tokensMs);
-  const batchSize = opts.batchSize ?? GC_BATCH_SIZE;
-  const started = Date.now();
-  let deleted = 0;
-  let after: string | undefined;
-  for (;;) {
-    if (opts.deadlineMs !== undefined && Date.now() - started > opts.deadlineMs) {
-      break;
-    }
-    const batch = await db.oAuthToken.findMany({
-      orderBy: { id: 'asc' },
-      select: { familyId: true, id: true },
-      take: batchSize,
-      where: { expiresAt: { lt: cutoff }, ...(after ? { id: { gt: after } } : {}) },
-    });
-    if (batch.length === 0) {
-      break;
-    }
-    after = batch[batch.length - 1]?.id;
-    const families = [...new Set(batch.map((r) => r.familyId))];
-    const alive = await db.oAuthToken.findMany({
-      distinct: ['familyId'],
-      select: { familyId: true },
-      where: { expiresAt: { gte: cutoff }, familyId: { in: families } },
-    });
-    const keep = new Set(alive.map((f) => f.familyId));
-    const doomed = batch.filter((r) => !keep.has(r.familyId)).map((r) => r.id);
-    if (doomed.length > 0) {
-      const res = await db.oAuthToken.deleteMany({ where: { id: { in: doomed } } });
-      deleted += res.count;
-    }
-    if (batch.length < batchSize) {
-      break;
-    }
-  }
-  return deleted;
+  return drain(gcTokensBatch, db, now, opts.batchSize ?? GC_BATCH_SIZE, opts.deadlineMs);
 }
 
-/** Clients registered > 14 days ago that never got a consent, token or code. */
-export async function gcIdleClients(db: DbOrTx, now: Date): Promise<number> {
-  const res = await db.oAuthClient.deleteMany({
-    where: {
-      authorizationCodes: { none: {} },
-      consents: { none: {} },
-      createdAt: { lt: new Date(now.getTime() - GC_RETENTION.idleClientMs) },
-      lastUsedAt: null,
-      tokens: { none: {} },
-    },
-  });
-  return res.count;
-}
-
+/** All steps on one handle (tests, scripts). Production uses {@link runGcWithLock}. */
 export async function gcOAuth(db: DbOrTx, now: Date = new Date()): Promise<GcResult> {
   return {
     clients: await gcIdleClients(db, now),
@@ -132,27 +203,65 @@ type LockableClient = {
   ): Promise<T>;
 };
 
+const STEPS: readonly (readonly [keyof GcResult, BatchFn])[] = [
+  ['requests', gcAuthorizationRequestsBatch],
+  ['codes', gcAuthorizationCodesBatch],
+  ['confirmations', gcConfirmationsBatch],
+  ['tokens', gcTokensBatch],
+  ['clients', gcIdleClientsBatch],
+];
+
 /**
- * Run GC under `pg_try_advisory_xact_lock(hashtext('job:mcp-oauth-gc'))` inside one
- * transaction. Returns null when another replica holds the lock.
+ * Run GC with one SHORT transaction per bounded batch, each taking
+ * `pg_try_advisory_xact_lock(hashtext('job:mcp-oauth-gc'))` itself (transaction-scoped,
+ * so it cannot leak across pooled connections; F30). A failing batch never rolls back
+ * earlier batches, and no transaction runs near the pool's statement timeout. Returns
+ * null when another replica holds the lock before any work was done; a lock lost
+ * between batches ends the pass with the counts so far. The pass stops at
+ * {@link GC_MAX_RUN_MS}; the next pass resumes.
  */
 export async function runGcWithLock(
   db: LockableClient & DbOrTx,
   now: Date = new Date(),
+  opts: { batchSize?: number; maxRunMs?: number } = {},
 ): Promise<GcResult | null> {
-  return db.$transaction(
-    async (tx) => {
-      const rows = await (tx as unknown as RawQuery).$queryRaw<{ locked: boolean }[]>`
-      SELECT pg_try_advisory_xact_lock(hashtext('job:mcp-oauth-gc')) AS locked`;
-      if (!rows[0]?.locked) {
-        return null;
+  const size = opts.batchSize ?? GC_BATCH_SIZE;
+  const started = Date.now();
+  const budget = opts.maxRunMs ?? GC_MAX_RUN_MS;
+  const result: GcResult = { clients: 0, codes: 0, confirmations: 0, requests: 0, tokens: 0 };
+  let worked = false;
+  for (const [name, fn] of STEPS) {
+    for (;;) {
+      if (Date.now() - started > budget) {
+        return result;
       }
-      return gcOAuth(tx, now);
-    },
-    { maxWait: 10_000, timeout: GC_TX_TIMEOUT_MS },
-  );
+      const out = await db.$transaction(
+        async (tx) => {
+          const rows = await (tx as unknown as RawQuery).$queryRaw<{ locked: boolean }[]>`
+            SELECT pg_try_advisory_xact_lock(hashtext('job:mcp-oauth-gc')) AS locked`;
+          if (!rows[0]?.locked) {
+            return null;
+          }
+          return fn(tx, now, size);
+        },
+        { maxWait: 10_000, timeout: GC_TX_TIMEOUT_MS },
+      );
+      if (out === null) {
+        return worked ? result : null;
+      }
+      worked = true;
+      result[name] += out;
+      if (out < size) {
+        break;
+      }
+    }
+  }
+  return result;
 }
 
 type RawQuery = {
   $queryRaw<T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
+};
+type RawExec = {
+  $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
 };

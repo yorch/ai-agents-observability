@@ -1,3 +1,4 @@
+import { lockActiveAdmins } from '@ai-agents-observability/actions';
 import { isFamilyRevoked, type Tx } from '@ai-agents-observability/oauth';
 
 import { McpToolError } from '../server/errors';
@@ -10,9 +11,17 @@ import type { McpPrincipal } from './verify';
  * or its family may have been revoked. A pending tier-2 approval can sit for minutes,
  * so none of that can be assumed.
  *
- *  1. The user row is read `FOR SHARE`: a concurrent demotion or deactivation either
- *     commits first (and is seen here) or waits behind this transaction.
- *  2. The access token row and its family are re-checked, exactly as at request start.
+ *  1. The user row is locked `FOR NO KEY UPDATE`, once and first (REVIEW-db B2): a
+ *     concurrent demotion or deactivation either commits first (and is seen here) or
+ *     waits behind this transaction. It is NOT `FOR SHARE`: every domain write then
+ *     locks or updates the same row, and two transactions that each hold SHARE and then
+ *     upgrade deadlock. For an ORG ADMIN the lock is the ordered admin-set lock
+ *     (`lockActiveAdmins`, by id), the same sequence `setOrgRole` takes, so two admins
+ *     writing at once cannot take admin rows in opposite orders.
+ *  2. The access token row is locked `FOR SHARE` and re-checked, and its family is
+ *     re-checked (REVIEW-db M2): a revocation (`revokeFamily`, `revokeConsent`) updates
+ *     that row, so it waits for this write to commit instead of landing unnoticed
+ *     between the check and the write.
  *
  * Any mismatch is `forbidden` and the caller's transaction rolls back before data
  * changes. Domain functions take an actor id and never a role (F8); the live role
@@ -22,6 +31,13 @@ import type { McpPrincipal } from './verify';
 export type LiveActor = { userId: string; orgRole: string };
 
 type UserLockRow = { org_role: string; deactivated_at: Date | null };
+type TokenLockRow = {
+  kind: string;
+  user_id: string;
+  client_id: string;
+  family_id: string;
+  revoked_at: Date | null;
+};
 
 export async function assertLiveInTx(
   tx: Tx,
@@ -31,11 +47,23 @@ export async function assertLiveInTx(
   const forbidden = () =>
     new McpToolError('forbidden', 'Your access changed; the call was refused.');
 
+  // Unlocked probe: only decides WHICH lock order to take. The authoritative read is
+  // the locked one below, so a role change between the two is still caught.
+  const probe = await tx.$queryRaw<UserLockRow[]>`
+    SELECT org_role::text AS org_role, deactivated_at
+      FROM users
+     WHERE id = ${principal.userId}::uuid`;
+  if (probe[0]?.org_role === 'ORG_ADMIN' && !probe[0].deactivated_at) {
+    const admins = await lockActiveAdmins(tx);
+    if (!admins.some((a) => a.id === principal.userId)) {
+      throw forbidden(); // demoted or deactivated while we waited for the lock
+    }
+  }
   const rows = await tx.$queryRaw<UserLockRow[]>`
     SELECT org_role::text AS org_role, deactivated_at
       FROM users
      WHERE id = ${principal.userId}::uuid
-       FOR SHARE`;
+       FOR NO KEY UPDATE`;
   const user = rows[0];
   if (!user || user.deactivated_at) {
     throw forbidden();
@@ -45,13 +73,19 @@ export async function assertLiveInTx(
   }
 
   const channel = principal.channel;
-  const token = await tx.oAuthToken.findUnique({ where: { id: channel.jti } });
+  const tokens = await tx.$queryRaw<TokenLockRow[]>`
+    SELECT kind, user_id::text AS user_id, client_id::text AS client_id,
+           family_id::text AS family_id, revoked_at
+      FROM oauth_tokens
+     WHERE id = ${channel.jti}::uuid
+       FOR SHARE`;
+  const token = tokens[0];
   if (
     token?.kind !== 'ACCESS' ||
-    token.revokedAt ||
-    token.userId !== principal.userId ||
-    token.clientId !== channel.clientId ||
-    token.familyId !== channel.familyId ||
+    token.revoked_at ||
+    token.user_id !== principal.userId ||
+    token.client_id !== channel.clientId ||
+    token.family_id !== channel.familyId ||
     (await isFamilyRevoked(tx, channel.familyId))
   ) {
     throw forbidden();

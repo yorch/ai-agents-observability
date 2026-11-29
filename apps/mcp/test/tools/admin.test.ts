@@ -183,14 +183,28 @@ function seed(h: McpHarness) {
     { acknowledgedAt: null, id: 8n, ruleId: R_SEC },
   );
 
-  // `SELECT ... FOR SHARE` (live checks) and the admin lock used by setOrgRole.
+  // The live checks (user probe and lock, token row lock) and the admin lock used by setOrgRole.
   (db as unknown as { $queryRaw: unknown }).$queryRaw = async (
     strings: TemplateStringsArray,
     ...vals: unknown[]
   ) => {
     const sql = strings.join('?');
     const users = db.rows('user');
-    if (sql.includes('FOR SHARE')) {
+    if (sql.includes('FROM oauth_tokens')) {
+      const t = db.rows('oAuthToken').find((r) => r.id === vals[0]);
+      return t
+        ? [
+            {
+              client_id: t.clientId,
+              family_id: t.familyId,
+              kind: t.kind,
+              revoked_at: t.revokedAt ?? null,
+              user_id: t.userId,
+            },
+          ]
+        : [];
+    }
+    if (sql.includes('FROM users') && !sql.includes("org_role = 'ORG_ADMIN'")) {
       const u = users.find((r) => r.id === vals[0]);
       return u
         ? [
