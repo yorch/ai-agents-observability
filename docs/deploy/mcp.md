@@ -122,7 +122,7 @@ only:
 `/readyz` is **not** routed publicly. `DOMAIN_MCP` must be set when the overlay is used.
 The overlay expects `MCP_PUBLIC_URL=https://${DOMAIN_MCP}`.
 
-The compose file pins `TRUSTED_PROXY_COUNT=1`. Do not run more than one `mcp` container.
+The compose file does not pin `TRUSTED_PROXY_COUNT`; set it in `.env.production` (1 behind the Traefik overlay). Without the overlay the host port is bound to `127.0.0.1` (`MCP_BIND`). Do not run more than one `mcp` container.
 
 ## Helm
 

@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   approveAuthorizationRequest,
-  approveRememberedAuthorization,
   denyAuthorizationRequest,
   getPendingRequest,
   startAuthorization,
 } from '../src/authorize';
 import {
+  CONSENT_MAX_AGE_MS,
   evaluateRememberedConsent,
   getRememberedConsent,
   recordConsent,
   revokeConsent,
 } from '../src/consent';
 import { OAuthError } from '../src/errors';
+import { revokeFamily } from '../src/revocation';
 import {
   CLIENT_REDIRECT,
   challengeFor,
@@ -184,7 +185,9 @@ describe('approve / deny', () => {
     expect((row.expiresAt as Date).getTime() - w.clock.now.getTime()).toBe(60_000);
     expect(w.db.audits('MCP_CONSENT_GRANTED')).toHaveLength(1);
     expect(w.db.auditContexts[0]).toMatchObject({ channel: 'MCP', clientId: w.clientId });
-    expect(await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId)).not.toBeNull();
+    expect(
+      await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, w.clock.now),
+    ).not.toBeNull();
   });
 
   it('is single use: a second approval or a deny after approval fails', async () => {
@@ -321,118 +324,129 @@ describe('approve / deny', () => {
       userId: USER_ID,
     });
     expect(w.db.rows('oAuthAuthorizationCode')[0]?.scope).toBe('me:read org:sessions');
-    expect((await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId))?.scopes).toEqual([
-      'me:read',
-    ]);
+    expect(
+      (await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, w.clock.now))?.scopes,
+    ).toEqual(['me:read']);
   });
 });
 
-describe('remembered consent', () => {
-  it('silently re-approves only an https redirect that is a subset of stored non-step-up scopes', async () => {
-    const w = await makeWorld();
-    await issueFirstTokens(w, { scope: 'me:read me:write' });
-    const again = await startAuthorization(
-      w.db.asDb(),
-      await params(w, { scope: 'me:read' }),
-      cfg(w),
-    );
-    if (again.kind !== 'ok') {
-      throw new Error('setup');
-    }
-    const out = await approveRememberedAuthorization(w.db.asDb(), {
-      issuer: ISSUER,
-      now: w.clock.now,
-      requestId: again.requestId,
-      userId: USER_ID,
-    });
-    expect(new URL(out.redirectUrl).searchParams.get('code')).toBeTruthy();
+describe('remembered consent (pre-fill only; no silent approval)', () => {
+  it('there is no silent-approval entry point any more', async () => {
+    const mod = await import('../src/authorize');
+    expect('approveRememberedAuthorization' in mod).toBe(false);
   });
 
-  it('refuses silent approval when the request widens or asks for a step-up scope', async () => {
+  it('pre-ticks stored non-step-up scopes for the same https redirect, never step-up', async () => {
     const w = await makeWorld();
-    await issueFirstTokens(w, { scope: 'me:read' });
-    for (const scope of ['me:read me:write', 'org:sessions', 'me:read org:sessions']) {
-      const r = await startAuthorization(w.db.asDb(), await params(w, { scope }), cfg(w));
-      if (r.kind !== 'ok') {
-        throw new Error('setup');
-      }
-      await expect(
-        approveRememberedAuthorization(w.db.asDb(), {
-          issuer: ISSUER,
-          now: w.clock.now,
-          requestId: r.requestId,
-          userId: USER_ID,
-        }),
-      ).rejects.toThrow(/explicit consent/);
-    }
+    await issueFirstTokens(w, { scope: 'me:read me:write' });
+    const consent = await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, w.clock.now);
+    const redirectUri = 'https://app.example.com/cb';
+    expect(
+      evaluateRememberedConsent({
+        consent: consent ? { ...consent, redirectUri } : null,
+        redirectUri,
+        requestedScopes: ['me:read', 'me:write', 'org:sessions'],
+      }),
+    ).toEqual({ prefill: ['me:read', 'me:write'] });
+    expect(
+      evaluateRememberedConsent({
+        consent: consent ? { ...consent, redirectUri } : null,
+        redirectUri,
+        requestedScopes: ['team:read'],
+      }),
+    ).toEqual({ prefill: [] });
   });
 
   it.each([
     'http://127.0.0.1:5000/cb',
     'http://[::1]:5000/cb',
     'cursor://anysphere.cursor-mcp/oauth/callback',
-  ])('never skips the screen for %s', async (redirect) => {
+  ])('still pre-ticks for %s (the screen always needs a click)', async (redirect) => {
     const w = await makeWorld({ redirectUris: [redirect] });
     await issueFirstTokens(w, { redirectUri: redirect, scope: 'me:read' });
-    const r = await startAuthorization(
-      w.db.asDb(),
-      await params(w, { redirect_uri: redirect, scope: 'me:read' }),
-      cfg(w),
-    );
-    if (r.kind !== 'ok') {
-      throw new Error('setup');
-    }
-    await expect(
-      approveRememberedAuthorization(w.db.asDb(), {
-        issuer: ISSUER,
-        now: w.clock.now,
-        requestId: r.requestId,
-        userId: USER_ID,
-      }),
-    ).rejects.toThrow(/explicit consent/);
-    // ...but the stored consent still pre-ticks.
-    const consent = await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId);
+    const consent = await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, w.clock.now);
     expect(
       evaluateRememberedConsent({ consent, redirectUri: redirect, requestedScopes: ['me:read'] }),
-    ).toEqual({ prefill: ['me:read'], skip: false });
+    ).toEqual({ prefill: ['me:read'] });
+  });
+
+  it('an https IP-literal redirect is not a remembered https client: no pre-fill', () => {
+    const consent = {
+      grantedAt: new Date(),
+      redirectUri: 'https://127.0.0.1/cb',
+      scopes: ['me:read' as const],
+    };
+    for (const uri of ['https://127.0.0.1/cb', 'https://[::1]/cb', 'https://10.0.0.5/cb']) {
+      expect(
+        evaluateRememberedConsent({
+          consent: { ...consent, redirectUri: uri },
+          redirectUri: uri,
+          requestedScopes: ['me:read'],
+        }),
+      ).toEqual({ prefill: [] });
+    }
+  });
+
+  it('consent expires 90 days after the explicit grant and is not renewed by reading it', async () => {
+    const w = await makeWorld();
+    await issueFirstTokens(w, { scope: 'me:read' });
+    const t0 = w.clock.now;
+    const later = new Date(t0.getTime() + CONSENT_MAX_AGE_MS - 1000);
+    expect(await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, later)).not.toBeNull();
+    const past = new Date(t0.getTime() + CONSENT_MAX_AGE_MS + 1000);
+    expect(await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, past)).toBeNull();
   });
 
   it('a revoked consent shows the screen again and kills live tokens', async () => {
     const w = await makeWorld();
     const { tokens } = await issueFirstTokens(w);
     await revokeConsent(w.db.asDb(), { clientId: w.clientId, now: w.clock.now, userId: USER_ID });
-    expect(await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId)).toBeNull();
+    expect(await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, w.clock.now)).toBeNull();
     expect(w.db.rows('oAuthToken').every((t) => t.revokedAt)).toBe(true);
     expect(tokens.refresh_token).toBeTruthy();
     expect(w.db.audits('MCP_TOKEN_REVOKED')).toHaveLength(1);
   });
 
+  it('revoking the last family of a client also revokes its stored consent', async () => {
+    const w = await makeWorld();
+    await issueFirstTokens(w);
+    const familyId = String(w.db.one('oAuthToken').familyId);
+    expect(await revokeFamily(w.db.asDb(), { familyId, now: w.clock.now, userId: USER_ID })).toBe(
+      true,
+    );
+    expect(await getRememberedConsent(w.db.asDb(), USER_ID, w.clientId, w.clock.now)).toBeNull();
+  });
+
   it('memory does not cross redirect_uris: a different redirect replaces the stored consent', async () => {
     const w = await makeWorld();
     const db = w.db.asDb();
+    const now = w.clock.now;
     await recordConsent(db, {
       clientId: w.clientId,
       grantedScopes: ['me:read'],
+      now,
       redirectUri: 'https://a.example.com/cb',
       userId: USER_ID,
     });
     await recordConsent(db, {
       clientId: w.clientId,
       grantedScopes: ['me:write'],
+      now,
       redirectUri: 'https://a.example.com/cb',
       userId: USER_ID,
     });
-    expect((await getRememberedConsent(db, USER_ID, w.clientId))?.scopes).toEqual([
+    expect((await getRememberedConsent(db, USER_ID, w.clientId, now))?.scopes).toEqual([
       'me:read',
       'me:write',
     ]);
     await recordConsent(db, {
       clientId: w.clientId,
       grantedScopes: ['team:read'],
+      now,
       redirectUri: 'https://b.example.com/cb',
       userId: USER_ID,
     });
-    const c = await getRememberedConsent(db, USER_ID, w.clientId);
+    const c = await getRememberedConsent(db, USER_ID, w.clientId, now);
     expect(c?.scopes).toEqual(['team:read']);
     expect(c?.redirectUri).toBe('https://b.example.com/cb');
     expect(
@@ -441,6 +455,6 @@ describe('remembered consent', () => {
         redirectUri: 'https://a.example.com/cb',
         requestedScopes: ['team:read'],
       }),
-    ).toEqual({ prefill: [], skip: false });
+    ).toEqual({ prefill: [] });
   });
 });

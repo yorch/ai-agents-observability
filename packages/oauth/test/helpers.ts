@@ -101,5 +101,5 @@ export async function issueFirstTokens(
     redirectUri: started.redirectUri,
     resource: RESOURCE,
   });
-  return { approved, started, tokens };
+  return { approved, started, tokens: tokens as typeof tokens & { refresh_token: string } };
 }

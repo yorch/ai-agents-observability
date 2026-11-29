@@ -168,7 +168,7 @@ export function redirectDisplayHost(uri: string): string {
   if (!p.ok) {
     return '';
   }
-  return p.kind === 'custom' ? `${p.url.protocol}//` : p.url.host;
+  return p.kind === 'custom' ? `${p.url.protocol}//${p.url.host}${p.url.pathname}` : p.url.host;
 }
 
 /** Append response/error parameters to a (previously matched) redirect URI. */

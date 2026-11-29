@@ -1,11 +1,13 @@
 // Remembered consent (DESIGN 1.5, threat model "Client impersonation via native
-// redirect", REVIEW F4).
+// redirect", REVIEW F4, REVIEW-oauth MAJOR-3).
 //
-// A stored consent never *skips* the screen except for https redirects. For loopback
-// and private-use-scheme redirects the screen is always shown (one click) because a
-// native client's identity cannot be verified through its redirect URI; the stored
-// consent only pre-ticks. Step-up scopes are never stored, so never remembered.
+// A stored consent NEVER approves anything by itself: it only pre-ticks the scopes on
+// the consent screen, which always needs a click (a POST carrying the single-use
+// nonce). There is no silent, state-changing approval on GET. Consent also expires
+// (`CONSENT_MAX_AGE_MS` from the last EXPLICIT grant) rather than renewing forever.
+// Step-up scopes are never stored, so never even pre-ticked.
 
+import { isIP } from 'node:net';
 import {
   formatScopeString,
   isStepUpScope,
@@ -15,6 +17,9 @@ import {
 import { type DbOrTx, inTx, type Tx, writeAudit } from './db';
 import { classifyRedirect, matchRedirectUri } from './redirect';
 import { revokeUserClientTokens } from './revocation';
+
+/** A stored consent is only honoured (pre-ticked) for this long after the explicit grant. */
+export const CONSENT_MAX_AGE_MS = 90 * 24 * 3_600_000;
 
 export type RememberedConsent = {
   redirectUri: string;
@@ -31,11 +36,12 @@ export async function getRememberedConsent(
   db: DbOrTx,
   userId: string,
   clientId: string,
+  now: Date = new Date(),
 ): Promise<RememberedConsent | null> {
   const row = await db.oAuthConsent.findUnique({
     where: { userId_clientId: { clientId, userId } },
   });
-  if (!row || row.revokedAt) {
+  if (!row || row.revokedAt || now.getTime() - row.grantedAt.getTime() > CONSENT_MAX_AGE_MS) {
     return null;
   }
   return {
@@ -47,16 +53,29 @@ export async function getRememberedConsent(
 }
 
 export type ConsentDecision = {
-  /** Skip the screen entirely (https, same client+redirect, subset of non-step-up). */
-  skip: boolean;
   /** Scopes the consent screen should pre-tick (never step-up scopes). */
   prefill: Scope[];
 };
 
+/** True when the redirect is an `https` URI whose host is an IP literal (not registrable). */
+function isHttpsIpLiteral(uri: string): boolean {
+  if (classifyRedirect(uri) !== 'https') {
+    return false;
+  }
+  try {
+    const host = new URL(uri).hostname.replace(/^\[|\]$/g, '');
+    return isIP(host) !== 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Pure rule. `skip` requires ALL of: the presented redirect is `https`; the stored
- * consent was for exactly this redirect_uri; every requested scope is non-step-up
- * and already in the stored set. Anything else shows the screen.
+ * Pure rule. A remembered consent can only PRE-FILL the screen: the stored consent
+ * must have been for the same redirect_uri (loopback ports may differ), and only
+ * non-step-up scopes already in the stored set are ticked. An `https` redirect whose
+ * host is an IP literal (`https://127.0.0.1/...`) is never treated as a remembered
+ * https client: it is a local process, not an identifiable site.
  */
 export function evaluateRememberedConsent(input: {
   consent: RememberedConsent | null;
@@ -64,21 +83,16 @@ export function evaluateRememberedConsent(input: {
   requestedScopes: readonly Scope[];
 }): ConsentDecision {
   const { consent, redirectUri, requestedScopes } = input;
-  if (!consent) {
-    return { prefill: [], skip: false };
+  if (!consent || isHttpsIpLiteral(redirectUri)) {
+    return { prefill: [] };
   }
-  // Loopback ports change per run, so pre-tick compares the registered shape.
   const sameRedirect =
     consent.redirectUri === redirectUri ||
     matchRedirectUri([consent.redirectUri], redirectUri) !== null;
   const stored = new Set<Scope>(consent.scopes);
-  const prefill = sameRedirect ? requestedScopes.filter((s) => stored.has(s)) : [];
-  const skip =
-    classifyRedirect(redirectUri) === 'https' &&
-    consent.redirectUri === redirectUri &&
-    requestedScopes.length > 0 &&
-    requestedScopes.every((s) => !isStepUpScope(s) && stored.has(s));
-  return { prefill, skip };
+  return {
+    prefill: sameRedirect ? requestedScopes.filter((s) => !isStepUpScope(s) && stored.has(s)) : [],
+  };
 }
 
 /**
@@ -98,7 +112,7 @@ export async function recordConsent(
 ): Promise<void> {
   const now = input.now ?? new Date();
   await inTx(db, async (tx: Tx) => {
-    const existing = await getRememberedConsent(tx, input.userId, input.clientId);
+    const existing = await getRememberedConsent(tx, input.userId, input.clientId, now);
     const keep =
       existing && existing.redirectUri === input.redirectUri ? existing.scopes : ([] as Scope[]);
     const scope = formatScopeString([...keep, ...nonStepUpScopes(input.grantedScopes)]);

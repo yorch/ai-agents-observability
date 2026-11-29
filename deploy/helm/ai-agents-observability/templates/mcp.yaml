@@ -69,7 +69,7 @@ spec:
             - name: INGEST_URL
               value: {{ printf "http://%s-ingest:%v" (include "ai-agents-observability.fullname" .) .Values.ingest.port | quote }}
             - name: TRUSTED_PROXY_COUNT
-              value: {{ .Values.mcp.trustedProxyCount | int | quote }}
+              value: {{ required "mcp.trustedProxyCount is required (1 behind an ingress, 0 if clients connect directly)" .Values.mcp.trustedProxyCount | int | quote }}
             - name: S3_ENDPOINT
               value: {{ include "ai-agents-observability.s3Endpoint" . | quote }}
             - name: S3_ACCESS_KEY_ID

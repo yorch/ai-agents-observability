@@ -3,6 +3,7 @@ import {
   getEnabledClient,
   registerClient,
   registrationResponse,
+  sanitizeClientName,
   validateClientRegistration,
 } from '../src/clients';
 import { isValidPkceString, verifyPkceS256 } from '../src/codes';
@@ -120,6 +121,11 @@ describe('validateClientRegistration', () => {
     expect(code(() => validateClientRegistration({ ...valid, client_name: 5 }))).toBe(
       'invalid_client_metadata',
     );
+  });
+
+  it('strips bidi, zero-width and format characters and collapses whitespace in names', () => {
+    expect(sanitizeClientName('Cl\u202Eaude\u200B  \u00A0Code\u2066')).toBe('Claude Code');
+    expect(sanitizeClientName('a\t\n b')).toBe('a b');
   });
 
   it('drops unknown scopes and orders the rest', () => {

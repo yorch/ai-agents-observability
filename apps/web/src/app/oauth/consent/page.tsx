@@ -1,5 +1,5 @@
 import { getPendingRequest, redirectDisplayHost } from '@ai-agents-observability/oauth';
-import { notFound, redirect } from 'next/navigation';
+import { notFound } from 'next/navigation';
 
 import { Badge } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
@@ -9,6 +9,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import {
   CONSENT_ERRORS,
+  displayClientName,
   isRequestId,
   parseConsentError,
   prepareConsent,
@@ -38,12 +39,8 @@ export default async function ConsentPage({ searchParams }: Props) {
 
   const db = getPrisma();
   const pending = isRequestId(requestParam) ? await getPendingRequest(db, requestParam) : null;
-  const view = await prepareConsent(db, user, pending, { issuer: mcpPublicUrl });
+  const view = await prepareConsent(db, user, pending);
 
-  if (view.kind === 'redirect') {
-    // Remembered https consent only (loopback and custom schemes always render).
-    redirect(view.redirectUrl);
-  }
   if (view.kind === 'unavailable') {
     return (
       <div className="mx-auto max-w-xl">
@@ -54,7 +51,7 @@ export default async function ConsentPage({ searchParams }: Props) {
     );
   }
 
-  const { request, offered, prechecked, withheld } = view;
+  const { request, offered, prechecked, remembered, withheld } = view;
   const identity = user.displayName ?? user.githubLogin ?? user.email ?? 'your account';
 
   return (
@@ -70,12 +67,20 @@ export default async function ConsentPage({ searchParams }: Props) {
         contentClassName="space-y-2 text-sm"
       >
         <p className="flex flex-wrap items-center gap-2">
-          <span className="font-medium text-text">{request.clientName}</span>
+          <span className="font-medium text-text">{displayClientName(request.clientName)}</span>
           <Badge tone="warn">Unverified</Badge>
         </p>
         <p className="text-text-2">
           After you decide, your browser is sent to{' '}
-          <span className="font-mono text-text">{redirectDisplayHost(request.redirectUri)}</span>.
+          <span className="break-all font-mono text-text">
+            {redirectDisplayHost(request.redirectUri)}
+          </span>
+          .
+        </p>
+        <p className="text-text-3">
+          Client id <span className="font-mono">{request.clientId.slice(0, 8)}</span>
+          {remembered.length > 0 &&
+            ' · you approved this client at this address before. Nothing is approved until you click Approve.'}
         </p>
       </Card>
       {errorCode && (

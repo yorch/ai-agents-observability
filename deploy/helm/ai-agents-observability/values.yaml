@@ -176,9 +176,10 @@ mcp:
   # Public origin of the web app, which hosts consent and login. e.g.
   # https://observability.example.com
   webPublicUrl: ""
-  # Reverse proxies in front of this service. 1 behind an ingress controller that
-  # sets X-Forwarded-For. Required: there is no default for the rate limiter.
-  trustedProxyCount: 1
+  # Reverse proxies in front of this service. REQUIRED when mcp.enabled (no default):
+  # 1 behind an ingress controller that sets X-Forwarded-For, 0 when clients connect
+  # directly. Too high lets clients spoof X-Forwarded-For and bypass the per-IP limits.
+  trustedProxyCount: null
   resources:
     requests:
       cpu: 50m

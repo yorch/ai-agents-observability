@@ -35,8 +35,9 @@ inactivity, with absolute caps described under "Scopes and tiers".
 
 Approval is per user and per client. If the client redirects to a loopback address
 (`127.0.0.1` or `[::1]`) or to a custom app scheme, the screen is shown every time,
-because a local app can claim the same scheme. Only `https` redirects can be
-remembered, and only for scopes you already approved.
+because a local app can claim the same scheme. For `https` clients you approved before,
+the screen pre-ticks the scopes you granted, but you always click Approve: nothing is
+approved by simply visiting a link. A remembered approval expires after 90 days.
 
 ### Redirect addresses
 
@@ -64,7 +65,7 @@ role is checked on every call.
 | `admin:write` | 1 | Reversible, non-security admin configuration |
 | `admin:privilege` | 2 | Roles, grant approval and revocation, retention, alert channels, security-control alert rules |
 
-**Tier 1** scopes are ordinary: consent is remembered for `https` clients.
+**Tier 1** scopes are ordinary: the screen pre-ticks what you approved before (you still click Approve).
 
 **Tier 2** scopes are step-up: never remembered, so every new authorization asks again.
 Their tokens expire faster, and their refresh families are capped at **8 hours**

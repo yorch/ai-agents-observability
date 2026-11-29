@@ -64,6 +64,9 @@ describe('sanitizeNext', () => {
   it('passes same-origin absolute paths', async () => {
     const { sanitizeNext } = await import('../src/lib/session-cookie.js');
     expect(sanitizeNext('/me/sessions/abc')).toBe('/me/sessions/abc');
+    // Normalised pathnames that start with // are protocol-relative downstream.
+    expect(sanitizeNext('/..//evil.com')).toBeNull();
+    expect(sanitizeNext('/a/..//evil.com/x?y=1')).toBeNull();
     expect(sanitizeNext('/')).toBe('/');
   });
 

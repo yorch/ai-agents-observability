@@ -113,6 +113,12 @@ export async function redeemCodeInTx(
     return { kind: 'reuse' };
   };
   if (row.consumedAt) {
+    // Only the client the code was issued to can trigger the family revoke: a used
+    // code that leaked (history, logs, Referer) must not be a one-shot DoS on the
+    // victim's session. A mismatched replay is simply invalid.
+    if (!constantTimeEqual(row.clientId, input.clientId)) {
+      return { kind: 'invalid', reason: 'invalid authorization code' };
+    }
     return reuse();
   }
   if (row.expiresAt.getTime() <= now.getTime()) {

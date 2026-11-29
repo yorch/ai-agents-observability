@@ -24,7 +24,7 @@ package owns the state machine and the database rows.
 | `clients.ts` | Registration validation and storage of public clients; `getEnabledClient`. |
 | `redirect.ts` | The redirect-URI matcher: `https`, loopback IP literals (`127.0.0.1`, `[::1]`, port ignored at authorize time), reverse-DNS custom schemes registered exactly. `localhost` is rejected. `classifyRedirect` returns `https`, `loopback` or `custom`. |
 | `authorize.ts` | Validation of `/oauth/authorize` parameters, and the pending request row (10 min TTL, `AUTH_REQUEST_TTL_MS`). |
-| `consent.ts` | The pure remembered-consent rule. The screen is skipped only for `https` redirects with the same client and redirect, and only if the requested scopes are a subset of the stored non-step-up scopes. Loopback and custom schemes always show the screen. |
+| `consent.ts` | The pure remembered-consent rule. A stored consent only PRE-TICKS the screen (same client and redirect, within `CONSENT_MAX_AGE_MS` = 90 days of the explicit grant, never for `https` IP literals); the screen is never skipped. |
 | `codes.ts` | Authorization codes: 256-bit, stored hashed, 60 s TTL (`AUTH_CODE_TTL_MS`), redeemed by one atomic `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING`. PKCE S256 check. |
 | `tokens.ts` | Mint and rotate. Access JWT claims (`iss`, `sub`, `aud`, `client_id`, `scope`, `fam`, `kind`, `jti`) with `TOKEN_LIFETIMES.accessTtlSeconds` = 600. Refresh rotation in one transaction. `REFRESH_RACE_WINDOW_MS` = 30 s. Also `verifyAccessToken`. |
 | `revocation.ts` | Revoke a token or a whole family (`revokeFamilyRows`). |
@@ -46,7 +46,11 @@ It depends on `@ai-agents-observability/auth/server` (key pair types, JWT key he
   window, from another client, or after its child was used, revokes every row in the
   family and writes `MCP_TOKEN_REUSE_DETECTED`. Inside the window, a fresh sibling of the
   same parent is issued and `MCP_TOKEN_REFRESH_RACE` is audited (several processes
-  sharing a credential store).
+  sharing a credential store). **First use wins:** once one sibling is rotated (or its
+  access token is first used, `markAccessFirstUse`) the others are revoked as
+  `race_loser`. They do not count as a revoked family; a loser replayed after the window
+  is reuse and revokes the family. Deactivating a user: call `revokeAllForUser`. Kill a
+  hostile client: `disableClient`.
 - **Lifetimes are the lowest cap that applies.** Refresh families: 90 days absolute by
   default, 30 days when `GITHUB_ALLOWED_ORG` is set (membership is not re-checked later),
   8 hours when the family holds a tier-2 scope, and 30 days sliding

@@ -63,9 +63,10 @@ with an opaque RFC 6749 `server_error`.
   `http://127.0.0.1:<port>/…` and `http://[::1]:<port>/…` (port ignored at authorize
   time, path exact); reverse-DNS private-use schemes registered exactly. **`localhost` is
   rejected** (RFC 8252 section 8.3). Matcher: `packages/oauth/src/redirect.ts`.
-- **Consent is never skipped for loopback or custom-scheme redirects.** Remembered
-  consent only skips the screen for `https` redirects whose scopes are a subset of the
-  stored non-step-up scopes (`packages/oauth/src/consent.ts`).
+- **Consent is never skipped.** There is no silent approval on GET. Remembered consent
+  (90 days from the explicit grant, never for `https` IP literals) only pre-ticks the
+  screen; every authorization needs the POST click (`packages/oauth/src/consent.ts`).
+  Operators disable a hostile client with `bun apps/mcp/scripts/disable-client.ts <client_id>`.
 
 ## Token and scope model
 
@@ -75,7 +76,7 @@ Scopes are defined in `packages/schemas/src/mcp/scopes.ts` (tiers in `SCOPE_TIER
   `OrgRole`/`TeamRole`, re-read on every call and again inside every write transaction.
   `ORG_ADMIN` implies no scope.
 - **Tier 1**: `me:read`, `me:write`, `team:read`, `org:read`, `grants:request`,
-  `admin:read`, `admin:write`. Ordinary consent, remembered for `https` clients.
+  `admin:read`, `admin:write`. Ordinary consent, pre-ticked when remembered.
 - **Tier 2 (step-up)**: `me:privacy`, `me:destructive`, `team:transcripts`,
   `org:sessions`, `admin:privilege`. Never remembered; access tokens last 10 min; refresh
   families are capped at 8 h absolute (`refreshAbsoluteSeconds`).
@@ -211,7 +212,7 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 - Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read.
 - Defaults (all env-overridable, see `src/config.ts`): OAuth register 10/h/IP; authorize
   60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min keyed on
-  `(client_id, IP)`; unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls
+  the IP only; unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls
   120/min/user; expensive tools 20/min/user; writes 30/min/user; transcript bytes
   5 MiB/10 min/user; protocol 600/min/user; initialize 20/min/user.
 - DB: pool `MCP_DB_POOL_MAX` (default 10). `statement_timeout` defaults to 15 s
