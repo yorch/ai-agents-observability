@@ -1,54 +1,27 @@
 'use server';
 
-import { AuditAction, OrgRole } from '@ai-agents-observability/db';
+import { setOrgRole as setOrgRoleDomain } from '@ai-agents-observability/actions';
+import type { OrgRole } from '@ai-agents-observability/db';
 import { revalidatePath } from 'next/cache';
 
 import { withActionResult } from '@/lib/action-result';
-import { writeAuditLog } from '@/lib/audit';
-import { getPrisma } from '@/lib/prisma';
 import { requireOrgAdmin } from '@/lib/roles';
-
-const ASSIGNABLE: ReadonlySet<OrgRole> = new Set<OrgRole>([
-  OrgRole.MEMBER,
-  OrgRole.VIEWER_AGGREGATE,
-  OrgRole.INVESTIGATOR,
-  OrgRole.ORG_ADMIN,
-]);
+import { toActionResult, webActionCtx } from '@/lib/web-action-ctx';
 
 /**
- * Org-admin action: set a user's org role (P9-005). Granting `investigator` gives
- * aggregate access + the ability to request time-boxed grants — never standing
- * individual access. Audited via `role_grant`.
+ * Org-admin action: set a user's org role (P9-005). Thin adapter: validation, the
+ * self-change refusal, the locked last-admin guard and the audit row all live in
+ * the domain function.
  */
 export const setOrgRole = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-
-  const targetUserId = String(formData.get('userId') ?? '');
-  const role = String(formData.get('role') ?? '') as OrgRole;
-  if (!targetUserId || !ASSIGNABLE.has(role)) {
-    return { error: 'Choose a valid role.', ok: false };
-  }
-  // Guard against an admin removing their own admin access by accident.
-  if (targetUserId === user.id && role !== OrgRole.ORG_ADMIN) {
-    return { error: "You can't remove your own admin role — ask another admin.", ok: false };
-  }
-
-  const { count } = await getPrisma().user.updateMany({
-    data: { orgRole: role },
-    where: { id: targetUserId },
+  const outcome = await setOrgRoleDomain(await webActionCtx(user.id), {
+    role: String(formData.get('role') ?? '') as OrgRole,
+    userId: String(formData.get('userId') ?? ''),
   });
-
-  if (count === 0) {
-    return { error: 'User not found — refresh and try again.', ok: false };
+  const result = toActionResult(outcome, () => 'Role updated.');
+  if (result.ok) {
+    revalidatePath('/admin/org-roles');
   }
-
-  await writeAuditLog({
-    action: AuditAction.ROLE_GRANT,
-    actorUserId: user.id,
-    justification: `Set org role to ${role}`,
-    targetUserId,
-  });
-
-  revalidatePath('/admin/org-roles');
-  return { message: 'Role updated.', ok: true };
+  return result;
 });
