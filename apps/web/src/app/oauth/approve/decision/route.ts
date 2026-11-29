@@ -1,0 +1,91 @@
+import { approveConfirmation, OAuthError } from '@ai-agents-observability/oauth';
+
+import { currentUser } from '@/lib/auth';
+import { getConfig } from '@/lib/config';
+import {
+  approvalPath,
+  denyConfirmation,
+  isSameOriginPost,
+  isUuid,
+  withOAuthHeaders,
+} from '@/lib/oauth-consent';
+import { publicAppOrigin } from '@/lib/oauth-origin';
+import { getPrisma } from '@/lib/prisma';
+
+export const dynamic = 'force-dynamic';
+
+function see(location: string): Response {
+  return withOAuthHeaders(new Response(null, { headers: { Location: location }, status: 303 }));
+}
+
+function text(status: number, body: string): Response {
+  return withOAuthHeaders(new Response(body, { status }));
+}
+
+function field(form: FormData, key: string): string {
+  const v = form.get(key);
+  return typeof v === 'string' ? v : '';
+}
+
+/**
+ * Record the human's decision on a tier-2 confirmation. Bound to the web session
+ * (the MCP bearer is irrelevant), Origin-checked, and gated by the row's
+ * single-use approval nonce. Approving only sets `approved_at`; it never performs
+ * the write. The only redirect target is this app's own approval page.
+ */
+export async function POST(req: Request): Promise<Response> {
+  const config = getConfig();
+  if (!config.mcpPublicUrl) {
+    return text(404, 'Not found');
+  }
+  const expected = publicAppOrigin({
+    appBaseUrl: config.appBaseUrl,
+    isProduction: config.isProduction,
+    requestUrl: req.url,
+  });
+  if (!isSameOriginPost(req.headers, expected)) {
+    return text(403, 'Cross-origin request refused');
+  }
+
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    return text(400, 'Bad request');
+  }
+  const id = field(form, 'c');
+  if (!isUuid(id)) {
+    return text(400, 'Bad request');
+  }
+  const page = approvalPath(id) as string;
+  const failed = see(approvalPath(id, 'invalid_request') as string);
+
+  const user = await currentUser();
+  if (!user) {
+    return see(`/login?next=${encodeURIComponent(page)}`);
+  }
+
+  const decision = field(form, 'decision');
+  const approvalNonce = field(form, 'approval_nonce');
+  if (approvalNonce === '') {
+    return failed;
+  }
+  const db = getPrisma();
+  try {
+    if (decision === 'approve') {
+      await approveConfirmation(db, { approvalNonce, id, userId: user.id });
+      return see(page);
+    }
+    if (decision === 'deny') {
+      return (await denyConfirmation(db, { approvalNonce, id, userId: user.id }))
+        ? see(page)
+        : failed;
+    }
+    return text(400, 'Bad request');
+  } catch (err) {
+    if (err instanceof OAuthError) {
+      return failed;
+    }
+    throw err;
+  }
+}
