@@ -3,6 +3,7 @@ import { AuditAction } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { liveTx } from './roles';
 
 /**
  * Revokes one of the actor's own CLI/hook tokens. Revoke only: minting stays
@@ -16,7 +17,7 @@ export async function revokeHookToken(
   const tokenId = input.tokenId;
   const userId = ctx.actor.userId;
 
-  return ctx.db.$transaction(async (tx) => {
+  return liveTx(ctx.db, ctx, async (tx) => {
     const token = await tx.authToken.findFirst({
       select: { revokedAt: true },
       where: { id: tokenId, kind: 'HOOK', userId },

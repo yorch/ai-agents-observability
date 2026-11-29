@@ -10,6 +10,7 @@ vi.mock('@ai-agents-observability/queries/scores', () => scores);
 
 function setup(owned: boolean) {
   const tx = {
+    $queryRaw: vi.fn().mockResolvedValue([{ deactivatedAt: null, orgRole: 'MEMBER' }]),
     session: { findFirst: vi.fn().mockResolvedValue(owned ? { sessionId: 's' } : null) },
     sessionFeedback: { deleteMany: vi.fn(), upsert: vi.fn() },
   };
@@ -28,6 +29,14 @@ function setup(owned: boolean) {
 }
 
 describe('submitSessionFeedback', () => {
+  it('refuses a deactivated actor under the live lock (F7)', async () => {
+    const { ctx, tx } = setup(true);
+    tx.$queryRaw.mockResolvedValue([{ deactivatedAt: new Date(), orgRole: 'MEMBER' }]);
+    const out = await submitSessionFeedback(ctx, { sentiment: 'up', sessionId: 's' });
+    expect(out).toMatchObject({ code: 'forbidden', ok: false });
+    expect(tx.sessionFeedback.upsert).not.toHaveBeenCalled();
+  });
+
   it('refuses a session the actor does not own, writing nothing', async () => {
     scores.deleteScore.mockClear();
     const { ctx, tx } = setup(false);

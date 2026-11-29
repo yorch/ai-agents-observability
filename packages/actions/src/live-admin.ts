@@ -3,17 +3,26 @@ import type { Prisma, PrismaClient } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { ActionFailure, type ActionOutcome, actionFail, actionOk, isActionFailure } from './errors';
+import { lockActor } from './roles';
 
 export type Tx = Prisma.TransactionClient;
 
 /**
- * The in-transaction LIVE role re-check (F8). The actor's role is never carried
- * into a write: it is re-read here, inside the write transaction, so a demotion
- * or deactivation between the web/mcp check and the write is caught. A refusal
- * is `forbidden` (web adapters map it to a 404).
+ * The in-transaction LIVE role re-check (F8/F1): `lockActor(tx, ctx, 'admin')`,
+ * i.e. `SELECT ... FOR SHARE`, so a concurrent demotion or deactivation cannot
+ * commit between this check and the write. Refusal is `forbidden`.
  */
-export async function assertLiveOrgAdmin(
-  db: Pick<PrismaClient, 'user'> | Pick<Tx, 'user'>,
+export async function assertLiveOrgAdmin(tx: Tx, ctx: Pick<ActionCtx, 'actor'>): Promise<void> {
+  await lockActor(tx, ctx, 'admin');
+}
+
+/**
+ * Pre-flight gate for paths that must refuse non-admins BEFORE a DNS lookup is
+ * made on their behalf. A plain read: advisory only; the write transaction
+ * re-checks under the lock via {@link adminWrite}.
+ */
+export async function precheckLiveOrgAdmin(
+  db: Pick<PrismaClient, 'user'>,
   userId: string,
 ): Promise<void> {
   const user = await db.user.findUnique({
@@ -36,7 +45,7 @@ export async function adminWrite<T>(
 ): Promise<ActionOutcome<T>> {
   try {
     const value = await ctx.db.$transaction(async (tx) => {
-      await assertLiveOrgAdmin(tx, ctx.actor.userId);
+      await assertLiveOrgAdmin(tx, ctx);
       return fn(tx);
     });
     return actionOk(value);

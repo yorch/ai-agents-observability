@@ -86,7 +86,11 @@ export async function dispatchAlert(
     let success = false;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        await deliverOnce(ch.channelType, ch.config, payload, emailConfig, guard);
+        await deliverOnce(ch.channelType, ch.config, payload, emailConfig, {
+          ...guard,
+          onRefused: (detail) =>
+            logger?.warn({ channelType: ch.channelType, detail }, 'alert target refused'),
+        });
         success = true;
         lastError = null;
         break;

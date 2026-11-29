@@ -3,7 +3,7 @@ import { BudgetThresholdParamsSchema } from '@ai-agents-observability/schemas';
 import { type AlertTargetOptions, type AlertTargetType, validateAlertTarget } from './alert-target';
 import type { ActionCtx } from './ctx';
 import { ActionFailure, type ActionOutcome, actionFail } from './errors';
-import { adminWrite, assertLiveOrgAdmin, auditAdmin, type Tx } from './live-admin';
+import { adminWrite, auditAdmin, precheckLiveOrgAdmin, type Tx } from './live-admin';
 
 /**
  * Alert rule / channel / firing writes (M10b, E8). Every function:
@@ -400,7 +400,7 @@ export async function addChannel(
   const type = input.channelType as AlertTargetType;
   try {
     // Refuse non-admins before any DNS lookup is made on their behalf.
-    await assertLiveOrgAdmin(ctx.db, ctx.actor.userId);
+    await precheckLiveOrgAdmin(ctx.db, ctx.actor.userId);
     assertSinkAllowed(ctx, type);
     const value = await validateTarget(type, target, opts);
     return await adminWrite(ctx, async (tx) => {
@@ -438,7 +438,7 @@ export async function updateChannel(
     return actionFail('invalid_input', 'Enter a target URL or email address.');
   }
   try {
-    await assertLiveOrgAdmin(ctx.db, ctx.actor.userId);
+    await precheckLiveOrgAdmin(ctx.db, ctx.actor.userId);
     const existing = await ctx.db.alertChannelConfig.findUnique({ where: { id: input.channelId } });
     if (!existing) {
       return fail('not_found', CHANNEL_NOT_FOUND);
@@ -490,7 +490,7 @@ export async function setChannelEnabled(
     return actionFail('invalid_input', MISSING_CHANNEL);
   }
   try {
-    await assertLiveOrgAdmin(ctx.db, ctx.actor.userId);
+    await precheckLiveOrgAdmin(ctx.db, ctx.actor.userId);
     const existing = await ctx.db.alertChannelConfig.findUnique({ where: { id: input.channelId } });
     if (!existing) {
       return fail('not_found', CHANNEL_NOT_FOUND);

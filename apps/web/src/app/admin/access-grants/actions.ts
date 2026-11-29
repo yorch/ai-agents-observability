@@ -39,14 +39,18 @@ export const requestGrant = withActionResult(async (formData) => {
   return result;
 });
 
-/** Approve one pending grant (default 48h, capped at 720h). Refuses self-approval. */
+/** Approve one pending grant (default 48h; more than 720h is rejected). Refuses self-approval. */
 export const approveGrant = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   const outcome = await approveGrantDomain(await webActionCtx(user.id), {
     hours: parseHours(formData),
     id: String(formData.get('id') ?? ''),
   });
-  const result = toActionResult(outcome, () => 'Grant approved.');
+  const result = toActionResult(
+    outcome,
+    (v) =>
+      `Grant approved, expires ${v.expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
+  );
   revalidatePath('/admin/access-grants');
   return result;
 });

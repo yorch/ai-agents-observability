@@ -10,11 +10,21 @@ export const DEFAULT_GRANT_HOURS = 48;
 
 const HOUR_MS = 3_600_000;
 
-/** Positive hours, else the default; always capped at `policy.maxGrantHours`. */
-export function resolveGrantHours(raw: number | null | undefined, maxGrantHours: number): number {
+/**
+ * Positive hours, else the default. Hours above `maxGrantHours` are REJECTED
+ * (F8: never silently clamped, which would report a shorter grant than asked
+ * for as a plain success); `null` means the request is over the cap.
+ */
+export function resolveGrantHours(
+  raw: number | null | undefined,
+  maxGrantHours: number,
+): number | null {
   const hours = typeof raw === 'number' && raw > 0 ? raw : DEFAULT_GRANT_HOURS;
-  return Math.min(hours, maxGrantHours);
+  return hours > maxGrantHours ? null : hours;
 }
+
+const hoursTooLong = (max: number) =>
+  actionFail('invalid_input', `Grant duration can't exceed ${max} hours.`);
 
 export type RequestGrantInput = {
   scope: GrantScope;
@@ -83,6 +93,9 @@ export async function approveGrant(
     return actionFail('invalid_input', 'Missing grant id — refresh and try again.');
   }
   const hours = resolveGrantHours(input.hours, ctx.policy.maxGrantHours);
+  if (hours === null) {
+    return hoursTooLong(ctx.policy.maxGrantHours);
+  }
   return inTransaction(ctx, async (tx) => {
     await lockActor(tx, ctx, 'admin');
     const now = ctx.now();
@@ -100,7 +113,7 @@ export async function approveGrant(
       await auditInTx(
         tx,
         {
-          action: 'GRANT_REQUESTED',
+          action: 'GRANT_DENIED',
           actorUserId: ctx.actor.userId,
           justification: 'Refused: self-approval of an access grant',
           targetSessionId: grant.targetSessionId ?? undefined,
@@ -147,6 +160,9 @@ export async function approveAllPending(
   input: { hours?: number | null },
 ): Promise<ActionOutcome<ApproveAllResult>> {
   const hours = resolveGrantHours(input.hours, ctx.policy.maxGrantHours);
+  if (hours === null) {
+    return hoursTooLong(ctx.policy.maxGrantHours);
+  }
   return inTransaction(ctx, async (tx) => {
     await lockActor(tx, ctx, 'admin');
     const now = ctx.now();

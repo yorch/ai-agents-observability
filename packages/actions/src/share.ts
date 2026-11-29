@@ -3,6 +3,7 @@ import { AuditAction, GrantScope } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { liveTx } from './roles';
 
 export const SHARE_ALLOWED_DAYS = [1, 7, 30] as const;
 export const SHARE_DEFAULT_DAYS = 7;
@@ -31,7 +32,7 @@ export async function shareSession(
   }
   const actorId = ctx.actor.userId;
 
-  return ctx.db.$transaction(async (tx) => {
+  return liveTx(ctx.db, ctx, async (tx) => {
     const session = await tx.session.findFirst({
       select: { sessionId: true },
       where: { sessionId, userId: actorId },
@@ -108,7 +109,7 @@ export async function revokeShare(
   }
   const actorId = ctx.actor.userId;
 
-  return ctx.db.$transaction(async (tx) => {
+  return liveTx(ctx.db, ctx, async (tx) => {
     const session = await tx.session.findFirst({
       select: { sessionId: true },
       where: { sessionId, userId: actorId },

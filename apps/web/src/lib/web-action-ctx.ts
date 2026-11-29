@@ -10,6 +10,7 @@ import { notFound, redirect } from 'next/navigation';
 
 import type { ActionResult } from './action-result';
 import { getAllRunsPrisma, getPrisma } from './prisma';
+import { getRequestId } from './request-context';
 import { clientIp } from './request-meta';
 
 async function requestMeta(): Promise<{ ip: string | null; userAgent: string | null }> {
@@ -28,7 +29,7 @@ export async function webActionCtx(userId: string): Promise<ActionCtx> {
     // run-kind-exempt: forwards the caller's mandatory reason; each domain function argues its own.
     allRunsDb: (reason) => getAllRunsPrisma(reason),
     db: getPrisma(),
-    meta: await requestMeta(),
+    meta: { ...(await requestMeta()), requestId: getRequestId() },
     now: () => new Date(),
     policy: webActionPolicy(),
   };
@@ -42,12 +43,20 @@ export async function webActionCtx(userId: string): Promise<ActionCtx> {
 export function toActionResult<T>(
   outcome: ActionOutcome<T>,
   onOk: (value: T) => string,
+  options: {
+    /**
+     * Show a domain `not_found` ("Rule not found, refresh") inline instead of as
+     * a 404 page. `forbidden` / `insufficient_scope` still 404 (they are the
+     * hidden-admin-surface refusal, not a stale row).
+     */
+    inlineNotFound?: boolean;
+  } = {},
 ): ActionResult {
   if (outcome.ok) {
     return { message: onOk(outcome.value), ok: true };
   }
   const disposition = ACTION_ERROR_DISPOSITION[outcome.code];
-  if (disposition === 'not_found') {
+  if (disposition === 'not_found' && !(options.inlineNotFound && outcome.code === 'not_found')) {
     notFound();
   }
   if (disposition === 'redirect_login') {

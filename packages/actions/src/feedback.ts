@@ -7,6 +7,7 @@ import {
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { liveTx } from './roles';
 
 export const MAX_FEEDBACK_NOTE_LENGTH = 1000;
 
@@ -40,7 +41,7 @@ export async function submitSessionFeedback(
   const shape = parseRubricShape(input.rubricShape ?? '');
   const outcome = parseRubricOutcome(input.rubricOutcome ?? '');
 
-  return ctx.db.$transaction(async (tx) => {
+  return liveTx<{ cleared: boolean }>(ctx.db, ctx, async (tx) => {
     const session = await tx.session.findFirst({
       select: { sessionId: true },
       where: { sessionId, userId },

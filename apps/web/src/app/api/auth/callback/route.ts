@@ -81,6 +81,19 @@ export const GET = withRouteLogging('auth.callback', async (request: Request) =>
 
     const db = getPrisma();
     const githubId = BigInt(identity.external_id);
+    // F8: refuse a deactivated account BEFORE the upsert, so a refused login does
+    // not refresh `lastSeenAt` (or profile fields) and look recently active.
+    const existing = await db.user.findUnique({
+      select: { deactivatedAt: true, id: true },
+      where: { githubId },
+    });
+    if (existing?.deactivatedAt) {
+      logger.warn(
+        { reqId: getRequestId(), userId: existing.id },
+        'auth.callback.account_deactivated',
+      );
+      return await oauthErrorResponse('account_deactivated');
+    }
     const user = await db.user.upsert({
       create: {
         displayName: identity.display_name,

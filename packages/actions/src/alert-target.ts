@@ -28,7 +28,13 @@ const SLACK_HOST = 'hooks.slack.com';
 
 export type AlertTargetResult =
   | { ok: true /** normalized value to store */; value: string; addresses: string[] }
-  | { ok: false; reason: string };
+  | {
+      ok: false;
+      /** Safe to show to the caller: never contains resolved addresses. */
+      reason: string;
+      /** Operator-only detail (resolved internal addresses). Log it; never return it to a user. */
+      detail?: string;
+    };
 
 export type AlertTargetOptions = {
   /** Resolve a hostname to ALL of its A/AAAA addresses. Injectable for tests. */
@@ -284,7 +290,8 @@ function internalNameReason(host: string): string | null {
 // Validators
 // ---------------------------------------------------------------------------
 
-const fail = (reason: string): AlertTargetResult => ({ ok: false, reason });
+const fail = (reason: string, detail?: string): AlertTargetResult =>
+  detail === undefined ? { ok: false, reason } : { detail, ok: false, reason };
 
 function validateEmail(value: string): AlertTargetResult {
   if (value.length > MAX_EMAIL_LENGTH) {
@@ -405,7 +412,11 @@ export async function validateAlertTarget(
     for (const addr of addresses) {
       const reason = disallowedAddressReason(addr);
       if (reason) {
-        return fail(`target host resolves to a disallowed address (${addr}): ${reason}`);
+        // F5: do not echo the resolved address (an internal-DNS oracle); detail is for logs only.
+        return fail(
+          'target host is not allowed',
+          `resolves to a disallowed address (${addr}): ${reason}`,
+        );
       }
     }
   }

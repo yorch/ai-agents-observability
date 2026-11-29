@@ -2,6 +2,7 @@ import { isUniqueViolation } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { liveTx } from './roles';
 
 export const MAX_DISPLAY_NAME_LENGTH = 120;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -43,18 +44,18 @@ export async function updateProfile(
   }
 
   try {
-    const updated = await ctx.db.$transaction(async (tx) =>
-      tx.user.update({
+    return await liveTx(ctx.db, ctx, async (tx) => {
+      const updated = await tx.user.update({
         data: { displayName: displayName || null, ...(email === undefined ? {} : { email }) },
         select: { displayName: true, email: true },
         where: { id: ctx.actor.userId },
-      }),
-    );
-    return actionOk(
-      email === undefined
-        ? { displayName: updated.displayName }
-        : { displayName: updated.displayName, email: updated.email },
-    );
+      });
+      return actionOk(
+        email === undefined
+          ? { displayName: updated.displayName }
+          : { displayName: updated.displayName, email: updated.email },
+      );
+    });
   } catch (err) {
     if (isUniqueViolation(err)) {
       return actionFail('conflict', 'That email is already used by another account.');

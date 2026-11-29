@@ -111,6 +111,18 @@ describe('sanitizeNext', () => {
     expect(sanitizeNext(value)).toBeNull();
   });
 
+  it('fails closed when the path is still decoding after the max rounds (F6)', async () => {
+    const { sanitizeNext } = await import('../src/lib/session-cookie.js');
+    // `/` + 6 layers of encoding of "2F": still changing after 5 rounds.
+    let hidden = '%2F';
+    for (let i = 0; i < 5; i++) {
+      hidden = hidden.replace('%', '%25');
+    }
+    expect(sanitizeNext(`/${hidden}evil`)).toBeNull();
+    // Converges within the budget, nothing unsafe: still accepted.
+    expect(sanitizeNext('/a%2520b')).toBe('/a%2520b');
+  });
+
   it.each([
     '/me',
     '/me?x=1&y=%20z',

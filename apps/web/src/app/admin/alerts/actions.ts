@@ -1,8 +1,6 @@
 'use server';
 
-import { WEB_CHANNEL } from '@ai-agents-observability/access';
 import {
-  type ActionCtx,
   type ActionOutcome,
   acknowledgeAlert as acknowledgeAlertDomain,
   addChannel as addChannelDomain,
@@ -12,18 +10,12 @@ import {
   silenceRule as silenceRuleDomain,
   unsilenceRule as unsilenceRuleDomain,
   updateBudgetThreshold as updateBudgetThresholdDomain,
-  webActionPolicy,
 } from '@ai-agents-observability/actions';
 import { revalidatePath } from 'next/cache';
-import { headers } from 'next/headers';
-import { notFound } from 'next/navigation';
 
 import { type ActionResult, withActionResult } from '@/lib/action-result';
-import { redirectToLogin } from '@/lib/auth';
-import { getAllRunsPrisma, getPrisma } from '@/lib/prisma';
-import { getRequestId } from '@/lib/request-context';
-import { clientIp } from '@/lib/request-meta';
 import { requireOrgAdmin } from '@/lib/roles';
+import { toActionResult, webActionCtx } from '@/lib/web-action-ctx';
 
 // Thin web adapter over the domain functions in `packages/actions/src/alerts.ts`.
 // This file owns the framework edges only: the cookie session, the 404/login
@@ -32,45 +24,18 @@ import { requireOrgAdmin } from '@/lib/roles';
 
 const PATH = '/admin/alerts';
 
-async function webCtx(userId: string): Promise<ActionCtx> {
-  let ip: string | null = null;
-  let userAgent: string | null = null;
-  try {
-    const h = await headers();
-    ip = clientIp(h);
-    userAgent = h.get('user-agent');
-  } catch {
-    // outside a request (tests): audit rows just carry no ip/user agent
-  }
-  return {
-    actor: { channel: WEB_CHANNEL, userId },
-    // run-kind-exempt: forwards the caller's mandatory reason; each domain function argues its own.
-    allRunsDb: (reason) => getAllRunsPrisma(reason),
-    db: getPrisma(),
-    meta: { ip, requestId: getRequestId(), userAgent },
-    now: () => new Date(),
-    policy: webActionPolicy(),
-  };
-}
-
-async function toResult(outcome: ActionOutcome<{ message: string }>): Promise<ActionResult> {
-  if (outcome.ok) {
+function toResult(outcome: ActionOutcome<{ message: string }>): ActionResult {
+  const result = toActionResult(outcome, (v) => v.message, { inlineNotFound: true });
+  if (result.ok) {
     revalidatePath(PATH);
-    return { message: outcome.value.message, ok: true };
   }
-  if (outcome.code === 'unauthenticated') {
-    return redirectToLogin();
-  }
-  if (outcome.code === 'forbidden' || outcome.code === 'insufficient_scope') {
-    return notFound();
-  }
-  return { error: outcome.message, ok: false };
+  return result;
 }
 
 export const toggleRule = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await setRuleEnabled(await webCtx(user.id), {
+    await setRuleEnabled(await webActionCtx(user.id), {
       enabled: String(formData.get('enabled') ?? '') === 'true',
       ruleId: String(formData.get('id') ?? ''),
     }),
@@ -84,7 +49,7 @@ export const toggleRule = withActionResult(async (formData) => {
 export const updateBudgetThreshold = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await updateBudgetThresholdDomain(await webCtx(user.id), {
+    await updateBudgetThresholdDomain(await webActionCtx(user.id), {
       budgetUsd: formData.get('budgetUsd'),
       ruleId: String(formData.get('id') ?? ''),
       windowDays: formData.get('windowDays'),
@@ -96,7 +61,7 @@ export const updateBudgetThreshold = withActionResult(async (formData) => {
 export const addChannel = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await addChannelDomain(await webCtx(user.id), {
+    await addChannelDomain(await webActionCtx(user.id), {
       channelType: String(formData.get('channelType') ?? ''),
       target: String(formData.get('target') ?? ''),
     }),
@@ -106,7 +71,7 @@ export const addChannel = withActionResult(async (formData) => {
 export const toggleChannel = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await setChannelEnabled(await webCtx(user.id), {
+    await setChannelEnabled(await webActionCtx(user.id), {
       channelId: String(formData.get('id') ?? ''),
       enabled: String(formData.get('enabled') ?? '') === 'true',
     }),
@@ -116,7 +81,7 @@ export const toggleChannel = withActionResult(async (formData) => {
 export const deleteChannel = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await deleteChannelDomain(await webCtx(user.id), {
+    await deleteChannelDomain(await webActionCtx(user.id), {
       channelId: String(formData.get('id') ?? ''),
     }),
   );
@@ -126,7 +91,7 @@ export const deleteChannel = withActionResult(async (formData) => {
 export const acknowledgeAlert = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await acknowledgeAlertDomain(await webCtx(user.id), {
+    await acknowledgeAlertDomain(await webActionCtx(user.id), {
       alertId: String(formData.get('id') ?? ''),
     }),
   );
@@ -136,7 +101,7 @@ export const acknowledgeAlert = withActionResult(async (formData) => {
 export const silenceRule = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await silenceRuleDomain(await webCtx(user.id), {
+    await silenceRuleDomain(await webActionCtx(user.id), {
       hours: Number(formData.get('hours') ?? 0),
       ruleId: String(formData.get('id') ?? ''),
     }),
@@ -147,6 +112,8 @@ export const silenceRule = withActionResult(async (formData) => {
 export const unsilenceRule = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await unsilenceRuleDomain(await webCtx(user.id), { ruleId: String(formData.get('id') ?? '') }),
+    await unsilenceRuleDomain(await webActionCtx(user.id), {
+      ruleId: String(formData.get('id') ?? ''),
+    }),
   );
 });

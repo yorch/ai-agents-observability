@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   requestId: '917ae065-bc20-4c85-8fe1-028bcb440839',
   setAuthCookies: vi.fn(),
   syncLoginTeams: vi.fn(),
+  userFindUnique: vi.fn(),
   userUpsert: vi.fn(),
 }));
 
@@ -60,7 +61,7 @@ vi.mock('@/lib/oauth-origin', () => ({
 }));
 
 vi.mock('@/lib/prisma', () => ({
-  getPrisma: () => ({ user: { upsert: mocks.userUpsert } }),
+  getPrisma: () => ({ user: { findUnique: mocks.userFindUnique, upsert: mocks.userUpsert } }),
 }));
 
 vi.mock('@/lib/request-context', () => ({
@@ -110,6 +111,7 @@ beforeEach(() => {
   mocks.setAuthCookies.mockResolvedValue(undefined);
   mocks.syncLoginTeams.mockResolvedValue(undefined);
   mocks.userUpsert.mockResolvedValue({ deactivatedAt: null, id: 'user-id' });
+  mocks.userFindUnique.mockResolvedValue(null);
   mocks.allowedOrg = undefined;
   mocks.isOrgMember.mockResolvedValue(true);
 });
@@ -196,9 +198,11 @@ describe('GitHub OAuth callback access policy', () => {
   });
 
   it('rejects a deactivated user without issuing tokens', async () => {
-    mocks.userUpsert.mockResolvedValue({ deactivatedAt: new Date(), id: 'user-id' });
+    // F8: refused BEFORE the upsert, so lastSeenAt is not refreshed.
+    mocks.userFindUnique.mockResolvedValue({ deactivatedAt: new Date(), id: 'user-id' });
     const location = errorLocation(await ok());
     expect(location.searchParams.get('auth_error')).toBe('account_deactivated');
+    expect(mocks.userUpsert).not.toHaveBeenCalled();
     expect(mocks.issueAccessToken).not.toHaveBeenCalled();
     expect(mocks.issueRefreshToken).not.toHaveBeenCalled();
     expect(mocks.setAuthCookies).not.toHaveBeenCalled();

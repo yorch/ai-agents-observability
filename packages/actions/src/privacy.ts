@@ -3,6 +3,7 @@ import { AuditAction } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionOk } from './errors';
+import { liveTx } from './roles';
 
 export const PRIVACY_KEYS = [
   'shareMetadataWithTeam',
@@ -46,7 +47,7 @@ export async function updatePrivacySettings(
     }
   }
 
-  const result = await ctx.db.$transaction(async (tx) => {
+  const outcome = await liveTx(ctx.db, ctx, async (tx) => {
     const row = await tx.visibilityPolicy.findUnique({ where: { userId } });
     const before: PrivacySettings = { ...PRIVACY_DEFAULTS };
     if (row) {
@@ -78,7 +79,7 @@ export async function updatePrivacySettings(
         ctx.actor.channel,
       );
     }
-    return { after, before, changed: changes.length > 0 };
+    return actionOk({ after, before, changed: changes.length > 0 });
   });
-  return actionOk(result);
+  return outcome;
 }

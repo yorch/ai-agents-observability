@@ -47,6 +47,23 @@ describe('send-time SSRF guard', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('does not reveal the resolved internal address in the error (F5); detail goes to onRefused only', async () => {
+    const fetchImpl = okFetch();
+    const onRefused = vi.fn();
+    const err = await sendWebhook('https://hooks.example.com/a', payload, {
+      fetchImpl,
+      onRefused,
+      resolve: async () => ['10.1.2.3'],
+    }).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(err?.message).toMatch(/target not allowed/);
+    expect(err?.message).not.toMatch(/10\.1\.2\.3|resolves/);
+    expect(onRefused).toHaveBeenCalledWith(expect.stringContaining('10.1.2.3'));
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it.each([
     'http://hooks.example.com/a',
     'https://127.0.0.1/a',
