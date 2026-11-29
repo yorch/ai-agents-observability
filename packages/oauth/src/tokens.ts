@@ -28,6 +28,13 @@ export const REFRESH_RACE_WINDOW_MS = 30_000;
 export const MAX_REFRESH_SIBLINGS = 8;
 /** `revokedReason` for a single revoked access token (does NOT revoke the family). */
 export const ACCESS_REVOKED_REASON = 'access_revoked';
+/**
+ * `revokedReason` for a refresh sibling (and its access row) that lost a refresh race:
+ * another sibling of the same parent was used first. Like `ACCESS_REVOKED_REASON` it
+ * does NOT mark the family revoked. Presenting such a token after the race window is
+ * reuse and revokes the family; inside the window it is a plain `invalid_grant`.
+ */
+export const RACE_LOSER_REASON = 'race_loser';
 
 export type TokenDeps = {
   keyPair: McpKeyPair;
@@ -44,7 +51,8 @@ export type TokenResponse = {
   access_token: string;
   token_type: 'Bearer';
   expires_in: number;
-  refresh_token: string;
+  /** Omitted when the client never registered the `refresh_token` grant. */
+  refresh_token?: string;
   scope: string;
 };
 
@@ -59,7 +67,11 @@ const SLIDING_MS = TOKEN_LIFETIMES.refreshSlidingSeconds * 1000;
 export async function isFamilyRevoked(tx: DbOrTx, familyId: string): Promise<boolean> {
   const hit = await tx.oAuthToken.findFirst({
     select: { id: true },
-    where: { familyId, NOT: { revokedReason: ACCESS_REVOKED_REASON }, revokedAt: { not: null } },
+    where: {
+      familyId,
+      NOT: [{ revokedReason: ACCESS_REVOKED_REASON }, { revokedReason: RACE_LOSER_REASON }],
+      revokedAt: { not: null },
+    },
   });
   return hit !== null;
 }
@@ -76,6 +88,8 @@ async function mintPair(
     /** Absolute end of the family. */
     deadline: Date;
     now: Date;
+    /** False when the client did not register the refresh_token grant. */
+    exposeRefresh: boolean;
   },
 ): Promise<TokenResponse> {
   const { now } = input;
@@ -135,10 +149,79 @@ async function mintPair(
   return {
     access_token: signed.token,
     expires_in: ttl,
-    refresh_token: refreshToken,
+    ...(input.exposeRefresh ? { refresh_token: refreshToken } : {}),
     scope: input.scope,
     token_type: 'Bearer',
   };
+}
+
+/**
+ * First use wins. Once one refresh sibling is rotated, or one sibling's access token
+ * is first used, every OTHER unused sibling of the same parent (and its access row) is
+ * revoked as `race_loser`. A later presentation of a loser outside the race window is
+ * reuse and revokes the whole family, so a branch forked from a stolen token cannot
+ * run in parallel undetected.
+ */
+export async function pruneRaceSiblings(
+  tx: Tx,
+  winnerRefresh: { id: string; parentId: string | null; familyId: string },
+  now: Date,
+): Promise<number> {
+  if (!winnerRefresh.parentId) {
+    return 0;
+  }
+  const losers = await tx.oAuthToken.findMany({
+    select: { id: true },
+    where: {
+      familyId: winnerRefresh.familyId,
+      id: { not: winnerRefresh.id },
+      kind: 'REFRESH',
+      parentId: winnerRefresh.parentId,
+      revokedAt: null,
+      usedAt: null,
+    },
+  });
+  if (losers.length === 0) {
+    return 0;
+  }
+  const ids = losers.map((l) => l.id);
+  const data = { revokedAt: now, revokedReason: RACE_LOSER_REASON };
+  await tx.oAuthToken.updateMany({ data, where: { id: { in: ids }, revokedAt: null } });
+  await tx.oAuthToken.updateMany({
+    data,
+    where: { kind: 'ACCESS', parentId: { in: ids }, revokedAt: null },
+  });
+  return ids.length;
+}
+
+/**
+ * Record the first use of an access token (sets `last_used_at` if still null) and apply
+ * first-use-wins pruning to the siblings of its refresh token. Idempotent.
+ */
+export async function markAccessFirstUse(db: DbOrTx, jti: string, now: Date): Promise<void> {
+  await inTx(db, async (tx) => {
+    const res = await tx.oAuthToken.updateMany({
+      data: { lastUsedAt: now },
+      where: { id: jti, kind: 'ACCESS', lastUsedAt: null },
+    });
+    if (res.count !== 1) {
+      return;
+    }
+    const access = await tx.oAuthToken.findUnique({
+      select: { parentId: true },
+      where: { id: jti },
+    });
+    if (!access?.parentId) {
+      return;
+    }
+    const refreshRow = await tx.oAuthToken.findUnique({
+      select: { familyId: true, id: true, parentId: true },
+      where: { id: access.parentId },
+    });
+    if (refreshRow) {
+      await pruneRaceSiblings(tx, refreshRow, now);
+    }
+  });
 }
 
 async function assertUserAndConsentActive(
@@ -221,6 +304,7 @@ export async function exchangeAuthorizationCode(
       const token = await mintPair(tx, deps, {
         clientId: redeemed.clientId,
         deadline,
+        exposeRefresh: client.grantTypes.includes('refresh_token'),
         familyId: redeemed.familyId,
         now,
         parentId: null,
@@ -291,6 +375,30 @@ export async function refreshTokens(
     if (!constantTimeEqual(row.clientId, client.id)) {
       return fail('refresh token was issued to another client');
     }
+    const reuse = async (why: string): Promise<RefreshOutcome> => {
+      await revokeFamilyRows(tx, row.familyId, 'refresh_reuse', now);
+      await writeAudit(tx, {
+        action: 'MCP_TOKEN_REUSE_DETECTED',
+        clientId: row.clientId,
+        justification: why,
+        userId: row.userId,
+      });
+      return { kind: 'reuse' };
+    };
+    if (row.revokedAt && row.revokedReason === RACE_LOSER_REASON) {
+      // A sibling that lost a race. Inside the window this is the benign tail of a
+      // shared-store race; later it is a parallel branch still being exercised.
+      if (
+        now.getTime() - row.revokedAt.getTime() <= REFRESH_RACE_WINDOW_MS &&
+        !(await isFamilyRevoked(tx, row.familyId))
+      ) {
+        return fail('refresh token is revoked or expired');
+      }
+      if (await isFamilyRevoked(tx, row.familyId)) {
+        return fail('refresh token is revoked or expired');
+      }
+      return reuse('race_loser_replayed');
+    }
     if (row.revokedAt || row.expiresAt.getTime() <= now.getTime()) {
       return fail('refresh token is revoked or expired');
     }
@@ -316,17 +424,20 @@ export async function refreshTokens(
       }
     }
 
-    // The absolute family end is derived from the family's first row and the
-    // PARENT's scope set, so a downscope can never lengthen a tier-2 family.
+    // The absolute family end is derived from the family's FIRST row: its issue time
+    // and the scope set it was minted with. Using the presented row's scope would let a
+    // tier-2 family shed its 8 h cap across two hops (downscope, then refresh again).
     const first = await tx.oAuthToken.findFirst({
       orderBy: { issuedAt: 'asc' },
-      select: { issuedAt: true },
+      select: { issuedAt: true, scope: true },
       where: { familyId: row.familyId },
     });
     const start = first?.issuedAt ?? row.issuedAt;
     const deadline = new Date(
       start.getTime() +
-        refreshAbsoluteSeconds(parentScopes, { githubAllowedOrgSet: deps.githubAllowedOrgSet }) *
+        refreshAbsoluteSeconds(parseScopeString(first?.scope ?? row.scope), {
+          githubAllowedOrgSet: deps.githubAllowedOrgSet,
+        }) *
           1000,
     );
     if (deadline.getTime() <= now.getTime()) {
@@ -336,6 +447,7 @@ export async function refreshTokens(
       mintPair(tx, deps, {
         clientId: row.clientId,
         deadline,
+        exposeRefresh: true,
         familyId: row.familyId,
         now,
         parentId: row.id,
@@ -349,6 +461,8 @@ export async function refreshTokens(
       where: { expiresAt: { gt: now }, id: row.id, revokedAt: null, usedAt: null },
     });
     if (consumed.count === 1) {
+      // First use wins: rotating this token retires any race siblings of it.
+      await pruneRaceSiblings(tx, row, now);
       return { kind: 'ok', response: await mint() };
     }
 
@@ -357,19 +471,17 @@ export async function refreshTokens(
     if (!fresh || fresh.revokedAt || !fresh.usedAt) {
       return fail('refresh token is revoked or expired');
     }
-    const reuse = async (why: string): Promise<RefreshOutcome> => {
-      await revokeFamilyRows(tx, row.familyId, 'refresh_reuse', now);
-      await writeAudit(tx, {
-        action: 'MCP_TOKEN_REUSE_DETECTED',
-        clientId: row.clientId,
-        justification: why,
-        userId: row.userId,
-      });
-      return { kind: 'reuse' };
-    };
-
     if (now.getTime() - fresh.usedAt.getTime() > REFRESH_RACE_WINDOW_MS) {
       return reuse('outside_race_window');
+    }
+    // Take the parent row lock FIRST (this serialises concurrent racers and a family
+    // revocation), then count: the sibling cap is atomic.
+    const locked = await tx.oAuthToken.updateMany({
+      data: { usedAt: fresh.usedAt },
+      where: { id: row.id, revokedAt: null },
+    });
+    if (locked.count !== 1) {
+      return fail('refresh token is revoked or expired');
     }
     const children = await tx.oAuthToken.findMany({
       where: { familyId: row.familyId, kind: 'REFRESH', parentId: row.id },
@@ -387,15 +499,6 @@ export async function refreshTokens(
       return reuse('child_access_already_used');
     }
 
-    // Take the parent row lock and re-check it is still unrevoked (serialises with
-    // a concurrent family revocation).
-    const locked = await tx.oAuthToken.updateMany({
-      data: { usedAt: fresh.usedAt },
-      where: { id: row.id, revokedAt: null },
-    });
-    if (locked.count !== 1) {
-      return fail('refresh token is revoked or expired');
-    }
     const response = await mint();
     await writeAudit(tx, {
       action: 'MCP_TOKEN_REFRESH_RACE',
@@ -443,7 +546,10 @@ export async function verifyAccessToken(
     now: Math.floor(now.getTime() / 1000),
   });
   const row = await db.oAuthToken.findUnique({
-    include: { user: { select: { deactivatedAt: true, orgRole: true } } },
+    include: {
+      client: { select: { disabledAt: true } },
+      user: { select: { deactivatedAt: true, orgRole: true } },
+    },
     where: { id: payload.jti },
   });
   if (
@@ -452,7 +558,9 @@ export async function verifyAccessToken(
     row.userId !== payload.userId ||
     row.clientId !== payload.clientId ||
     row.familyId !== payload.familyId ||
-    row.user.deactivatedAt
+    row.user.deactivatedAt ||
+    // The FK guarantees the client row; tolerate its absence in lightweight test doubles.
+    row.client?.disabledAt
   ) {
     throw new Error('Token is revoked or unknown');
   }

@@ -31,6 +31,60 @@ export async function revokeUserClientTokens(
   return res.count;
 }
 
+/**
+ * Account deactivation: revoke every token the user holds AND every stored consent,
+ * so clearing `deactivatedAt` later cannot resurrect dormant families (up to 90 days
+ * old) or pre-ticked consent. Call it wherever `deactivatedAt` is set.
+ */
+export async function revokeAllForUser(
+  db: DbOrTx,
+  userId: string,
+  reason = 'user_deactivated',
+  now: Date = new Date(),
+): Promise<{ tokens: number; consents: number }> {
+  return inTx(db, async (tx) => {
+    const tokens = await revokeAllUserTokens(tx, userId, reason, now);
+    const consents = await tx.oAuthConsent.updateMany({
+      data: { revokedAt: now },
+      where: { revokedAt: null, userId },
+    });
+    return { consents: consents.count, tokens };
+  });
+}
+
+/**
+ * Operator kill switch for a hostile client (typically a dynamically registered one):
+ * sets `disabled_at` (the token endpoint, authorize, consent and `verifyAccessToken`
+ * all refuse a disabled client), revokes every token of every user and every consent.
+ * Returns false for an unknown client.
+ */
+export async function disableClient(
+  db: DbOrTx,
+  clientId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  return inTx(db, async (tx) => {
+    const res = await tx.oAuthClient.updateMany({
+      data: { disabledAt: now },
+      where: { disabledAt: null, id: clientId },
+    });
+    const exists =
+      res.count === 1 || (await tx.oAuthClient.findUnique({ where: { id: clientId } }));
+    if (!exists) {
+      return false;
+    }
+    await tx.oAuthToken.updateMany({
+      data: { revokedAt: now, revokedReason: 'client_disabled' },
+      where: { clientId, revokedAt: null },
+    });
+    await tx.oAuthConsent.updateMany({
+      data: { revokedAt: now },
+      where: { clientId, revokedAt: null },
+    });
+    return true;
+  });
+}
+
 /** Revoke everything a user holds (account deactivation). */
 export async function revokeAllUserTokens(
   db: DbOrTx,
@@ -63,6 +117,26 @@ export async function revokeFamily(
       return false;
     }
     await revokeFamilyRows(tx, input.familyId, input.reason ?? 'user_revoked', now);
+    // The last live family of a client takes the stored consent with it, so the client
+    // does not keep a pre-ticked consent the user believes they removed. Other live
+    // families keep working, so the consent they depend on stays.
+    const otherLive = await tx.oAuthToken.findFirst({
+      select: { id: true },
+      where: {
+        clientId: owned.clientId,
+        expiresAt: { gt: now },
+        kind: 'REFRESH',
+        revokedAt: null,
+        usedAt: null,
+        userId: input.userId,
+      },
+    });
+    if (!otherLive) {
+      await tx.oAuthConsent.updateMany({
+        data: { revokedAt: now },
+        where: { clientId: owned.clientId, revokedAt: null, userId: input.userId },
+      });
+    }
     await writeAudit(tx, {
       action: 'MCP_TOKEN_REVOKED',
       clientId: owned.clientId,
@@ -90,6 +164,24 @@ export async function listActiveFamilies(
     orderBy: { issuedAt: 'desc' },
     where: { expiresAt: { gt: now }, kind: 'REFRESH', revokedAt: null, usedAt: null, userId },
   });
+  // Refresh rows never record use; the signal is on the family's access rows.
+  const used = rows.length
+    ? await db.oAuthToken.findMany({
+        select: { familyId: true, lastUsedAt: true },
+        where: {
+          familyId: { in: [...new Set(rows.map((r) => r.familyId))] },
+          kind: 'ACCESS',
+          lastUsedAt: { not: null },
+        },
+      })
+    : [];
+  const lastUsed = new Map<string, Date>();
+  for (const u of used) {
+    const prev = lastUsed.get(u.familyId);
+    if (u.lastUsedAt && (!prev || u.lastUsedAt > prev)) {
+      lastUsed.set(u.familyId, u.lastUsedAt);
+    }
+  }
   const seen = new Map<string, ActiveFamily>();
   for (const r of rows) {
     if (!seen.has(r.familyId)) {
@@ -97,7 +189,7 @@ export async function listActiveFamilies(
         clientId: r.clientId,
         familyId: r.familyId,
         issuedAt: r.issuedAt,
-        lastUsedAt: r.lastUsedAt,
+        lastUsedAt: lastUsed.get(r.familyId) ?? r.lastUsedAt,
         scope: r.scope,
       });
     }

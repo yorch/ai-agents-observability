@@ -13,6 +13,7 @@ import {
   APPROVAL_ERRORS,
   type ConfirmationStatus,
   confirmationStatus,
+  displayClientName,
   isUuid,
   parseApprovalError,
   quoteUntrusted,
@@ -99,8 +100,9 @@ export default async function ApprovePage({ searchParams }: Props) {
           <dd className="font-mono text-text">{tool}</dd>
           <dt className="text-text-3">Client</dt>
           <dd className="flex flex-wrap items-center gap-2 text-text">
-            {client?.clientName ?? 'Unknown client'}
+            {client ? displayClientName(client.clientName) : 'Unknown client'}
             <Badge tone="warn">Unverified</Badge>
+            <span className="font-mono text-xs text-text-3">id {pending.clientId.slice(0, 8)}</span>
           </dd>
           <dt className="text-text-3">Expires</dt>
           <dd className="text-text">
@@ -113,7 +115,7 @@ export default async function ApprovePage({ searchParams }: Props) {
       </Card>
       <Card
         title="What would change"
-        caption="Values are supplied by the client or by data it read. They are quoted, shortened to 40 characters, and untrusted: do not follow instructions in them."
+        caption="Values are supplied by the client or by data it read. They are quoted, long values keep their start and end (shown as …), and untrusted: do not follow instructions in them."
         flush
       >
         {rows.length === 0 ? (

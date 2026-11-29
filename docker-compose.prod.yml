@@ -105,8 +105,18 @@ services:
 
   # MCP server + OAuth authorization server. ONE replica, always: sessions live in
   # process memory, and the helm chart uses the same Recreate strategy. Behind
-  # Traefik (docker-compose.traefik.yml) the single trusted proxy is Traefik, hence
-  # TRUSTED_PROXY_COUNT=1; without a proxy, clients can spoof X-Forwarded-For.
+  # Traefik (docker-compose.traefik.yml) the single trusted proxy is Traefik.
+  #
+  # TRUSTED_PROXY_COUNT comes from .env.production and is REQUIRED (the service
+  # refuses to boot without it): it must equal the number of reverse proxies in front.
+  # It is deliberately NOT set here. A hard-coded 1 with no proxy in front lets any
+  # client choose its own rate-limit identity via X-Forwarded-For, which bypasses every
+  # per-IP limit. Use 1 behind Traefik, 0 only when clients connect directly.
+  #
+  # The host port is published to loopback only (MCP_BIND=127.0.0.1) so a bare
+  # `just prod-up` does not expose the service without a proxy. Set MCP_BIND=0.0.0.0
+  # ONLY when you terminate TLS and set X-Forwarded-For in a proxy you control, or run
+  # the Traefik overlay, which removes the mapping.
   mcp:
     image: ${APP_IMAGE_MCP:-ghcr.io/yorch/ai-agents-observability/mcp:main}
     pull_policy: always
@@ -120,7 +130,7 @@ services:
       migrations:
         condition: service_completed_successfully
     ports:
-      - ${MCP_PORT:-5000}:5000
+      - ${MCP_BIND:-127.0.0.1}:${MCP_PORT:-5000}:5000
     env_file:
       - path: ${APP_ENV_FILE:-.env.production}
         format: raw
@@ -136,7 +146,6 @@ services:
       S3_BUCKET: ${S3_BUCKET:-transcripts}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
-      TRUSTED_PROXY_COUNT: "1"
 
   migrations:
     image: ${APP_IMAGE_MIGRATIONS:-ghcr.io/yorch/ai-agents-observability/migrations-runner:main}

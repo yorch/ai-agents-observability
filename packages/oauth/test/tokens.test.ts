@@ -7,6 +7,8 @@ import {
   ACCESS_REVOKED_REASON,
   exchangeAuthorizationCode,
   MAX_REFRESH_SIBLINGS,
+  markAccessFirstUse,
+  RACE_LOSER_REASON,
   REFRESH_RACE_WINDOW_MS,
   refreshTokens,
   revokeToken,
@@ -37,8 +39,12 @@ async function keysFor(w: World) {
   return [w.keyPair];
 }
 
-const refresh = (w: World, token: string, over: Record<string, unknown> = {}) =>
-  refreshTokens(w.db.asDb(), w.deps, { clientId: w.clientId, refreshToken: token, ...over });
+const refresh = async (w: World, token: string, over: Record<string, unknown> = {}) =>
+  (await refreshTokens(w.db.asDb(), w.deps, {
+    clientId: w.clientId,
+    refreshToken: token,
+    ...over,
+  })) as Awaited<ReturnType<typeof refreshTokens>> & { refresh_token: string };
 
 describe('authorization_code exchange', () => {
   it('returns a verifiable at+jwt bound to the canonical resource, plus an mcr_ refresh token', async () => {
@@ -81,6 +87,29 @@ describe('authorization_code exchange', () => {
     expect(w.db.rows('oAuthToken').every((t) => t.revokedAt)).toBe(true);
     expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
     expect(await codeError(refresh(w, tokens.refresh_token))).toMatch(/^invalid_grant/);
+  });
+
+  it('a used code replayed by ANOTHER client is invalid but does not revoke the victim family', async () => {
+    const w = await makeWorld();
+    const { approved, started } = await issueFirstTokens(w);
+    const other = await w.db.oAuthClient.create({
+      data: {
+        clientName: 'x',
+        grantTypes: ['authorization_code', 'refresh_token'],
+        redirectUris: ['https://x.example.com/cb'],
+      },
+    });
+    const err = await codeError(
+      exchangeAuthorizationCode(w.db.asDb(), w.deps, {
+        clientId: other.id as string,
+        code: approved.code,
+        codeVerifier: VERIFIER,
+        redirectUri: started.redirectUri,
+      }),
+    );
+    expect(err).toMatch(/^invalid_grant/);
+    expect(w.db.rows('oAuthToken').every((t) => !t.revokedAt)).toBe(true);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
   });
 
   it('two concurrent redemptions: exactly one wins', async () => {
@@ -436,9 +465,69 @@ describe('refresh reuse detection and the race window', () => {
       .filter((r) => r.kind === 'REFRESH' && r.parentId === parent.id);
     expect(kids).toHaveLength(2);
     expect(new Set(w.db.rows('oAuthToken').map((r) => r.familyId)).size).toBe(1);
-    // Both siblings are independently usable.
+    // First use wins: the sibling used first continues the family; the other is retired.
     await expect(refresh(w, a.refresh_token)).resolves.toBeTruthy();
+    expect(await codeError(refresh(w, b.refresh_token))).toMatch(/^invalid_grant/);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
+  });
+
+  it('first use wins: the loser is race_loser, inside the window a plain failure, later reuse that revokes the family', async () => {
+    const w = await makeWorld();
+    const { tokens } = await issueFirstTokens(w);
+    advance(w, 1000);
+    const a = await refresh(w, tokens.refresh_token);
+    const b = await refresh(w, tokens.refresh_token); // sibling inside the window
+    const winner = await refresh(w, a.refresh_token); // a is used first
+    const losers = w.db.rows('oAuthToken').filter((r) => r.revokedReason === RACE_LOSER_REASON);
+    expect(losers).toHaveLength(2); // sibling refresh + its access row
+    // The family is NOT revoked and the winner's chain keeps working.
+    await expect(refresh(w, winner.refresh_token)).resolves.toBeTruthy();
+    advance(w, REFRESH_RACE_WINDOW_MS + 1000);
+    // A loser replayed after the window is a parallel branch: reuse, family revoked.
+    expect(await codeError(refresh(w, b.refresh_token))).toMatch(/reuse detected/);
+    expect(w.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
+    expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
+  });
+
+  it('first use of a sibling ACCESS token retires the other sibling branch', async () => {
+    const w = await makeWorld();
+    const { tokens } = await issueFirstTokens(w);
+    advance(w, 1000);
+    const a = await refresh(w, tokens.refresh_token);
+    const b = await refresh(w, tokens.refresh_token);
+    const bRefresh = w.db
+      .rows('oAuthToken')
+      .filter((r) => r.kind === 'REFRESH' && r.parentId !== null)
+      .at(-1);
+    const bAccess = w.db.one(
+      'oAuthToken',
+      (r) => r.kind === 'ACCESS' && r.parentId === bRefresh?.id,
+    );
+    await markAccessFirstUse(w.db.asDb(), String(bAccess.id), w.clock.now);
+    // b's chain won; a's sibling is retired.
+    expect(
+      w.db.rows('oAuthToken').filter((r) => r.revokedReason === RACE_LOSER_REASON),
+    ).toHaveLength(2);
+    expect(await codeError(refresh(w, a.refresh_token))).toMatch(/^invalid_grant/);
     await expect(refresh(w, b.refresh_token)).resolves.toBeTruthy();
+  });
+
+  it('a downscope never lengthens a step-up family across two hops', async () => {
+    const w = await makeWorld();
+    const first = (await issueFirstTokens(w, { scope: 'me:read org:sessions' })).tokens;
+    advance(w, 3600_000);
+    const down = await refresh(w, first.refresh_token, { scope: 'me:read' });
+    advance(w, 3600_000);
+    const hop2 = await refresh(w, down.refresh_token); // still 8 h family
+    advance(w, 7 * 3600_000);
+    expect(await codeError(refresh(w, hop2.refresh_token))).toMatch(/absolute lifetime|expired/);
+  });
+
+  it('omits refresh_token when the client never registered the refresh_token grant', async () => {
+    const w = await makeWorld({ grantTypes: ['authorization_code'] });
+    const { tokens } = await issueFirstTokens(w);
+    expect(tokens.refresh_token).toBeUndefined();
+    expect(tokens.access_token).toBeTruthy();
   });
 
   it('treats a replay as reuse once the child refresh token has been used', async () => {
@@ -526,6 +615,10 @@ describe('verifyAccessToken', () => {
     w.db.one('user').deactivatedAt = new Date();
     await expect(verify()).rejects.toThrow(/revoked/);
     w.db.one('user').deactivatedAt = null;
+
+    w.db.one('oAuthClient').disabledAt = new Date();
+    await expect(verify()).rejects.toThrow(/revoked/);
+    w.db.one('oAuthClient').disabledAt = null;
 
     // A sibling row that escaped a family revocation is still caught.
     w.db.one('oAuthToken', (r) => r.kind === 'REFRESH').revokedAt = new Date();

@@ -9,12 +9,11 @@
 import { canRequestGrants, isOrgAdmin, LEAD_ROLES } from '@ai-agents-observability/access';
 import type { OrgRole, PrismaClient } from '@ai-agents-observability/db';
 import {
-  approveRememberedAuthorization,
   constantTimeEqual,
   evaluateRememberedConsent,
   getRememberedConsent,
-  OAuthError,
   type PendingRequest,
+  sanitizeClientName,
 } from '@ai-agents-observability/oauth';
 import { isStepUpScope, SCOPES, type Scope } from '@ai-agents-observability/schemas';
 
@@ -231,8 +230,6 @@ export function selectScopes(
 export type ConsentView =
   /** Missing, expired, completed, or the client was disabled. */
   | { kind: 'unavailable' }
-  /** Remembered consent applied (https only): send the browser straight on. */
-  | { kind: 'redirect'; redirectUrl: string }
   | {
       kind: 'render';
       request: PendingRequest;
@@ -240,21 +237,25 @@ export type ConsentView =
       offered: Scope[];
       /** Subset of `offered` to pre-tick: tier 1 only, never a step-up scope. */
       prechecked: Scope[];
+      /** Scopes this user already granted this client at this redirect (informational). */
+      remembered: Scope[];
       /** How many requested scopes were withheld because the role cannot use them. */
       withheld: number;
     };
 
 /**
- * Decide what the consent page shows for a pending request. Re-runs the role
- * filter; applies the remembered-consent rule from packages/oauth (silent approval
- * only for https redirects with a stored subset, loopback and custom schemes always
- * render and need a click, F4).
+ * Decide what the consent page shows for a pending request. Re-runs the role filter.
+ * There is NO silent approval: a GET never changes state. A remembered consent
+ * (same client and redirect, within its lifetime, not an https IP-literal) only
+ * tells the page which scopes were granted before; every authorization, however
+ * often repeated, needs the POST click carrying the single-use nonce (REVIEW-oauth
+ * MAJOR-3). Tier 2 is never pre-ticked.
  */
 export async function prepareConsent(
   db: PrismaClient,
   user: { id: string; orgRole: OrgRole },
   pending: PendingRequest | null,
-  opts: { issuer: string; now?: Date },
+  opts: { now?: Date } = {},
 ): Promise<ConsentView> {
   if (!pending) {
     return { kind: 'unavailable' };
@@ -263,45 +264,17 @@ export async function prepareConsent(
   const grantable = new Set(await loadGrantableScopes(db, user, now));
   const offered = pending.scopes.filter((s) => grantable.has(s));
   const withheld = pending.scopes.length - offered.length;
-
-  if (withheld === 0 && offered.length > 0) {
-    const consent = await getRememberedConsent(db, user.id, pending.clientId);
-    const decision = evaluateRememberedConsent({
-      consent,
-      redirectUri: pending.redirectUri,
-      requestedScopes: offered,
-    });
-    if (decision.skip) {
-      try {
-        const out = await approveRememberedAuthorization(db, {
-          issuer: opts.issuer,
-          now,
-          requestId: pending.id,
-          userId: user.id,
-        });
-        return { kind: 'redirect', redirectUrl: out.redirectUrl };
-      } catch (err) {
-        if (!(err instanceof OAuthError)) {
-          throw err;
-        }
-        // The server-side rule disagreed (or the request was claimed meanwhile):
-        // fall through and render, which then needs an explicit click.
-      }
-    }
-    return {
-      kind: 'render',
-      offered,
-      prechecked: offered.filter((s) => !isStepUpScope(s)),
-      request: pending,
-      withheld,
-    };
-  }
-
+  const consent = await getRememberedConsent(db, user.id, pending.clientId, now);
+  const { prefill } = evaluateRememberedConsent({
+    consent,
+    redirectUri: pending.redirectUri,
+    requestedScopes: offered,
+  });
   return {
     kind: 'render',
     offered,
-    // Tier 2 is never pre-ticked, remembered or not.
     prechecked: offered.filter((s) => !isStepUpScope(s)),
+    remembered: prefill,
     request: pending,
     withheld,
   };
@@ -326,6 +299,8 @@ export function redirectMatchesRegistered(redirectUrl: string, registeredUri: st
 // ── Step-up approval ─────────────────────────────────────────────────────────
 
 const MAX_VALUE_CHARS = 40;
+/** Approval rows carry ids, hosts and URLs whose discriminating part can sit anywhere. */
+const MAX_ROW_VALUE_CHARS = 120;
 const MAX_ROWS = 40;
 const MAX_DEPTH = 3;
 
@@ -335,19 +310,34 @@ export type SummaryRow = { label: string; value: string; truncated: boolean };
 const DISPLAY_UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 /**
- * Untrusted text for display: control and bidi-override characters removed,
- * truncated to 40 characters. React escapes it as text; it is never interpolated
- * into prose (F19).
+ * Untrusted text for display: control and bidi-override characters removed. A value
+ * over `max` characters keeps its HEAD and its TAIL with an ellipsis between, so the
+ * end of an id or URL (often the part that tells two values apart) is never hidden.
+ * React escapes it as text; it is never interpolated into prose (F19).
  */
-export function quoteUntrusted(raw: unknown): { value: string; truncated: boolean } {
+export function quoteUntrusted(
+  raw: unknown,
+  max: number = MAX_VALUE_CHARS,
+): { value: string; truncated: boolean } {
   const s = (typeof raw === 'string' ? raw : (JSON.stringify(raw) ?? '')).replace(
     DISPLAY_UNSAFE,
     ' ',
   );
   const chars = [...s];
-  return chars.length > MAX_VALUE_CHARS
-    ? { truncated: true, value: `${chars.slice(0, MAX_VALUE_CHARS).join('')}` }
-    : { truncated: false, value: s };
+  if (chars.length <= max) {
+    return { truncated: false, value: s };
+  }
+  const tail = Math.floor(max / 3);
+  const head = max - tail - 1;
+  return {
+    truncated: true,
+    value: `${chars.slice(0, head).join('')}\u2026${chars.slice(chars.length - tail).join('')}`,
+  };
+}
+
+/** A client-supplied name for display: same cleaning as registration, then quoted. */
+export function displayClientName(raw: string | null | undefined): string {
+  return quoteUntrusted(sanitizeClientName(raw ?? ''), 100).value || 'Unnamed application';
 }
 
 function safeLabel(path: string[]): string {
@@ -378,7 +368,7 @@ export function summaryRows(summary: unknown): SummaryRow[] {
       }
       return;
     }
-    const q = quoteUntrusted(v);
+    const q = quoteUntrusted(v, MAX_ROW_VALUE_CHARS);
     rows.push({ label: safeLabel(path.length ? path : ['summary']), ...q });
   };
   walk(summary, []);
@@ -472,7 +462,7 @@ export function groupConnections(
     if (!c) {
       c = {
         clientId,
-        clientName: clientNames.get(clientId) ?? 'Unknown client',
+        clientName: displayClientName(clientNames.get(clientId) ?? 'Unknown client'),
         families: [],
         grantedAt: null,
         lastUsedAt: null,

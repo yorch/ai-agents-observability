@@ -29,6 +29,12 @@ function cmpVal(v: unknown): number | string {
   return isDate(v) ? v.getTime() : (v as number | string);
 }
 
+function cmpOrder(a: unknown, b: unknown): number {
+  const x = cmpVal(a);
+  const y = cmpVal(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
 function eq(a: unknown, b: unknown): boolean {
   if (isDate(a) && isDate(b)) {
     return a.getTime() === b.getTime();
@@ -237,19 +243,20 @@ export class FakeDb {
         let list = find(args);
         if (args.orderBy) {
           const [[k, dir]] = Object.entries(args.orderBy) as [[string, string]];
-          list = [...list].sort(
-            (a, b) => (Number(cmpVal(a[k])) - Number(cmpVal(b[k]))) * (dir === 'desc' ? -1 : 1),
-          );
+          list = [...list].sort((a, b) => cmpOrder(a[k], b[k]) * (dir === 'desc' ? -1 : 1));
         }
         return list[0] ? { ...list[0] } : null;
       },
-      findMany: async (args: { where?: Where; orderBy?: Row; distinct?: string[] }) => {
+      findMany: async (args: {
+        where?: Where;
+        orderBy?: Row;
+        distinct?: string[];
+        take?: number;
+      }) => {
         let list = find(args);
         if (args.orderBy) {
           const [[k, dir]] = Object.entries(args.orderBy) as [[string, string]];
-          list = [...list].sort(
-            (a, b) => (Number(cmpVal(a[k])) - Number(cmpVal(b[k]))) * (dir === 'desc' ? -1 : 1),
-          );
+          list = [...list].sort((a, b) => cmpOrder(a[k], b[k]) * (dir === 'desc' ? -1 : 1));
         }
         if (args.distinct) {
           const seen = new Set<unknown>();
@@ -261,6 +268,9 @@ export class FakeDb {
             seen.add(k);
             return true;
           });
+        }
+        if (args.take !== undefined) {
+          list = list.slice(0, args.take);
         }
         return list.map((r) => ({ ...r }));
       },

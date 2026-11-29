@@ -11,7 +11,7 @@ import {
 } from '@ai-agents-observability/schemas';
 import { getEnabledClient } from './clients';
 import { issueAuthorizationCode, isValidPkceString } from './codes';
-import { evaluateRememberedConsent, getRememberedConsent, recordConsent } from './consent';
+import { recordConsent } from './consent';
 import { constantTimeEqual, randomToken } from './crypto';
 import { type DbOrTx, inTx, type Tx, writeAudit } from './db';
 import { OAuthError } from './errors';
@@ -341,31 +341,6 @@ export async function approveAuthorizationRequest(
       throw new OAuthError('invalid_request', 'consent nonce mismatch');
     }
     return completeApproval(tx, req, { ...input, now });
-  });
-}
-
-/**
- * Silent re-consent: allowed only when the remembered-consent rule says skip
- * (https redirect, same client+redirect, subset of stored non-step-up scopes). The
- * server re-checks the rule here; callers cannot force it.
- */
-export async function approveRememberedAuthorization(
-  db: DbOrTx,
-  input: { requestId: string; userId: string; issuer: string; now?: Date },
-): Promise<ConsentOutcome> {
-  const now = input.now ?? new Date();
-  return inTx(db, async (tx) => {
-    const req = await loadRequestForDecision(tx, input.requestId, now);
-    const requested = parseScopeString(req.scope);
-    const decision = evaluateRememberedConsent({
-      consent: await getRememberedConsent(tx, input.userId, req.clientId),
-      redirectUri: req.redirectUri,
-      requestedScopes: requested,
-    });
-    if (!decision.skip) {
-      throw new OAuthError('access_denied', 'explicit consent is required');
-    }
-    return completeApproval(tx, req, { ...input, grantedScopes: requested, now });
   });
 }
 

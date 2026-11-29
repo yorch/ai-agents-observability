@@ -23,10 +23,23 @@ export type ClientRegistration = {
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+// Format characters (bidi overrides/isolates, zero-width and joiners, BOM) can reorder
+// or hide text; separators (\p{Z}) other than a plain space are collapsed below.
+const FORMAT_CHARS = /[\p{Cf}]/gu;
+const SPACE_RUNS = /[\p{Z}\s]+/gu;
 
-/** Strip control characters and truncate. The result is still untrusted text. */
+/**
+ * Strip control, bidi and zero-width characters, collapse whitespace and cap the
+ * length. Applied at registration AND again wherever a stored name is displayed (rows
+ * written before this rule existed). The result is still untrusted text.
+ */
 export function sanitizeClientName(raw: string): string {
-  return raw.replace(CONTROL_CHARS, '').trim().slice(0, MAX_NAME);
+  const cleaned = raw
+    .replace(SPACE_RUNS, ' ')
+    .replace(CONTROL_CHARS, '')
+    .replace(FORMAT_CHARS, '')
+    .trim();
+  return [...cleaned].slice(0, MAX_NAME).join('');
 }
 
 function optionalString(

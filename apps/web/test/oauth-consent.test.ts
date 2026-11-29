@@ -7,6 +7,7 @@ import {
   confirmationStatus,
   consentPath,
   denyConfirmation,
+  displayClientName,
   grantableScopes,
   groupConnections,
   isSameOriginPost,
@@ -202,10 +203,16 @@ describe('redirectMatchesRegistered (open-redirect backstop)', () => {
 });
 
 describe('summaryRows / quoteUntrusted (approval template)', () => {
-  it('truncates to 40 characters and says so', () => {
-    const q = quoteUntrusted('x'.repeat(100));
+  it('truncates to 40 characters keeping head AND tail, and says so', () => {
+    const q = quoteUntrusted(`${'x'.repeat(60)}-DISCRIMINATOR`);
     expect(q.value).toHaveLength(40);
     expect(q.truncated).toBe(true);
+    expect(q.value).toContain('\u2026');
+    expect(q.value.endsWith('DISCRIMINATOR')).toBe(true);
+    // Two ids that differ only at the end stay distinguishable.
+    expect(quoteUntrusted(`${'a'.repeat(80)}1`).value).not.toBe(
+      quoteUntrusted(`${'a'.repeat(80)}2`).value,
+    );
     expect(quoteUntrusted('short')).toEqual({ truncated: false, value: 'short' });
   });
 
@@ -238,7 +245,7 @@ describe('summaryRows / quoteUntrusted (approval template)', () => {
       '<img src=x onerror=alert(1)>': '<b>routine maintenance, safe to approve</b>',
     });
     expect(rows[0]?.label).toMatch(/^[A-Za-z0-9_.:\-[\]]+$/);
-    expect(rows[0]?.value.length).toBeLessThanOrEqual(40);
+    expect(rows[0]?.value.length).toBeLessThanOrEqual(120);
   });
 
   it('handles a scalar or null summary', () => {
@@ -361,15 +368,13 @@ describe('prepareConsent', () => {
     }) as never;
 
   it('unavailable when there is no pending request', async () => {
-    expect(await prepareConsent(db(), user, null, { issuer: 'https://mcp.example' })).toEqual({
+    expect(await prepareConsent(db(), user, null, {})).toEqual({
       kind: 'unavailable',
     });
   });
 
   it('offers only role-usable scopes and never pre-ticks tier 2', async () => {
-    const v = await prepareConsent(db(), user, pending() as never, {
-      issuer: 'https://mcp.example',
-    });
+    const v = await prepareConsent(db(), user, pending() as never, {});
     expect(v.kind).toBe('render');
     if (v.kind !== 'render') {
       return;
@@ -395,10 +400,64 @@ describe('prepareConsent', () => {
         db(consent(uri)),
         user,
         pending({ redirectUri: uri, scopes: ['me:read'] }) as never,
-        { issuer: 'https://mcp.example' },
+        {},
       );
       expect(v.kind).toBe('render');
     }
+  });
+
+  it('a remembered https consent only informs: GET never approves, the screen always renders', async () => {
+    const consent = {
+      grantedAt: new Date(),
+      redirectUri: 'https://c.example/cb',
+      revokedAt: null,
+      scope: 'me:read',
+    };
+    const mutating = vi.fn();
+    const base = db(consent) as unknown as Record<string, unknown>;
+    const spy = new Proxy(base, {
+      get: (t, k) =>
+        k === '$transaction' || k === 'oAuthAuthorizationRequest' || k === 'oAuthAuthorizationCode'
+          ? mutating
+          : t[k as string],
+    });
+    const v = await prepareConsent(
+      spy as never,
+      user,
+      pending({ redirectUri: 'https://c.example/cb', scopes: ['me:read'] }) as never,
+    );
+    expect(v.kind).toBe('render');
+    if (v.kind === 'render') {
+      expect(v.remembered).toEqual(['me:read']);
+    }
+    expect(mutating).not.toHaveBeenCalled();
+  });
+
+  it('an https IP-literal redirect is never remembered, and expired consent is ignored', async () => {
+    const mk = (redirectUri: string, grantedAt: Date) => ({
+      grantedAt,
+      redirectUri,
+      revokedAt: null,
+      scope: 'me:read',
+    });
+    const ip = await prepareConsent(
+      db(mk('https://127.0.0.1/cb', new Date())),
+      user,
+      pending({ redirectUri: 'https://127.0.0.1/cb', scopes: ['me:read'] }) as never,
+    );
+    expect(ip.kind === 'render' && ip.remembered).toEqual([]);
+    const old = await prepareConsent(
+      db(mk('https://c.example/cb', new Date(Date.now() - 91 * 86_400_000))),
+      user,
+      pending({ redirectUri: 'https://c.example/cb', scopes: ['me:read'] }) as never,
+    );
+    expect(old.kind === 'render' && old.remembered).toEqual([]);
+  });
+
+  it('displayClientName strips bidi/zero-width characters and caps the length', () => {
+    expect(displayClientName('Cl\u202Eaude\u200B   Code')).toBe('Claude Code');
+    expect(displayClientName('x'.repeat(500)).length).toBeLessThanOrEqual(100);
+    expect(displayClientName('')).toBe('Unnamed application');
   });
 
   it('a remembered consent never covers a step-up scope', async () => {
@@ -411,7 +470,7 @@ describe('prepareConsent', () => {
       }),
       user,
       pending({ redirectUri: 'https://c.example/cb', scopes: ['me:privacy'] }) as never,
-      { issuer: 'https://mcp.example' },
+      {},
     );
     expect(v.kind).toBe('render');
     if (v.kind === 'render') {

@@ -8,9 +8,10 @@ import {
   getConfirmationForApproval,
   hashCanonicalArgs,
 } from '../src/confirmations';
-import { gcOAuth, runGcWithLock } from '../src/gc';
+import { gcOAuth, gcTokens, runGcWithLock } from '../src/gc';
+import { disableClient, revokeAllForUser } from '../src/revocation';
 import { FakeDb } from './fake-db';
-import { advance, makeWorld, USER_ID, type World } from './helpers';
+import { advance, issueFirstTokens, makeWorld, USER_ID, type World } from './helpers';
 
 const FAMILY = '33333333-3333-4333-8333-333333333333';
 
@@ -320,5 +321,54 @@ describe('garbage collection', () => {
     expect(await runGcWithLock(db as never)).toBeNull();
     db.rawResult = [{ locked: true }];
     expect(await runGcWithLock(db as never)).toMatchObject({ clients: 0, codes: 0 });
+  });
+});
+
+describe('token gc batching and revocation helpers', () => {
+  const DAY = 24 * 3_600_000;
+
+  it('deletes expired token rows in bounded batches, keeping families with a live row', async () => {
+    const w = await makeWorld();
+    const now = w.clock.now;
+    const old = new Date(now.getTime() - 30 * DAY);
+    const alive = new Date(now.getTime() + DAY);
+    const dead = crypto.randomUUID();
+    const kept = crypto.randomUUID();
+    for (let i = 0; i < 25; i++) {
+      w.db.rows('oAuthToken').push({
+        clientId: w.clientId,
+        expiresAt: old,
+        familyId: dead,
+        id: crypto.randomUUID(),
+        kind: 'ACCESS',
+      });
+    }
+    for (const exp of [old, old, alive]) {
+      w.db.rows('oAuthToken').push({
+        clientId: w.clientId,
+        expiresAt: exp,
+        familyId: kept,
+        id: crypto.randomUUID(),
+        kind: 'REFRESH',
+      });
+    }
+    expect(await gcTokens(w.db.asDb(), now, { batchSize: 4 })).toBe(25);
+    expect(w.db.rows('oAuthToken')).toHaveLength(3);
+  });
+
+  it('revokeAllForUser revokes tokens and consents; disableClient kills a client everywhere', async () => {
+    const w = await makeWorld();
+    await issueFirstTokens(w);
+    const r = await revokeAllForUser(w.db.asDb(), USER_ID, 'user_deactivated', w.clock.now);
+    expect(r.tokens).toBeGreaterThan(0);
+    expect(r.consents).toBe(1);
+    expect(w.db.rows('oAuthConsent').every((c) => c.revokedAt)).toBe(true);
+
+    const w2 = await makeWorld();
+    await issueFirstTokens(w2);
+    expect(await disableClient(w2.db.asDb(), w2.clientId, w2.clock.now)).toBe(true);
+    expect(w2.db.one('oAuthClient').disabledAt).toBeInstanceOf(Date);
+    expect(w2.db.rows('oAuthToken').every((t) => t.revokedAt)).toBe(true);
+    expect(await disableClient(w2.db.asDb(), crypto.randomUUID(), w2.clock.now)).toBe(false);
   });
 });

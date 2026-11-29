@@ -38,8 +38,7 @@ export function tokenDeps(deps: OAuthDeps): TokenDeps {
  * Rate limits, in this order, all keyed so one party cannot spend another's budget:
  *  1. per IP (before the body is read);
  *  2. per (client_id, IP) request budget;
- *  3. per (client_id, IP) failure budget. A bare client_id key would let anyone
- *     who saw the client_id in an authorize URL lock that client out for everyone.
+ *  3. per-IP failure budget (no client_id in the key; see the comment at `failKey`).
  */
 export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
   const app = new Hono();
@@ -66,7 +65,11 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     const clientId = p.get('client_id') ?? '';
     // Only a well-formed id is used as a key part, so garbage cannot mint buckets.
     const clientKey = isUuid(clientId) ? clientId.toLowerCase() : 'invalid';
-    const failKey = `token:fail:${clientKey}:${ip}`;
+    // The failure budget is keyed by the (trusted-proxy parsed) IP ONLY. Anything
+    // that includes a client_id would let an anonymous caller who has seen a victim's
+    // client_id (it is public, in every authorize URL) spend a budget the victim also
+    // uses. Failed attempts are charged to the party making them.
+    const failKey = `token:fail:${ip}`;
     const failRule = {
       limit: deps.config.mcp_rate_token_failures_per_15min,
       windowMs: FAILURE_WINDOW_MS,

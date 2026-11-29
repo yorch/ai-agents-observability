@@ -172,7 +172,7 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
     const first = await redeem(await freshCode());
     const results = await settle(
       Array.from({ length: N }, () =>
-        refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token }),
+        refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token as string }),
       ),
     );
     const ok = results.filter(
@@ -193,7 +193,7 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
     expect(new Set(states).size).toBe(1);
     // each refresh token can be used at most once more, and the parent never works again
     // outside the window
-    const children = ok.map((r) => r.value.refresh_token);
+    const children = ok.map((r) => r.value.refresh_token as string);
     expect(new Set(children).size).toBe(children.length);
   });
 
@@ -202,16 +202,16 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
       const first = await redeem(await freshCode());
       const [refreshed] = await Promise.all([
         settle([
-          refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token }),
-          refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token }),
-          refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token }),
+          refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token as string }),
+          refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token as string }),
+          refreshTokens(db, deps, { clientId, refreshToken: first.refresh_token as string }),
         ]),
         revokeToken(db, {
           audience: RESOURCE,
           clientId,
           issuer: ISSUER,
           keys: [deps.keyPair],
-          token: first.refresh_token,
+          token: first.refresh_token as string,
         }),
       ]);
       const minted = refreshed
@@ -220,7 +220,7 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
       for (const t of [first, ...minted]) {
         expect(await alive(t), `round ${round}: a token survived the revocation`).toBe(false);
         await expect(
-          refreshTokens(db, deps, { clientId, refreshToken: t.refresh_token }),
+          refreshTokens(db, deps, { clientId, refreshToken: t.refresh_token as string }),
         ).rejects.toBeInstanceOf(OAuthError);
       }
     }

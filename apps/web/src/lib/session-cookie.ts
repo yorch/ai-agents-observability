@@ -55,13 +55,17 @@ export function sanitizeNext(value: string | null | undefined): string | null {
     return null;
   }
   try {
-    if (new URL(value, NEXT_BASE).origin !== NEXT_BASE) {
+    const u = new URL(value, NEXT_BASE);
+    // `/..//evil.com` normalises to pathname `//evil.com`: anything that rebuilds a
+    // Location from the pathname would emit a protocol-relative URL. Reject, and
+    // return the NORMALISED form so what is stored is what was checked.
+    if (u.origin !== NEXT_BASE || u.pathname.startsWith('//')) {
       return null;
     }
+    return u.pathname + u.search + u.hash;
   } catch {
     return null;
   }
-  return value;
 }
 
 export function hashState(state: string): string {

@@ -1,7 +1,13 @@
 import { importPKCS8, importSPKI, jwtVerify, SignJWT } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { envFileFromArgs, generateKeypairPem, upsertEnv } from '../src/gen-keys';
+import {
+  envFileFromArgs,
+  generateHmacKey,
+  generateKeypairPem,
+  upsertEnv,
+  upsertMcpHmacEnv,
+} from '../src/gen-keys';
 import { getPrivateKey, getPublicKey, resetKeys } from '../src/keys';
 
 describe('envFileFromArgs', () => {
@@ -178,5 +184,23 @@ describe('upsertEnv', () => {
     expect(forced.match(/^JWT_ED25519_PUBLIC_KEY=/gm)).toHaveLength(1);
     expect(forced).toContain('CCCC');
     expect(forced).not.toContain('AAAA');
+  });
+});
+
+describe('MCP_HMAC_KEY', () => {
+  it('generates a 64-hex-character secret (apps/mcp needs 32+)', () => {
+    expect(generateHmacKey()).toMatch(/^[0-9a-f]{64}$/);
+    expect(generateHmacKey()).not.toBe(generateHmacKey());
+  });
+
+  it('adds it once, ignores a commented placeholder, and rotates only with force', () => {
+    const k1 = 'a'.repeat(64);
+    const k2 = 'b'.repeat(64);
+    const added = upsertMcpHmacEnv('# MCP_HMAC_KEY=\nFOO=1\n', k1, { force: false });
+    expect(added).toContain(`MCP_HMAC_KEY=${k1}`);
+    expect(upsertMcpHmacEnv(added ?? '', k2, { force: false })).toBeNull();
+    const rotated = upsertMcpHmacEnv(added ?? '', k2, { force: true }) ?? '';
+    expect(rotated).toContain(`MCP_HMAC_KEY=${k2}`);
+    expect(rotated).not.toContain(k1);
   });
 });

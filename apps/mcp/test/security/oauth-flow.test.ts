@@ -778,7 +778,7 @@ describe('refresh rotation, reuse detection and the race window', () => {
     expect((await s.refresh(a, t.refresh_token)).status).toBe(200);
   });
 
-  it('presenting a spent token INSIDE the 30 s race window issues a sibling, audited, and both work', async () => {
+  it('presenting a spent token INSIDE the 30 s race window issues a sibling, audited, and the first one used wins', async () => {
     const clientId = await s.newClient();
     const t = await s.tokens(clientId);
     const [one, two] = await Promise.all([
@@ -789,10 +789,18 @@ describe('refresh rotation, reuse detection and the race window', () => {
     const a = (await one.json()) as Tokens;
     const b = (await two.json()) as Tokens;
     expect(a.refresh_token).not.toBe(b.refresh_token);
+    // Both access tokens work until one is used; the first use retires the other branch.
     expect(await accepted(s, a.access_token)).toBe(true);
-    expect(await accepted(s, b.access_token)).toBe(true);
+    expect(await accepted(s, b.access_token)).toBe(false);
+    expect(await err(await s.refresh(clientId, b.refresh_token))).toBe('invalid_grant');
+    expect(await accepted(s, a.access_token)).toBe(true);
+    expect((await s.refresh(clientId, a.refresh_token)).status).toBe(200);
     expect(s.db.audits('MCP_TOKEN_REFRESH_RACE')).toHaveLength(1);
     expect(s.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(0);
+    // The loser replayed after the window is a parallel branch: family revoked.
+    s.clock.now = new Date(s.clock.now.getTime() + 31_000);
+    expect(await err(await s.refresh(clientId, b.refresh_token))).toBe('invalid_grant');
+    expect(s.db.audits('MCP_TOKEN_REUSE_DETECTED')).toHaveLength(1);
   });
 
   it('REUSE outside the window revokes the whole family: every access and refresh token dies at once', async () => {

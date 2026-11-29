@@ -135,7 +135,7 @@ describe('helpers', () => {
     expect(classifyRedirect('cursor://x/y')).toBe('custom');
     expect(classifyRedirect('http://evil.com/x')).toBeNull();
     expect(redirectDisplayHost('https://a.example.com:8443/x')).toBe('a.example.com:8443');
-    expect(redirectDisplayHost('cursor://x/y')).toBe('cursor://');
+    expect(redirectDisplayHost('cursor://x/y')).toBe('cursor://x/y');
   });
 
   it('builds response URLs, appending to an existing query', () => {
