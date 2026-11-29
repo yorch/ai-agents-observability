@@ -1,24 +1,16 @@
 'use server';
 
-import { WEB_CHANNEL } from '@ai-agents-observability/access';
 import {
-  type ActionCtx,
   type ActionOutcome,
   setAllowedModels as setAllowedModelsDomain,
   setCheapCategories as setCheapCategoriesDomain,
   setModelTierOverride as setModelTierOverrideDomain,
-  webActionPolicy,
 } from '@ai-agents-observability/actions';
 import { revalidatePath } from 'next/cache';
-import { headers } from 'next/headers';
-import { notFound } from 'next/navigation';
 
 import { type ActionResult, withActionResult } from '@/lib/action-result';
-import { redirectToLogin } from '@/lib/auth';
-import { getAllRunsPrisma, getPrisma } from '@/lib/prisma';
-import { getRequestId } from '@/lib/request-context';
-import { clientIp } from '@/lib/request-meta';
 import { requireOrgAdmin } from '@/lib/roles';
+import { toActionResult, webActionCtx } from '@/lib/web-action-ctx';
 
 // Thin web adapter over `packages/actions/src/model-policy.ts`. Parsing,
 // validation, the live admin re-check, the upsert and the MODEL_POLICY_CHANGED
@@ -26,39 +18,12 @@ import { requireOrgAdmin } from '@/lib/roles';
 
 const PATH = '/admin/model-policy';
 
-async function webCtx(userId: string): Promise<ActionCtx> {
-  let ip: string | null = null;
-  let userAgent: string | null = null;
-  try {
-    const h = await headers();
-    ip = clientIp(h);
-    userAgent = h.get('user-agent');
-  } catch {
-    // outside a request (tests): audit rows just carry no ip/user agent
-  }
-  return {
-    actor: { channel: WEB_CHANNEL, userId },
-    // run-kind-exempt: forwards the caller's mandatory reason; each domain function argues its own.
-    allRunsDb: (reason) => getAllRunsPrisma(reason),
-    db: getPrisma(),
-    meta: { ip, requestId: getRequestId(), userAgent },
-    now: () => new Date(),
-    policy: webActionPolicy(),
-  };
-}
-
-async function toResult(outcome: ActionOutcome<{ message: string }>): Promise<ActionResult> {
-  if (outcome.ok) {
+function toResult(outcome: ActionOutcome<{ message: string }>): ActionResult {
+  const result = toActionResult(outcome, (v) => v.message, { inlineNotFound: true });
+  if (result.ok) {
     revalidatePath(PATH);
-    return { message: outcome.value.message, ok: true };
   }
-  if (outcome.code === 'unauthenticated') {
-    return redirectToLogin();
-  }
-  if (outcome.code === 'forbidden' || outcome.code === 'insufficient_scope') {
-    return notFound();
-  }
-  return { error: outcome.message, ok: false };
+  return result;
 }
 
 /**
@@ -69,7 +34,7 @@ async function toResult(outcome: ActionOutcome<{ message: string }>): Promise<Ac
 export const setModelTierOverride = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await setModelTierOverrideDomain(await webCtx(user.id), {
+    await setModelTierOverrideDomain(await webActionCtx(user.id), {
       agentType: String(formData.get('agentType') ?? ''),
       model: String(formData.get('model') ?? ''),
       tier: String(formData.get('tier') ?? ''),
@@ -81,7 +46,7 @@ export const setModelTierOverride = withActionResult(async (formData) => {
 export const setAllowedModels = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await setAllowedModelsDomain(await webCtx(user.id), {
+    await setAllowedModelsDomain(await webActionCtx(user.id), {
       agentType: String(formData.get('agentType') ?? ''),
       models: String(formData.get('models') ?? ''),
     }),
@@ -92,7 +57,7 @@ export const setAllowedModels = withActionResult(async (formData) => {
 export const setCheapCategories = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   return toResult(
-    await setCheapCategoriesDomain(await webCtx(user.id), {
+    await setCheapCategoriesDomain(await webActionCtx(user.id), {
       agentType: String(formData.get('agentType') ?? ''),
       categories: String(formData.get('categories') ?? ''),
     }),

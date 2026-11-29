@@ -92,6 +92,12 @@ directory runs exactly once on every fresh and every upgraded database, and
   String columns (`kind`, `channel`) are validated in code: no Prisma enums, no
   CHECK constraints (Prisma cannot model them).
 
+- Second user: `20261129000000_grant_denied_audit` adds `AuditAction.GRANT_DENIED`
+  (a refused/denied access grant, e.g. refused self-approval; before this it was
+  mis-audited as `GRANT_REQUESTED`). `test/grant-denied-migration.test.ts` is its
+  text guard. One `ADD VALUE IF NOT EXISTS` and nothing else: the template for a
+  future enum-only change.
+
 The reset procedure below is still the way to reset **your local database**, but
 a local database that already ran `db:deploy` does not need it for a change made
 as a new directory: `bun run db:deploy` applies the new directory.

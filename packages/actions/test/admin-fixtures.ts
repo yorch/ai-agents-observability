@@ -12,6 +12,12 @@ export function makeDb(
   role: { orgRole: string; deactivatedAt?: Date | null } | null = { orgRole: 'ORG_ADMIN' },
 ) {
   const db: MockDb = {
+    // The locked live-actor read (`lockActor`: SELECT ... FOR SHARE). Records its
+    // SQL text so tests can assert the lock is taken.
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      db.lockSql.push(strings.join('?').replace(/\s+/g, ' ').trim());
+      return role ? [{ deactivatedAt: null, ...role }] : [];
+    }),
     alertChannelConfig: {
       create: vi.fn(),
       delete: vi.fn(),
@@ -22,6 +28,7 @@ export function makeDb(
     alertRule: { findUnique: vi.fn(), update: vi.fn() },
     auditLog: { create: vi.fn(async () => ({})) },
     jobConfig: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    lockSql: [] as string[],
     modelPolicy: { findUnique: vi.fn(), upsert: vi.fn() },
     user: {
       findUnique: vi.fn(async () => (role ? { deactivatedAt: null, ...role } : null)),

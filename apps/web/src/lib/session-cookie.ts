@@ -24,6 +24,8 @@ function percentDecodeBytes(input: string): string {
   );
 }
 
+const NEXT_DECODE_ROUNDS = 5;
+
 export function sanitizeNext(value: string | null | undefined): string | null {
   if (!value || typeof value !== 'string') {
     return null;
@@ -35,15 +37,22 @@ export function sanitizeNext(value: string | null | undefined): string | null {
   // Encoded checks on the path only (up to `?`/`#`), decoded repeatedly so
   // double-encoding (`%255C`) cannot hide a backslash or a leading `//`.
   let path = value.split(/[?#]/, 1)[0] ?? '';
-  for (let i = 0; i < 5; i++) {
+  let converged = false;
+  for (let i = 0; i < NEXT_DECODE_ROUNDS; i++) {
     const decoded = percentDecodeBytes(path);
     if (UNSAFE_NEXT_CHARS.test(decoded) || decoded.startsWith('//')) {
       return null;
     }
     if (decoded === path) {
+      converged = true;
       break;
     }
     path = decoded;
+  }
+  // F6: fail closed. A value still changing after the last round hides more
+  // encoding layers than we are willing to inspect.
+  if (!converged) {
+    return null;
   }
   try {
     if (new URL(value, NEXT_BASE).origin !== NEXT_BASE) {

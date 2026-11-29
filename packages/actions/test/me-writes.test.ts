@@ -26,7 +26,21 @@ const NOW = new Date('2026-01-01T00:00:00Z');
 
 type Tx = Record<string, Record<string, ReturnType<typeof vi.fn>>>;
 
-function ctxWith(tx: Tx, channel: ActionCtx['actor']['channel'] = { kind: 'web' }): ActionCtx {
+const lockSql: string[] = [];
+const live = { deactivatedAt: null, orgRole: 'MEMBER' };
+
+function ctxWith(
+  txIn: Tx,
+  channel: ActionCtx['actor']['channel'] = { kind: 'web' },
+  actor: { deactivatedAt: Date | null; orgRole: string } | null = live,
+): ActionCtx {
+  const tx = {
+    ...txIn,
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      lockSql.push(strings.join('?').replace(/\s+/g, ' ').trim());
+      return actor ? [actor] : [];
+    }),
+  } as unknown as Tx;
   const db = { $transaction: async (fn: (t: Tx) => unknown) => fn(tx) } as unknown as PrismaClient;
   return {
     actor: { channel, userId: ME },
@@ -189,5 +203,38 @@ describe('revokeHookToken', () => {
     expect((await revokeHookToken(ctxWith(tx), { tokenId: 't' })).ok).toBe(true);
     expect(tx.auditLog.create.mock.calls[0]?.[0].data.action).toBe('HOOK_TOKEN_REVOKED');
     expect(tx.authToken.updateMany.mock.calls[0]?.[0].where.userId).toBe(ME);
+  });
+});
+
+describe('F7: every me write re-checks the actor live, under FOR SHARE', () => {
+  const gone = { deactivatedAt: new Date(), orgRole: 'MEMBER' };
+
+  it('refuses a deactivated actor in each domain function and writes nothing', async () => {
+    const tx = {
+      auditLog: { create: vi.fn() },
+      authToken: { findFirst: vi.fn(), updateMany: vi.fn() },
+      session: { findFirst: vi.fn() },
+      sessionPRLink: { deleteMany: vi.fn() },
+      user: { findFirst: vi.fn(), update: vi.fn() },
+      visibilityPolicy: { findUnique: vi.fn(), upsert: vi.fn() },
+    } as unknown as Tx;
+    const c = ctxWith(tx, { kind: 'web' }, gone);
+    const results = [
+      await shareSession(c, { days: 7, email: 'a@b.co', sessionId: 's1' }),
+      await revokeShare(c, { grantId: 'g', sessionId: 's1' }),
+      await unlinkSessionPR(c, { prNumber: 1, sessionId: 's1' }),
+      await revokeHookToken(c, { tokenId: 't' }),
+      await updatePrivacySettings(c, { allowJudgeAnalysis: true }),
+      await updateProfile(c, { displayName: 'x' }),
+    ];
+    for (const r of results) {
+      expect(r).toMatchObject({ code: 'forbidden', ok: false });
+    }
+    expect(tx.auditLog?.create).not.toHaveBeenCalled();
+    expect(tx.session?.findFirst).not.toHaveBeenCalled();
+    expect(tx.visibilityPolicy?.upsert).not.toHaveBeenCalled();
+    expect(tx.user?.update).not.toHaveBeenCalled();
+    expect(lockSql.length).toBeGreaterThanOrEqual(6);
+    expect(lockSql.every((q) => q.includes('FOR SHARE'))).toBe(true);
   });
 });

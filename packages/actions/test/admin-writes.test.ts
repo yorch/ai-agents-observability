@@ -12,6 +12,7 @@ import {
   setTeamRetention,
   setTeamRole,
   webActionPolicy,
+  wouldOrphanAdmins,
 } from '../src';
 
 type Row = Record<string, unknown>;
@@ -41,7 +42,7 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
       if (sql.includes("org_role = 'ORG_ADMIN'")) {
         return opts.admins ?? [{ id: ACTOR }];
       }
-      if (sql.includes('WHERE id =') && sql.includes('FOR UPDATE')) {
+      if (sql.includes('WHERE id =') && sql.includes('FOR NO KEY UPDATE')) {
         return opts.target === null ? [] : [opts.target ?? { orgRole: 'MEMBER' }];
       }
       const a = opts.actor === undefined ? { orgRole: 'ORG_ADMIN' } : opts.actor;
@@ -159,14 +160,32 @@ describe('grant approval', () => {
     };
     expect(await approveGrant(h.ctx, { id: 'g1' })).toMatchObject({ code: 'self_action_refused' });
     expect(h.audits[0]).toHaveProperty('context');
+    // F2: the refusal is its own action, not a phantom request, and it commits.
+    expect(h.audits[0]).toMatchObject({ action: 'GRANT_DENIED' });
+    expect(h.audits.some((a) => a.action === 'GRANT_REQUESTED')).toBe(false);
   });
 
-  it('caps hours at maxGrantHours', async () => {
+  it('accepts exactly maxGrantHours', async () => {
     const h = harness({ grant: pendingGrant });
-    await approveGrant(h.ctx, { hours: 100000, id: 'g1' });
+    await approveGrant(h.ctx, { hours: 720, id: 'g1' });
     expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
       new Date(Date.UTC(2026, 0, 1) + 720 * 3_600_000),
     );
+  });
+
+  it('REJECTS hours above maxGrantHours (F8), writing nothing', async () => {
+    const h = harness({ grant: pendingGrant, pending: [pendingGrant] });
+    expect(await approveGrant(h.ctx, { hours: 721, id: 'g1' })).toEqual({
+      code: 'invalid_input',
+      message: "Grant duration can't exceed 720 hours.",
+      ok: false,
+    });
+    expect(await approveAllPending(h.ctx, { hours: 100000 })).toMatchObject({
+      code: 'invalid_input',
+      ok: false,
+    });
+    expect(h.tx.accessGrant.updateMany).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
   });
 
   it('defaults to 48h and reports a stale grant as conflict', async () => {
@@ -190,7 +209,7 @@ describe('grant approval', () => {
         { granteeUserId: OTHER, id: 'b' },
       ],
     });
-    const r = await approveAllPending(h.ctx, { hours: 5000 });
+    const r = await approveAllPending(h.ctx, { hours: 720 });
     expect(r).toMatchObject({ ok: true, value: { approved: 2, skippedOwn: 1 } });
     const ids = h.tx.accessGrant.updateMany.mock.calls.map((c) => c[0].where.id);
     expect(ids).toEqual(['a', 'b']);
@@ -213,12 +232,23 @@ describe('grant approval', () => {
   });
 });
 
+describe('last-admin guard (F4)', () => {
+  it('wouldOrphanAdmins fires only when the target is the sole locked admin', () => {
+    expect(wouldOrphanAdmins([{ id: ACTOR }], ACTOR)).toBe(true);
+    expect(wouldOrphanAdmins([{ id: ACTOR }, { id: OTHER }], ACTOR)).toBe(false);
+    expect(wouldOrphanAdmins([{ id: ACTOR }], OTHER)).toBe(false);
+  });
+});
+
 describe('setOrgRole', () => {
-  it('locks admins FOR UPDATE and audits the change', async () => {
+  it('locks admins FOR NO KEY UPDATE (not FOR UPDATE: F3) and audits the change', async () => {
     const h = harness({ admins: [{ id: ACTOR }], target: { orgRole: 'MEMBER' } });
     const r = await setOrgRole(h.ctx, { role: 'INVESTIGATOR', userId: OTHER });
     expect(r).toMatchObject({ ok: true });
-    expect(h.calls[0]).toMatch(/ORG_ADMIN.*FOR UPDATE/);
+    expect(h.calls[0]).toMatch(/ORG_ADMIN.*ORDER BY id FOR NO KEY UPDATE/);
+    expect(h.calls.join('\n')).not.toMatch(/FOR UPDATE/);
+    // lock order: admins (by id), then the target row.
+    expect(h.calls[1]).toMatch(/WHERE id = .* FOR NO KEY UPDATE/);
     expect(h.tx.user.update).toHaveBeenCalledWith({
       data: { orgRole: 'INVESTIGATOR' },
       where: { id: OTHER },

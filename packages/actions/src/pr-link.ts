@@ -2,6 +2,10 @@ import { computePRRollup } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { liveTx } from './roles';
+
+/** F8: the rollup runs inside the transaction; Prisma's 5 s default is too tight for a big PR. */
+const PR_LINK_TX_TIMEOUT_MS = 30_000;
 
 export type PRLinkInput = { sessionId: string; prNumber: number };
 
@@ -30,33 +34,41 @@ export async function linkSessionPR(
   const prNumber = input.prNumber;
   const userId = ctx.actor.userId;
 
-  return ctx.allRunsDb(REASON).$transaction(async (tx) => {
-    const session = await tx.session.findFirst({
-      select: { repoId: true },
-      where: { sessionId, userId },
-    });
-    if (!session) {
-      return actionFail('not_found', 'Session not found.');
-    }
-    if (!session.repoId) {
-      return actionFail('invalid_input', 'This session has no repository context to link against.');
-    }
-    const repoId = session.repoId;
-    const pr = await tx.pullRequest.findUnique({
-      select: { prNumber: true },
-      where: { repoId_prNumber: { prNumber, repoId } },
-    });
-    if (!pr) {
-      return actionFail('not_found', `PR #${prNumber} is not tracked for this repository yet.`);
-    }
-    await tx.sessionPRLink.upsert({
-      create: { linkSource: 'MANUAL', prNumber, repoId, sessionId },
-      update: {},
-      where: { sessionId_repoId_prNumber: { prNumber, repoId, sessionId } },
-    });
-    await computePRRollup(tx, repoId, prNumber);
-    return actionOk({ prNumber, repoId });
-  });
+  return liveTx(
+    ctx.allRunsDb(REASON),
+    ctx,
+    async (tx) => {
+      const session = await tx.session.findFirst({
+        select: { repoId: true },
+        where: { sessionId, userId },
+      });
+      if (!session) {
+        return actionFail('not_found', 'Session not found.');
+      }
+      if (!session.repoId) {
+        return actionFail(
+          'invalid_input',
+          'This session has no repository context to link against.',
+        );
+      }
+      const repoId = session.repoId;
+      const pr = await tx.pullRequest.findUnique({
+        select: { prNumber: true },
+        where: { repoId_prNumber: { prNumber, repoId } },
+      });
+      if (!pr) {
+        return actionFail('not_found', `PR #${prNumber} is not tracked for this repository yet.`);
+      }
+      await tx.sessionPRLink.upsert({
+        create: { linkSource: 'MANUAL', prNumber, repoId, sessionId },
+        update: {},
+        where: { sessionId_repoId_prNumber: { prNumber, repoId, sessionId } },
+      });
+      await computePRRollup(tx, repoId, prNumber);
+      return actionOk({ prNumber, repoId });
+    },
+    { timeoutMs: PR_LINK_TX_TIMEOUT_MS },
+  );
 }
 
 /** Removes a MANUAL link (automatic links are owned by the pipeline). */
@@ -71,22 +83,27 @@ export async function unlinkSessionPR(
   const prNumber = input.prNumber;
   const userId = ctx.actor.userId;
 
-  return ctx.allRunsDb(REASON).$transaction(async (tx) => {
-    const session = await tx.session.findFirst({
-      select: { repoId: true },
-      where: { sessionId, userId },
-    });
-    if (!session?.repoId) {
-      return actionFail('not_found', 'Session not found.');
-    }
-    const repoId = session.repoId;
-    const { count } = await tx.sessionPRLink.deleteMany({
-      where: { linkSource: 'MANUAL', prNumber, repoId, sessionId },
-    });
-    if (count === 0) {
-      return actionFail('conflict', 'Only manually-added links can be removed.');
-    }
-    await computePRRollup(tx, repoId, prNumber);
-    return actionOk({ prNumber, repoId });
-  });
+  return liveTx(
+    ctx.allRunsDb(REASON),
+    ctx,
+    async (tx) => {
+      const session = await tx.session.findFirst({
+        select: { repoId: true },
+        where: { sessionId, userId },
+      });
+      if (!session?.repoId) {
+        return actionFail('not_found', 'Session not found.');
+      }
+      const repoId = session.repoId;
+      const { count } = await tx.sessionPRLink.deleteMany({
+        where: { linkSource: 'MANUAL', prNumber, repoId, sessionId },
+      });
+      if (count === 0) {
+        return actionFail('conflict', 'Only manually-added links can be removed.');
+      }
+      await computePRRollup(tx, repoId, prNumber);
+      return actionOk({ prNumber, repoId });
+    },
+    { timeoutMs: PR_LINK_TX_TIMEOUT_MS },
+  );
 }

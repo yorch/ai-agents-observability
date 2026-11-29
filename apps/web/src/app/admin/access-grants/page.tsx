@@ -69,6 +69,7 @@ function HoursInput({ id }: { id: string }) {
         type="number"
         name="hours"
         min={1}
+        max={720}
         placeholder="48"
         className="w-20 text-right"
       />

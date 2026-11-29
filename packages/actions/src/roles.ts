@@ -7,7 +7,7 @@ import {
   type OrgRoleNeed,
   type RoleChangeDenied,
 } from '@ai-agents-observability/access';
-import type { OrgRole, TeamRole } from '@ai-agents-observability/db';
+import type { OrgRole, PrismaClient, TeamRole } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import {
@@ -65,6 +65,59 @@ export async function inTransaction<T>(
   }
 }
 
+/**
+ * F7: a "me" write. Same shape as {@link inTransaction}, but the first statement
+ * is the locked live-actor check (`lockActor(..., 'any')`: active, not
+ * deactivated, `FOR SHARE`), so a deactivation that commits mid-request cannot
+ * be outrun. `db` is explicit because some writes use the all-runs client.
+ */
+export async function liveTx<T>(
+  db: PrismaClient,
+  ctx: Pick<ActionCtx, 'actor'>,
+  fn: (tx: Tx) => Promise<ActionOutcome<T>>,
+  options?: { timeoutMs?: number },
+): Promise<ActionOutcome<T>> {
+  try {
+    return await db.$transaction(
+      async (tx) => {
+        await lockActor(tx, ctx, 'any');
+        return fn(tx);
+      },
+      options?.timeoutMs ? { timeout: options.timeoutMs } : undefined,
+    );
+  } catch (err) {
+    return outcomeFromThrown(err);
+  }
+}
+
+/**
+ * Locks every active org admin row, ordered by id so concurrent callers take the
+ * locks in one order. `FOR NO KEY UPDATE` (F3), not `FOR UPDATE`: it still
+ * serialises concurrent demotions (conflicts with itself and with `FOR SHARE`)
+ * but is compatible with the `FOR KEY SHARE` that foreign-key checks from audit
+ * and grant inserts take on `users`, so those cannot deadlock against it.
+ */
+export async function lockActiveAdmins(tx: Tx): Promise<{ id: string }[]> {
+  return tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM users
+    WHERE org_role = 'ORG_ADMIN' AND deactivated_at IS NULL
+    ORDER BY id FOR NO KEY UPDATE`;
+}
+
+/**
+ * F4: the last-admin guard. True when removing `targetUserId` from the locked
+ * active-admin set would leave zero admins. Use it on EVERY path that stops a
+ * user being an active admin: a role demotion (`setOrgRole`) and any user
+ * deactivation write (there is none in web/ingest/mcp today; the next one must
+ * call `lockActiveAdmins` then this, in its own transaction).
+ */
+export function wouldOrphanAdmins(
+  admins: readonly { id: string }[],
+  targetUserId: string,
+): boolean {
+  return admins.filter((a) => a.id !== targetUserId).length === 0;
+}
+
 const ORG_ROLE_DENIAL: Record<
   RoleChangeDenied,
   { code: 'invalid_input' | 'self_action_refused' | 'policy_denied'; message: string }
@@ -88,7 +141,9 @@ export type SetOrgRoleInput = { userId: string; role: OrgRole };
 
 /**
  * Set a user's org role. Under one transaction: lock every active org admin
- * (`FOR UPDATE`, ordered by id so concurrent callers cannot deadlock), confirm
+ * (`FOR NO KEY UPDATE`, ordered by id so concurrent callers cannot deadlock; F3: plain
+ * `FOR UPDATE` conflicts with the `FOR KEY SHARE` that audit/grant foreign-key inserts take on
+ * `users` and deadlocked against concurrent grant approvals), confirm
  * the actor is still one, apply the policy decision, refuse to leave zero admins
  * (F16, both channels), write, audit.
  */
@@ -100,17 +155,14 @@ export async function setOrgRole(
     return actionFail('invalid_input', 'Choose a valid role.');
   }
   return inTransaction(ctx, async (tx) => {
-    const admins = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM users
-      WHERE org_role = 'ORG_ADMIN' AND deactivated_at IS NULL
-      ORDER BY id FOR UPDATE`;
+    const admins = await lockActiveAdmins(tx);
     // The actor's LIVE role: they must be a locked, active admin.
     if (!admins.some((a) => a.id === ctx.actor.userId)) {
       throw new ActionFailure('forbidden', 'Not permitted.');
     }
 
     const targets = await tx.$queryRaw<{ orgRole: OrgRole }[]>`
-      SELECT org_role AS "orgRole" FROM users WHERE id = ${input.userId}::uuid FOR UPDATE`;
+      SELECT org_role AS "orgRole" FROM users WHERE id = ${input.userId}::uuid FOR NO KEY UPDATE`;
     const target = targets[0];
 
     const decision = decideOrgRoleChange(ctx.policy, {
@@ -130,7 +182,7 @@ export async function setOrgRole(
     if (
       target.orgRole === 'ORG_ADMIN' &&
       input.role !== 'ORG_ADMIN' &&
-      admins.filter((a) => a.id !== input.userId).length === 0
+      wouldOrphanAdmins(admins, input.userId)
     ) {
       return actionFail('last_admin', "You can't remove the last org admin.");
     }

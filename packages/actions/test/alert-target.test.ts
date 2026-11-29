@@ -216,3 +216,16 @@ it('rejects unknown target types', async () => {
   // @ts-expect-error deliberately invalid
   expect((await validateAlertTarget('sms', 'x')).ok).toBe(false);
 });
+
+describe('validateAlertTarget reason redaction (F5)', () => {
+  it('does not echo the resolved address in the caller-visible reason', async () => {
+    const r = await validateAlertTarget('webhook', 'https://hooks.example.com/a', {
+      resolve: async () => ['10.9.8.7'],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).not.toMatch(/10\.9\.8\.7/);
+      expect(r.detail).toMatch(/10\.9\.8\.7/);
+    }
+  });
+});
