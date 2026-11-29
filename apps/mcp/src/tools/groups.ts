@@ -22,5 +22,5 @@ export const TOOL_GROUPS: ReadonlyArray<() => Promise<ToolGroupModule>> = [
   // M21: () => import('./org'),
   // M22: () => import('./me/write'),
   // M22: () => import('./grants'),
-  // M23: () => import('./admin'),
+  () => import('./admin'),
 ];
