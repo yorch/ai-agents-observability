@@ -1,0 +1,12 @@
+me:read tier=1
+me:write tier=1
+me:privacy tier=2
+me:destructive tier=2
+team:read tier=1
+team:transcripts tier=2
+org:read tier=1
+org:sessions tier=2
+grants:request tier=1
+admin:read tier=1
+admin:write tier=1
+admin:privilege tier=2
