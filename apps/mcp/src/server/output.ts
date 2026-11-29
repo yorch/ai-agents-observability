@@ -65,14 +65,18 @@ function collectArrays(node: unknown, parent: Obj | null, out: ArrayRef[]): void
  * Returns the (possibly new) value, and whether anything was removed. Never throws on
  * size: if no array is left to trim it returns what it has and the caller decides.
  */
-export function capToBytes<T>(value: T, maxBytes: number): { value: T; truncated: boolean } {
-  if (jsonBytes(value) <= maxBytes) {
+export function capToBytes<T>(
+  value: T,
+  maxBytes: number,
+  measure: (v: unknown) => number = jsonBytes,
+): { value: T; truncated: boolean } {
+  if (measure(value) <= maxBytes) {
     return { truncated: false, value };
   }
   const root = structuredClone(value);
   let truncated = false;
   const touched = new Set<Obj>();
-  for (let guard = 0; guard < 10_000 && jsonBytes(root) > maxBytes; guard++) {
+  for (let guard = 0; guard < 10_000 && measure(root) > maxBytes; guard++) {
     const refs: ArrayRef[] = [];
     if (Array.isArray(root)) {
       refs.push({ arr: root, key: 0, owner: [root], parent: null });
@@ -140,6 +144,20 @@ function applyMaxTruncation(raw: unknown, issues: readonly Issue[]): unknown {
   return root;
 }
 
+/**
+ * The cap applies to each copy the client receives (`structuredContent` and the fenced
+ * `content[0].text`), fence overhead included: the fenced text is the larger of the two, so
+ * bounding it bounds both. (The two copies are not summed: a 64 KiB transcript turn must
+ * still fit a 100 KiB response.)
+ */
+const MEASURE_BOUNDARY = '0'.repeat(32);
+export function wireBytes(value: unknown): number {
+  return Math.max(
+    jsonBytes(value),
+    encoder.encode(renderFencedText(value, MEASURE_BOUNDARY)).length,
+  );
+}
+
 export type FinalizedOutput = {
   structured: Record<string, unknown>;
   text: string;
@@ -169,7 +187,7 @@ export function finalizeOutput(
   }
 
   let value: unknown = parsed.data;
-  const capped = capToBytes(value, maxBytes);
+  const capped = capToBytes(value, maxBytes, wireBytes);
   let truncated = capped.truncated;
   if (capped.truncated) {
     // Re-validate: the cap edited the tree, and the schema stays the allow-list.
@@ -180,7 +198,7 @@ export function finalizeOutput(
     }
     value = again.data;
   }
-  if (jsonBytes(value) > maxBytes) {
+  if (wireBytes(value) > maxBytes) {
     // Nothing left to trim (huge scalar content). Refuse rather than exceed the cap.
     throw new McpToolError('internal', 'The result is too large to return; narrow the request.');
   }

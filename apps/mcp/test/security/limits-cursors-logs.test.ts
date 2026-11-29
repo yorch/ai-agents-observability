@@ -242,8 +242,10 @@ describe('non-tool traffic of an authenticated caller', () => {
   // unlimited `initialize` (each builds an SDK Server plus transport and evicts their
   // own oldest session), `tools/list`, `ping` and notifications, each doing a database
   // round trip for bearer verification.
-  it.fails('FINDING M24-05: authenticated initialize/tools/list floods are rate limited', async () => {
-    const h = await harness({ config: { mcp_rate_tool_calls_per_min_user: 10 } });
+  it('FINDING M24-05: authenticated initialize/tools/list floods are rate limited', async () => {
+    const h = await harness({
+      config: { mcp_rate_initialize_per_min_user: 5, mcp_rate_protocol_per_min_user: 10 },
+    });
     const s = await freshAdmin(h);
     const statuses: number[] = [];
     for (let i = 0; i < 60; i++) {
@@ -542,7 +544,7 @@ describe('logs never carry credentials, codes, confirmation secrets or PII bodie
   // justification, a token hash), so a database error on a PII-bearing write puts that PII
   // in the log stream. The design says "no PII bodies in logs"; the redact list is keyed on
   // field NAMES and cannot see inside a message string.
-  it.fails('FINDING M24-03: an error whose message embeds a bound parameter does not put it in the logs', async () => {
+  it('FINDING M24-03: an error whose message embeds a bound parameter does not put it in the logs', async () => {
     const a = await openSession(h, PEOPLE.admin.id, ALL);
     const pii = 'ada.lovelace.private@example.com';
     h.probe.failWith = new Error(

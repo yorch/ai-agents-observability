@@ -68,10 +68,88 @@ export type RedeemedCode = {
   redirectUri: string;
 };
 
-type CodeOutcome =
+export type CodeOutcome =
   | { kind: 'ok'; redeemed: RedeemedCode }
   | { kind: 'invalid'; reason: string }
   | { kind: 'reuse' };
+
+/**
+ * The redeem step against an open transaction, returning an outcome instead of throwing, so
+ * a caller can mint the first token pair in the SAME transaction (a replay then finds and
+ * revokes those tokens) and still commit the replay's revocation before it throws.
+ */
+export async function redeemCodeInTx(
+  tx: Tx,
+  input: {
+    code: string;
+    clientId: string;
+    redirectUri: string;
+    codeVerifier: string;
+    resource: string;
+    now?: Date;
+  },
+): Promise<CodeOutcome> {
+  if (!isValidPkceString(input.codeVerifier)) {
+    return { kind: 'invalid', reason: 'code_verifier is malformed' };
+  }
+  if (typeof input.code !== 'string' || input.code === '' || input.code.length > 256) {
+    return { kind: 'invalid', reason: 'invalid authorization code' };
+  }
+  const now = input.now ?? new Date();
+  const codeHash = await sha256Hex(input.code);
+
+  const row = await tx.oAuthAuthorizationCode.findUnique({ where: { codeHash } });
+  if (!row) {
+    return { kind: 'invalid', reason: 'invalid authorization code' };
+  }
+  const reuse = async (): Promise<CodeOutcome> => {
+    await revokeFamilyRows(tx, row.familyId, 'code_reuse', now);
+    await writeAudit(tx, {
+      action: 'MCP_TOKEN_REUSE_DETECTED',
+      clientId: row.clientId,
+      justification: 'authorization_code_replay',
+      userId: row.userId,
+    });
+    return { kind: 'reuse' };
+  };
+  if (row.consumedAt) {
+    return reuse();
+  }
+  if (row.expiresAt.getTime() <= now.getTime()) {
+    return { kind: 'invalid', reason: 'authorization code expired' };
+  }
+  if (
+    !constantTimeEqual(row.clientId, input.clientId) ||
+    !constantTimeEqual(row.redirectUri, input.redirectUri)
+  ) {
+    return { kind: 'invalid', reason: 'authorization code was issued to another client' };
+  }
+  if (!constantTimeEqual(row.resource, input.resource)) {
+    return { kind: 'invalid', reason: 'resource does not match the authorization request' };
+  }
+  if (!(await verifyPkceS256(input.codeVerifier, row.codeChallenge))) {
+    return { kind: 'invalid', reason: 'code_verifier does not match code_challenge' };
+  }
+  // Atomic single-use consume. Zero rows = a concurrent redemption won: replay.
+  const res = await tx.oAuthAuthorizationCode.updateMany({
+    data: { consumedAt: now },
+    where: { codeHash, consumedAt: null, expiresAt: { gt: now } },
+  });
+  if (res.count !== 1) {
+    return reuse();
+  }
+  return {
+    kind: 'ok',
+    redeemed: {
+      clientId: row.clientId,
+      familyId: row.familyId,
+      redirectUri: row.redirectUri,
+      resource: row.resource,
+      scope: row.scope,
+      userId: row.userId,
+    },
+  };
+}
 
 /**
  * Redeem a code at the token endpoint. Bindings (client, redirect_uri, resource,
@@ -93,69 +171,12 @@ export async function redeemAuthorizationCode(
     now?: Date;
   },
 ): Promise<RedeemedCode> {
-  if (!isValidPkceString(input.codeVerifier)) {
-    throw new OAuthError('invalid_grant', 'code_verifier is malformed');
-  }
-  if (typeof input.code !== 'string' || input.code === '' || input.code.length > 256) {
-    throw new OAuthError('invalid_grant', 'invalid authorization code');
-  }
-  const now = input.now ?? new Date();
-  const codeHash = await sha256Hex(input.code);
+  const outcome = await inTx(db, (tx) => redeemCodeInTx(tx, input));
+  return codeOutcomeOrThrow(outcome);
+}
 
-  const outcome = await inTx(db, async (tx): Promise<CodeOutcome> => {
-    const row = await tx.oAuthAuthorizationCode.findUnique({ where: { codeHash } });
-    if (!row) {
-      return { kind: 'invalid', reason: 'invalid authorization code' };
-    }
-    const reuse = async (): Promise<CodeOutcome> => {
-      await revokeFamilyRows(tx, row.familyId, 'code_reuse', now);
-      await writeAudit(tx, {
-        action: 'MCP_TOKEN_REUSE_DETECTED',
-        clientId: row.clientId,
-        justification: 'authorization_code_replay',
-        userId: row.userId,
-      });
-      return { kind: 'reuse' };
-    };
-    if (row.consumedAt) {
-      return reuse();
-    }
-    if (row.expiresAt.getTime() <= now.getTime()) {
-      return { kind: 'invalid', reason: 'authorization code expired' };
-    }
-    if (
-      !constantTimeEqual(row.clientId, input.clientId) ||
-      !constantTimeEqual(row.redirectUri, input.redirectUri)
-    ) {
-      return { kind: 'invalid', reason: 'authorization code was issued to another client' };
-    }
-    if (!constantTimeEqual(row.resource, input.resource)) {
-      return { kind: 'invalid', reason: 'resource does not match the authorization request' };
-    }
-    if (!(await verifyPkceS256(input.codeVerifier, row.codeChallenge))) {
-      return { kind: 'invalid', reason: 'code_verifier does not match code_challenge' };
-    }
-    // Atomic single-use consume. Zero rows = a concurrent redemption won: replay.
-    const res = await tx.oAuthAuthorizationCode.updateMany({
-      data: { consumedAt: now },
-      where: { codeHash, consumedAt: null, expiresAt: { gt: now } },
-    });
-    if (res.count !== 1) {
-      return reuse();
-    }
-    return {
-      kind: 'ok',
-      redeemed: {
-        clientId: row.clientId,
-        familyId: row.familyId,
-        redirectUri: row.redirectUri,
-        resource: row.resource,
-        scope: row.scope,
-        userId: row.userId,
-      },
-    };
-  });
-
+/** The redeemed code, or the `invalid_grant` its failed outcome maps to. */
+export function codeOutcomeOrThrow(outcome: CodeOutcome): RedeemedCode {
   if (outcome.kind === 'ok') {
     return outcome.redeemed;
   }

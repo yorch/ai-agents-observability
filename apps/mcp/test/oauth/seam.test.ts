@@ -44,24 +44,14 @@ describe('oauthRoutes seam', () => {
     expect(res.headers.get('x-frame-options')).toBeNull();
   });
 
-  it('answers an opaque 500 when dependencies cannot be built, and retries next time', async () => {
+  it('answers an opaque 500 when configureOAuth() was never called, and works once it is', async () => {
     resetOAuthConfiguration();
-    const prev = { ...process.env };
-    for (const k of Object.keys(process.env)) {
-      if (k.startsWith('MCP_') || k === 'DATABASE_URL') {
-        delete process.env[k];
-      }
-    }
-    try {
-      const app = createApp(config(), pino({ level: 'silent' }));
-      const res = await app.request('/.well-known/jwks.json');
-      expect(res.status).toBe(500);
-      expect(await res.json()).toMatchObject({ error: 'server_error' });
-      const h = await makeHarness();
-      configureOAuth(h.deps);
-      expect((await app.request('/.well-known/jwks.json')).status).toBe(200);
-    } finally {
-      Object.assign(process.env, prev);
-    }
+    const app = createApp(config(), pino({ level: 'silent' }));
+    const res = await app.request('/.well-known/jwks.json');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: 'server_error' });
+    const h = await makeHarness();
+    configureOAuth(h.deps);
+    expect((await app.request('/.well-known/jwks.json')).status).toBe(200);
   });
 });

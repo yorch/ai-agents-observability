@@ -244,12 +244,35 @@ export function createMcpRoutes(
     const fields = { client_id: principal.channel.clientId, user_id: principal.userId };
     await ensureTools(raw);
 
+    // 5. Authenticated non-tool traffic is budgeted per user too (tools/call spends its own
+    //    classes in the pipeline). GET/DELETE here; POST once the method is known below.
+    const spendProtocol = (initialize: boolean): Response | null => {
+      const rules: Array<[string, number]> = [
+        [`mcp:proto:${principal.userId}`, config.mcp_rate_protocol_per_min_user],
+      ];
+      if (initialize) {
+        rules.push([`mcp:init:${principal.userId}`, config.mcp_rate_initialize_per_min_user]);
+      }
+      for (const [key, limit] of rules) {
+        const d = deps.limiter.consume(key, { limit, windowMs: 60_000 });
+        if (!d.allowed) {
+          log.warn({ ...fields }, 'mcp.protocol_rate_limited');
+          return json(429, { error: 'rate_limited' }, { 'Retry-After': String(d.retryAfterS) });
+        }
+      }
+      return null;
+    };
+
     const env: CallEnv = { auditSeen, deps };
     const protoHeader = req.headers.get('mcp-protocol-version');
     const sessionHeader = req.headers.get('mcp-session-id');
 
     // ── GET (server-to-client stream) and DELETE (end session) ─────────────────
     if (method !== 'POST') {
+      const limited = spendProtocol(false);
+      if (limited) {
+        return { fields, response: limited };
+      }
       const found = lookupSession(sessionHeader, principal, log);
       if ('response' in found) {
         return { fields, response: found.response };
@@ -296,6 +319,13 @@ export function createMcpRoutes(
       ...fields,
       rpc_method: msg.method,
     };
+
+    if (msg.method !== 'tools/call') {
+      const limited = spendProtocol(msg.method === 'initialize');
+      if (limited) {
+        return { fields: rpcFields, response: limited };
+      }
+    }
 
     if (msg.method === 'initialize') {
       if (sessionHeader !== null) {

@@ -105,6 +105,12 @@ export type ConsumeParams = ConfirmBinding & {
   argsHash: string;
   /** Recomputed before-image hash, or null when the tool has none. */
   recomputedBeforeHash: string | null;
+  /**
+   * The tier computed for THIS apply call. A confirmation approved at a lower tier must not
+   * apply a change whose live tier is higher (the target became a security control since the
+   * preview): refused before anything is consumed.
+   */
+  liveTier?: ConfirmationTier;
   now?: Date;
 };
 
@@ -149,6 +155,21 @@ export async function consumeInTx(tx: TxDb, params: ConsumeParams): Promise<{ id
     throw new McpToolError(
       'approval_required',
       'This change needs approval in the web app. Open the approval_url from the preview, approve it there, then repeat the call.',
+    );
+  }
+
+  if (
+    row &&
+    params.liveTier !== undefined &&
+    row.tier < params.liveTier &&
+    row.userId === params.userId &&
+    row.tool === params.tool &&
+    !row.consumedAt &&
+    row.expiresAt.getTime() > now.getTime()
+  ) {
+    throw new McpToolError(
+      'approval_required',
+      'This change now needs approval in the web app; it was not approved at this level. Preview the change again.',
     );
   }
 

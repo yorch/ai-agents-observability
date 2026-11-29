@@ -77,18 +77,29 @@ export function requestLogger(
 }
 
 /**
- * Cut a thrown value down to what is safe and useful to log: its class, a short
- * message and (for Prisma/Node errors) its code. Messages from our own code never
- * carry credentials; this also bounds third-party messages.
+ * Error names whose messages are written by our own code (never by a driver), so the
+ * message is safe to log verbatim.
+ */
+const OWN_ERROR_NAMES: ReadonlySet<string> = new Set(['McpToolError', 'ActionError']);
+const SAFE_CODE_RE = /^[A-Za-z0-9_.-]{1,40}$/;
+
+/**
+ * Cut a thrown value down to what is safe to log: its class and a short code (Prisma
+ * `P2002`, Node `ECONNREFUSED`). The message is kept only for our own error classes;
+ * a Prisma or driver message can embed the bound parameters of the failing statement
+ * (an email, a justification), so for every other error it is replaced by a generic
+ * line. Never log `err.message` of a third-party error.
  */
 export function safeError(err: unknown): { name: string; message: string; code?: string } {
   if (err instanceof Error) {
     const code = (err as { code?: unknown }).code;
+    const safeCode = typeof code === 'string' && SAFE_CODE_RE.test(code) ? code : undefined;
+    const own = OWN_ERROR_NAMES.has(err.name);
     return {
-      ...(typeof code === 'string' ? { code } : {}),
-      message: err.message.slice(0, 300),
-      name: err.name,
+      ...(safeCode ? { code: safeCode } : {}),
+      message: own ? err.message.slice(0, 300) : 'message withheld (may embed request data)',
+      name: err.name.slice(0, 80),
     };
   }
-  return { message: String(err).slice(0, 300), name: 'NonError' };
+  return { message: 'non-Error value thrown', name: 'NonError' };
 }
