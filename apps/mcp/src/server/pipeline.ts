@@ -1,0 +1,745 @@
+import {
+  type AuditIntent,
+  AuditUnavailableError,
+  auditInTx,
+  canRequestGrants,
+  type Decision,
+  isOrgAdmin,
+  isOrgViewer,
+  type RequestMeta,
+  writeAuditStrict,
+} from '@ai-agents-observability/access';
+import type { ActionCtx, ActionPolicy } from '@ai-agents-observability/actions';
+import type { AuditAction, OrgRole, PrismaClient } from '@ai-agents-observability/db';
+import {
+  holdsScopes,
+  MAX_RESULT_BYTES,
+  missingScopes,
+  type RateClass,
+  requiredScopes,
+  resolveTier,
+  type Scope,
+  staticScopes,
+  type Tier,
+  type ToolFacts,
+} from '@ai-agents-observability/schemas';
+
+import { assertLiveInTx } from '../auth/live';
+import type { McpPrincipal } from '../auth/verify';
+import { argsHashOf, confirmableArgs, consumeInTx, issuePreview } from '../lib/confirm';
+import type { McpLogger } from '../lib/logger';
+import { safeError } from '../lib/logger';
+import type { RateRule } from '../lib/rate-limit';
+import type { ResolvedMcpDeps } from './deps';
+import { McpToolError } from './errors';
+import { type FinalizedOutput, finalizeOutput } from './output';
+import type { RegisteredTool, ToolAuditIntent, ToolCtx } from './types';
+
+/**
+ * The `defineTool` pipeline (docs/mcp/DESIGN.md 4.5). Two phases, because a scope
+ * failure is an HTTP 403 and must be decided before any response byte is written:
+ *
+ *   prepareToolCall (HTTP layer, before the SDK transport sees the request)
+ *     tool lookup -> per-user rate limit -> static scopes -> input parse
+ *     -> facts -> scopesFor -> role predicate / access resolution
+ *     -> admin-bypass scopes -> tier
+ *
+ *   executeCall (inside the SDK request handler, with the prepared state)
+ *     role/rate failures -> class rate limit -> input errors
+ *     -> reads:  audit-before-read -> handler -> output
+ *     -> writes: preview (confirm:false)  |  tx{ live re-check, access re-check,
+ *                consume confirmation, before-image, handler, audit } (confirm:true)
+ */
+
+export const WRITE_TX_OPTIONS = { maxWait: 5_000, timeout: 10_000 } as const;
+const MINUTE_MS = 60_000;
+
+export type PreparedCall = {
+  tool: RegisteredTool;
+  principal: McpPrincipal;
+  sessionId: string;
+  meta: RequestMeta;
+  logger: McpLogger;
+  /** Parsed input; undefined when `inputIssues` is set. */
+  input: unknown;
+  inputIssues: string[] | null;
+  facts: ToolFacts | undefined;
+  tier: Tier;
+  /** The access decision resolved at prepare time (null for tools without `resolveAccess`). */
+  decision: Extract<Decision<unknown>, { ok: true }> | null;
+  /** A failure decided at prepare time, thrown by `executeCall` in pipeline order. */
+  early: McpToolError | null;
+  /** Role denial, thrown after the early errors. */
+  denied: McpToolError | null;
+};
+
+export type PrepareResult =
+  | { kind: 'unknown_tool' }
+  | { kind: 'insufficient_scope'; held: ReadonlySet<Scope>; required: Scope[]; missing: Scope[] }
+  | { kind: 'ready'; prepared: PreparedCall };
+
+export type CallEnv = {
+  deps: ResolvedMcpDeps;
+  auditSeen: AuditDedupe;
+};
+
+/** Bounded set of "already audited" keys (insertion-order eviction). */
+export class AuditDedupe {
+  private readonly keys = new Set<string>();
+  constructor(private readonly max = 20_000) {}
+  has(key: string): boolean {
+    return this.keys.has(key);
+  }
+  add(key: string): void {
+    this.keys.add(key);
+    if (this.keys.size > this.max) {
+      const oldest = this.keys.values().next();
+      if (!oldest.done) {
+        this.keys.delete(oldest.value);
+      }
+    }
+  }
+}
+
+/** MCP's action policy: stricter than web's (design 3.2, 4.4). */
+export function mcpActionPolicy(): ActionPolicy {
+  return {
+    allowedAlertSinks: ['email', 'slack_webhook'],
+    allowOrgAdminPromotion: false,
+    allowSelfApproval: false,
+    allowSelfRoleChange: false,
+    maxGrantHours: 720,
+    minRetentionDays: 30,
+    securityRuleChangesNeedTier2: true,
+  };
+}
+
+const ORG_RULE_PREDICATES: Record<string, (role: OrgRole) => boolean> = {
+  admin: isOrgAdmin,
+  requester: canRequestGrants,
+  viewer: isOrgViewer,
+};
+
+/** Org-level role predicate for the access rules that need no target; null otherwise. */
+export function orgRolePredicate(rule: string): ((role: string) => boolean) | null {
+  const p = ORG_RULE_PREDICATES[rule];
+  return p ? (role) => p(role as OrgRole) : null;
+}
+
+// ── rate limits ──────────────────────────────────────────────────────────────
+
+type Rules = Record<'calls' | 'expensive' | 'writes' | 'transcript', RateRule>;
+
+export function rateRules(config: ResolvedMcpDeps['config']): Rules {
+  return {
+    calls: { limit: config.mcp_rate_tool_calls_per_min_user, windowMs: MINUTE_MS },
+    expensive: { limit: config.mcp_rate_tool_expensive_per_min_user, windowMs: MINUTE_MS },
+    transcript: {
+      limit: config.mcp_rate_transcript_bytes_per_10min_user,
+      windowMs: 10 * MINUTE_MS,
+    },
+    writes: { limit: config.mcp_rate_tool_writes_per_min_user, windowMs: MINUTE_MS },
+  };
+}
+
+function limitedError(retryAfterS: number): McpToolError {
+  return new McpToolError('rate_limited', 'Rate limit reached; retry later.', {
+    retry_after_s: retryAfterS,
+  });
+}
+
+// ── ctx construction ─────────────────────────────────────────────────────────
+
+type AuditState = { audited: boolean; writes: number; lastId: string | null };
+
+type CtxParts = {
+  env: CallEnv;
+  prepared: Pick<PreparedCall, 'tool' | 'principal' | 'sessionId' | 'meta' | 'logger'>;
+  input: unknown;
+  signal: AbortSignal;
+  db: PrismaClient;
+  inTx: boolean;
+  access: unknown;
+  accessPath: ToolCtx['accessPath'];
+  audit: AuditState;
+};
+
+function newAuditState(): AuditState {
+  return { audited: false, lastId: null, writes: 0 };
+}
+
+async function bindCursor(env: CallEnv, p: CtxParts) {
+  const bind = {
+    argsHash: await argsHashOf(stripPaging(p.input)),
+    tool: p.prepared.tool.meta.name,
+    userId: p.prepared.principal.userId,
+  };
+  return {
+    decode: <T>(token: string) => env.deps.cursors.decode<T>(token, bind, env.deps.now()),
+    encode: (payload: unknown) => env.deps.cursors.encode(payload, bind, env.deps.now()),
+  };
+}
+
+/** A cursor is bound to the filters, not to the page size or the cursor itself. */
+function stripPaging(input: unknown): unknown {
+  const args = { ...confirmableArgs(input) };
+  delete args.cursor;
+  delete args.limit;
+  return args;
+}
+
+async function makeCtx(p: CtxParts): Promise<ToolCtx> {
+  const { env, prepared } = p;
+  const { deps } = env;
+  const tool = prepared.tool.meta;
+  const principal = prepared.principal;
+  const meta: RequestMeta = { ...prepared.meta, toolName: tool.name };
+
+  const intentFor = (intent: ToolAuditIntent | undefined) => {
+    const action = (intent?.action ?? tool.auditAction) as AuditAction | null;
+    if (!action) {
+      throw new McpToolError('internal', 'This tool has no audit action.');
+    }
+    return { ...intent, action, actorUserId: principal.userId };
+  };
+
+  const ctx: ToolCtx = {
+    access: p.access,
+    accessPath: p.accessPath,
+    actionCtx(): ActionCtx {
+      return {
+        actor: { channel: principal.channel, userId: principal.userId },
+        allRunsDb: ctx.allRunsDb,
+        db: ctx.db,
+        meta,
+        now: deps.now,
+        policy: mcpActionPolicy(),
+      };
+    },
+    allRunsDb: p.inTx ? () => p.db : (reason) => deps.allRunsDb(reason),
+    auditLogId: () => p.audit.lastId,
+    async auditRead(intent) {
+      const row = intentFor(intent);
+      if (row.action === 'VIEW_TRANSCRIPT' && row.targetSessionId) {
+        const key = `${principal.userId}|${principal.channel.jti}|${row.targetSessionId}`;
+        if (env.auditSeen.has(key)) {
+          p.audit.audited = true;
+          return;
+        }
+        await writeStrict(deps.db, row, meta, principal);
+        env.auditSeen.add(key);
+      } else {
+        await writeStrict(deps.db, row, meta, principal);
+      }
+      p.audit.audited = true;
+    },
+    async auditWrite(intent) {
+      if (!p.inTx) {
+        throw new McpToolError('internal', 'auditWrite is only valid while applying a write.');
+      }
+      await auditInTx(p.db, intentFor(intent), meta, principal.channel);
+    },
+    cursor: await bindCursor(env, p),
+    db: p.db,
+    inTx: p.inTx,
+    logger: prepared.logger,
+    meta,
+    now: deps.now,
+    principal,
+    sessionId: prepared.sessionId,
+    signal: p.signal,
+    tool: tool.name,
+  };
+  return ctx;
+}
+
+async function writeStrict(
+  db: PrismaClient,
+  row: AuditIntent,
+  meta: RequestMeta,
+  principal: McpPrincipal,
+): Promise<void> {
+  try {
+    await writeAuditStrict(db, row, meta, principal.channel);
+  } catch (err) {
+    if (err instanceof AuditUnavailableError) {
+      throw new McpToolError(
+        'audit_unavailable',
+        'The audit log is unavailable; no data returned.',
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * A view of a transaction client that (a) lets `$transaction` JOIN the open transaction,
+ * so an action that opens its own stays atomic with the confirmation consume and its
+ * audit row, and (b) counts audit rows written through it, so a write tool that returns
+ * without auditing is refused and rolled back (fail closed).
+ */
+export function joinTransaction(tx: object, state: AuditState): PrismaClient {
+  const bindMaybe = (target: object, value: unknown) =>
+    typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+
+  const wrapAuditDelegate = (delegate: object) =>
+    new Proxy(delegate, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key === 'create' && typeof value === 'function') {
+          return async (...args: unknown[]) => {
+            const row = (await (value as (...a: unknown[]) => Promise<unknown>).apply(
+              target,
+              args,
+            )) as { id?: unknown } | null;
+            state.writes += 1;
+            state.lastId = row?.id !== undefined && row.id !== null ? String(row.id) : null;
+            return row;
+          };
+        }
+        return bindMaybe(target, value);
+      },
+    });
+
+  const self: PrismaClient = new Proxy(tx, {
+    get(target, key) {
+      if (key === '$transaction') {
+        return (arg: unknown) =>
+          typeof arg === 'function'
+            ? (arg as (c: PrismaClient) => Promise<unknown>)(self)
+            : Promise.all(arg as unknown[]);
+      }
+      const value = Reflect.get(target, key, target);
+      if (key === 'auditLog' && value !== null && typeof value === 'object') {
+        return wrapAuditDelegate(value);
+      }
+      return typeof key === 'string' && key.startsWith('$') ? bindMaybe(target, value) : value;
+    },
+  }) as unknown as PrismaClient;
+  return self;
+}
+
+// ── prepare (HTTP layer) ──────────────────────────────────────────────────────
+
+export type PrepareArgs = {
+  env: CallEnv;
+  principal: McpPrincipal;
+  sessionId: string;
+  meta: RequestMeta;
+  logger: McpLogger;
+  name: string;
+  rawArgs: unknown;
+  signal: AbortSignal;
+};
+
+function insufficient(
+  principal: McpPrincipal,
+  required: readonly Scope[],
+  missing: Scope[],
+): PrepareResult {
+  return {
+    held: principal.channel.scopes,
+    kind: 'insufficient_scope',
+    missing,
+    required: [...required],
+  };
+}
+
+export async function prepareToolCall(args: PrepareArgs): Promise<PrepareResult> {
+  const { env, principal } = args;
+  const tool = env.deps.registry.get(args.name);
+  if (!tool) {
+    return { kind: 'unknown_tool' };
+  }
+  const meta = tool.meta;
+  const held = principal.channel.scopes;
+  const base = {
+    decision: null,
+    denied: null,
+    early: null,
+    facts: undefined,
+    input: undefined,
+    inputIssues: null,
+    logger: args.logger,
+    meta: args.meta,
+    principal,
+    sessionId: args.sessionId,
+    tier: meta.tier,
+    tool,
+  } satisfies PreparedCall;
+  const ready = (over: Partial<PreparedCall>): PrepareResult => ({
+    kind: 'ready',
+    prepared: { ...base, ...over },
+  });
+
+  // 1. Per-user call budget first: everything below may touch the database.
+  const calls = env.deps.limiter.consume(
+    `mcp:calls:${principal.userId}`,
+    rateRules(env.deps.config).calls,
+  );
+  if (!calls.allowed) {
+    return ready({ early: limitedError(calls.retryAfterS) });
+  }
+
+  // 2. Static scopes (no database).
+  const staticMissing = missingScopes(held, staticScopes(meta));
+  if (staticMissing.length > 0) {
+    return insufficient(principal, staticScopes(meta), staticMissing);
+  }
+
+  // 3. Input. A parse failure is reported by `executeCall` after the role checks; scope
+  //    needs beyond the static ones cannot be known without a valid input.
+  const parsed = meta.input.safeParse(args.rawArgs ?? {});
+  if (!parsed.success) {
+    return ready({
+      inputIssues: parsed.error.issues
+        .slice(0, 10)
+        .map((i) => `${i.path.join('.') || '$'}: ${i.code}`),
+    });
+  }
+  const input = parsed.data as unknown;
+
+  const parts = (access: unknown, accessPath: ToolCtx['accessPath']): CtxParts => ({
+    access,
+    accessPath,
+    audit: newAuditState(),
+    db: env.deps.db,
+    env,
+    input,
+    inTx: false,
+    prepared: base,
+    signal: args.signal,
+  });
+
+  try {
+    // 4. Facts, resolved BEFORE the scope check, then scopesFor / tierFor.
+    let facts: ToolFacts | undefined;
+    if (tool.options.resolveFacts) {
+      facts = await tool.options.resolveFacts(await makeCtx(parts(undefined, null)), input);
+    }
+    const required = requiredScopes(meta, input, facts ? { facts } : {});
+    const missing = missingScopes(held, required);
+    if (missing.length > 0) {
+      return insufficient(principal, required, missing);
+    }
+    const tier = resolveTier(meta, input, facts);
+
+    // 5. Role predicate: org-level rules here, target-dependent rules through resolveAccess.
+    const orgPredicate = orgRolePredicate(meta.access);
+    if (orgPredicate && !orgPredicate(principal.orgRole)) {
+      return ready({
+        denied: new McpToolError('forbidden', 'Your role does not allow this tool.'),
+        facts,
+        input,
+        tier,
+      });
+    }
+    let decision: PreparedCall['decision'] = null;
+    if (tool.options.resolveAccess) {
+      const d = await tool.options.resolveAccess(await makeCtx(parts(undefined, null)), input);
+      if (!d.ok) {
+        return ready({ denied: deniedError(d.reason), facts, input, tier });
+      }
+      decision = d;
+      // 6. Admin-bypass scopes: access that came only from the ORG_ADMIN rule needs more.
+      if (d.path === 'admin_bypass') {
+        const withBypass = requiredScopes(meta, input, {
+          adminBypass: true,
+          ...(facts ? { facts } : {}),
+        });
+        const missingBypass = missingScopes(held, withBypass);
+        if (missingBypass.length > 0) {
+          return insufficient(principal, withBypass, missingBypass);
+        }
+      }
+    }
+    return ready({ decision, facts, input, tier });
+  } catch (err) {
+    args.logger.error({ err: safeError(err), tool: meta.name }, 'mcp.prepare_failed');
+    return ready({
+      early: err instanceof McpToolError ? err : new McpToolError('internal', 'Internal error.'),
+      input,
+    });
+  }
+}
+
+function deniedError(reason: string): McpToolError {
+  return reason === 'not_found'
+    ? new McpToolError('not_found', 'Not found.')
+    : new McpToolError('forbidden', 'Your role does not allow this tool.');
+}
+
+// ── execute (inside the SDK handler) ──────────────────────────────────────────
+
+export type ToolResultPayload = {
+  structured: Record<string, unknown>;
+  text: string;
+};
+
+function checkClassLimit(env: CallEnv, userId: string, rate: RateClass, maxBytes: number): number {
+  // Returns the bytes reserved for the transcript class (0 otherwise).
+  const rules = rateRules(env.deps.config);
+  const limiter = env.deps.limiter;
+  if (rate === 'expensive') {
+    const d = limiter.consume(`mcp:expensive:${userId}`, rules.expensive);
+    if (!d.allowed) {
+      throw limitedError(d.retryAfterS);
+    }
+  } else if (rate === 'write') {
+    const d = limiter.consume(`mcp:writes:${userId}`, rules.writes);
+    if (!d.allowed) {
+      throw limitedError(d.retryAfterS);
+    }
+  } else if (rate === 'transcript') {
+    // Reserve the worst case up front (a page can be at most `maxBytes`), refund after.
+    const d = limiter.consume(`mcp:transcript:${userId}`, rules.transcript, maxBytes);
+    if (!d.allowed) {
+      throw limitedError(d.retryAfterS);
+    }
+    return maxBytes;
+  }
+  return 0;
+}
+
+function refundTranscript(env: CallEnv, userId: string, reserved: number, used: number): void {
+  if (reserved > used) {
+    env.deps.limiter.consume(
+      `mcp:transcript:${userId}`,
+      rateRules(env.deps.config).transcript,
+      -(reserved - used),
+    );
+  }
+}
+
+/** Resolve the result of one tools/call. Throws `McpToolError` (mapped by the caller). */
+export async function executeCall(
+  env: CallEnv,
+  prepared: PreparedCall,
+  signal: AbortSignal,
+): Promise<FinalizedOutput> {
+  const { tool, principal } = prepared;
+  const meta = tool.meta;
+
+  if (prepared.early) {
+    throw prepared.early;
+  }
+  if (prepared.denied) {
+    if (prepared.tier === 2 || meta.tier === 2) {
+      prepared.logger.warn(
+        { client_id: principal.channel.clientId, tool: meta.name, user_id: principal.userId },
+        'mcp.denied',
+      );
+    }
+    throw prepared.denied;
+  }
+  const reserved = checkClassLimit(env, principal.userId, meta.limits.rate, meta.limits.maxBytes);
+  if (prepared.inputIssues) {
+    throw new McpToolError('invalid_input', 'The arguments are invalid.', {
+      issues: prepared.inputIssues,
+    });
+  }
+
+  const maxBytes = Math.min(meta.limits.maxBytes, MAX_RESULT_BYTES);
+  const onInvalid = (paths: string[]) =>
+    prepared.logger.error({ paths, tool: meta.name }, 'mcp.invalid_tool_output');
+
+  let result: FinalizedOutput;
+  try {
+    result =
+      meta.kind === 'write'
+        ? await executeWrite(env, prepared, signal, maxBytes, onInvalid)
+        : await executeRead(env, prepared, signal, maxBytes, onInvalid);
+  } catch (err) {
+    if (reserved > 0) {
+      refundTranscript(env, principal.userId, reserved, 0);
+    }
+    throw err;
+  }
+  if (reserved > 0) {
+    refundTranscript(env, principal.userId, reserved, result.bytes);
+  }
+  return result;
+}
+
+function baseParts(
+  env: CallEnv,
+  prepared: PreparedCall,
+  signal: AbortSignal,
+  over: Partial<CtxParts> = {},
+): CtxParts {
+  return {
+    access: prepared.decision?.value,
+    accessPath: prepared.decision?.path ?? null,
+    audit: newAuditState(),
+    db: env.deps.db,
+    env,
+    input: prepared.input,
+    inTx: false,
+    prepared,
+    signal,
+    ...over,
+  };
+}
+
+async function executeRead(
+  env: CallEnv,
+  prepared: PreparedCall,
+  signal: AbortSignal,
+  maxBytes: number,
+  onInvalid: (paths: string[]) => void,
+): Promise<FinalizedOutput> {
+  const { tool } = prepared;
+  const meta = tool.meta;
+  const parts = baseParts(env, prepared, signal);
+  const ctx = await makeCtx(parts);
+
+  if (meta.audit === 'before_read') {
+    // Intents the access decision says the caller must write, awaited before any read.
+    for (const intent of prepared.decision?.audit ?? []) {
+      await ctx.auditRead({ ...intent });
+    }
+  }
+
+  const raw = await tool.handler(ctx, prepared.input);
+
+  if (meta.audit === 'before_read' && !parts.audit.audited) {
+    prepared.logger.error({ tool: meta.name }, 'mcp.read_not_audited');
+    throw new McpToolError('audit_unavailable', 'The audit log is unavailable; no data returned.');
+  }
+  return finalizeOutput(meta.output, raw, maxBytes, onInvalid);
+}
+
+async function executeWrite(
+  env: CallEnv,
+  prepared: PreparedCall,
+  signal: AbortSignal,
+  maxBytes: number,
+  onInvalid: (paths: string[]) => void,
+): Promise<FinalizedOutput> {
+  const { deps } = env;
+  const { tool, principal } = prepared;
+  const meta = tool.meta;
+  const input = prepared.input as { confirm?: boolean; confirm_token?: string };
+  const binding = {
+    clientId: principal.channel.clientId,
+    familyId: principal.channel.familyId,
+    mcpSessionId: prepared.sessionId,
+    tool: meta.name,
+    userId: principal.userId,
+  };
+  const argsHash = await argsHashOf(prepared.input);
+
+  // ── confirm:false → preview ────────────────────────────────────────────────
+  if (input.confirm !== true) {
+    const ctx = await makeCtx(baseParts(env, prepared, signal));
+    const preview = await tool.options.preview?.(ctx, prepared.input);
+    if (!preview) {
+      throw new McpToolError('internal', 'This tool cannot be previewed.');
+    }
+    const issued = await issuePreview(
+      deps.db,
+      {
+        ...binding,
+        argsHash,
+        beforeHash: preview.beforeHash ?? null,
+        now: deps.now(),
+        summary: {
+          diff: preview.diff,
+          targets: preview.targets ?? [],
+          title: meta.title,
+          tool: meta.name,
+          will_change: preview.will_change,
+        },
+        tier: prepared.tier,
+      },
+      deps.config.web_public_url,
+    );
+    return finalizeOutput(
+      meta.output,
+      {
+        approval_required: issued.tier === 2,
+        ...(issued.approvalUrl ? { approval_url: issued.approvalUrl } : {}),
+        confirm_token: issued.token,
+        diff: preview.diff,
+        expires_in: issued.expiresInS,
+        status: 'preview',
+        tier: issued.tier,
+        will_change: preview.will_change,
+      },
+      maxBytes,
+      onInvalid,
+    );
+  }
+
+  // ── confirm:true → apply inside one transaction ────────────────────────────
+  const orgPredicate = orgRolePredicate(meta.access);
+  return deps.db.$transaction(async (rawTx) => {
+    const state = newAuditState();
+    const tx = joinTransaction(rawTx, state);
+
+    // 1. The actor, token and family are still valid NOW (F8).
+    await assertLiveInTx(rawTx, principal, orgPredicate);
+
+    // 2. Access is still granted NOW (a demoted team lead is refused at write time).
+    let accessValue: unknown = prepared.decision?.value;
+    let accessPath = prepared.decision?.path ?? null;
+    const txParts = baseParts(env, prepared, signal, {
+      access: accessValue,
+      accessPath,
+      audit: state,
+      db: tx,
+      inTx: true,
+    });
+    let ctx = await makeCtx(txParts);
+    if (tool.options.resolveAccess) {
+      const decision = await tool.options.resolveAccess(ctx, prepared.input);
+      if (!decision.ok) {
+        throw deniedError(decision.reason);
+      }
+      if (
+        decision.path === 'admin_bypass' &&
+        !holdsScopes(
+          principal.channel.scopes,
+          requiredScopes(meta, prepared.input, {
+            adminBypass: true,
+            ...(prepared.facts ? { facts: prepared.facts } : {}),
+          }),
+        )
+      ) {
+        throw new McpToolError('forbidden', 'Your access changed; the call was refused.');
+      }
+      accessValue = decision.value;
+      accessPath = decision.path;
+      ctx = await makeCtx({ ...txParts, access: accessValue, accessPath });
+    }
+
+    // 3. Before-image recomputed in the same transaction, then the one-shot consume.
+    const recomputed = tool.options.beforeImage
+      ? await tool.options.beforeImage(ctx, prepared.input)
+      : null;
+    await consumeInTx(tx, {
+      ...binding,
+      argsHash,
+      now: deps.now(),
+      recomputedBeforeHash: recomputed,
+      token: input.confirm_token,
+    });
+
+    // 4. Decision-mandated audit rows, then the handler.
+    for (const intent of decisionAudit(prepared)) {
+      await ctx.auditWrite({ ...intent });
+    }
+    const raw = await tool.handler(ctx, prepared.input);
+
+    // 5. Fail closed: a write that wrote no audit row is rolled back.
+    if (meta.auditAction !== null && state.writes === 0) {
+      prepared.logger.error({ tool: meta.name }, 'mcp.write_not_audited');
+      throw new McpToolError('audit_unavailable', 'The write was not audited and was rolled back.');
+    }
+    return finalizeOutput(meta.output, raw, maxBytes, onInvalid);
+  }, WRITE_TX_OPTIONS);
+}
+
+function decisionAudit(prepared: PreparedCall) {
+  return prepared.decision?.audit ?? [];
+}
