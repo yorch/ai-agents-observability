@@ -7,7 +7,9 @@ This file provides guidance to AI Agents working **across the monorepo**. Per-ap
 | `apps/web/` | [`AGENTS.md`](apps/web/AGENTS.md) | tokens, UI primitives, chart grammar, routing (authoritative for the Next 16 SPA) |
 | `apps/hook/` | [`AGENTS.md`](apps/hook/AGENTS.md) | adapter seam, the always-exit-0 rule, the perf budget, cross-compile |
 | `apps/ingest/` | [`AGENTS.md`](apps/ingest/AGENTS.md) | routes, double redaction, cost recompute, the scheduled jobs |
+| `apps/mcp/` | [`AGENTS.md`](apps/mcp/AGENTS.md) | MCP server and OAuth 2.1 AS: routes, token/scope tiers, the tool pipeline, adding a tool |
 | `packages/db/` | [`AGENTS.md`](packages/db/AGENTS.md) | the two migration layers and the squashed-migration drift trap |
+| `packages/{queries,access,actions,oauth}/` | each `AGENTS.md` | the shared read, decision, write and OAuth layers used by web and `apps/mcp` |
 
 Those files **load only when an agent touches that directory**, so detail there is free; detail here is paid for in every session. This root file therefore covers cross-cutting concerns only. Put a new rule in the narrowest file it applies to, and add a per-directory `AGENTS.md` when a workspace's conventions genuinely differ.
 
@@ -38,6 +40,7 @@ bun run --cwd apps/ingest typecheck
 bun run --cwd apps/web dev          # Next.js 16 (Turbopack default)
 bun run --cwd apps/ingest dev       # Hono server (telemetry ingestion)
 bun run --cwd apps/github-app dev   # Hono server (GitHub webhooks)
+bun run --cwd apps/mcp dev          # Hono server (MCP + OAuth 2.1 authorization server)
 bun run --cwd apps/hook dev         # the developer-installed CLI; use during hook authoring
 
 # Docker (Justfile is the preferred interface; run `just` to list all recipes)
@@ -113,10 +116,15 @@ The release workflow owns `release/vX.Y.Z` branches and `chore: release vX.Y.Z` 
 | `apps/web` | Bun build → Next 16 standalone | dashboards, "My Agents", admin | yes |
 | `apps/ingest` | `Bun.serve` (Hono) | telemetry intake + scheduled jobs | yes |
 | `apps/github-app` | `Bun.serve` (Hono) | GitHub webhook receiver — PR enrichment | yes |
+| `apps/mcp` | `Bun.serve` (Hono) | MCP server (`/mcp`) and OAuth 2.1 authorization server; **single replica** | yes |
 | `apps/hook` | single-binary CLI (`bun build --compile`) | runs on dev machines; **not** a server | no |
 | `infra/migrations-runner` | Bun + Prisma | `applySqlMigrations()` once per stack boot, then exits | no, by design |
 | `packages/auth` | — | `currentUser()`, session decode, JWT issuance. **Not NextAuth** | — |
 | `packages/db` | — | Prisma 7 client + schema + SQL migration runner | — |
+| `packages/queries` | — | the read side: `*-queries.ts`, the `run_kind`-guarded accessors. Node-compatible; never imports `actions` | — |
+| `packages/access` | — | pure authorization decisions shared by web and mcp | — |
+| `packages/actions` | — | the write side: domain actions with audit inside the transaction | — |
+| `packages/oauth` | — | OAuth 2.1 server functions (codes, tokens, consent, confirmations) | — |
 | `packages/github` | — | Octokit wrapper — shared by web + github-app | — |
 | `packages/redaction` | — | secret/PII scrub, applied before transcripts hit S3 | — |
 | `packages/schemas` | — | the zod wire contract for telemetry events, plus the pure definitions more than one workspace must agree on | — |
@@ -131,7 +139,8 @@ Unlike most workspace repos (which migrate from each app's `docker-entrypoint.sh
 
 - **Bun, not Node.** The runtime is Bun (Bun.serve for HTTP, bun build for compile, bun run for scripts). Don't add Node-specific build steps; don't introduce npm/yarn/pnpm to bun-only workspaces.
 - **Turbo + workspace foreach.** Cross-package commands go through `turbo run …`. When adding a new app or package, add it to `turbo.json` so cache + dependency ordering work.
-- **`/health`** is the canonical liveness path on web, ingest, and github-app. Public, no DB call, returns build metadata.
+- **`/health`** is the canonical liveness path on web, ingest, github-app and mcp. Public, no DB call, returns build metadata.
+- **MCP server (`apps/mcp`) is a single replica.** Its MCP sessions live in process memory, so a second replica splits them; helm uses `Recreate`. Tools are reached only through the registry pipeline, and tier-2 writes need web approval, never elicitation. See [`apps/mcp/AGENTS.md`](apps/mcp/AGENTS.md) and [`docs/mcp/DESIGN.md`](docs/mcp/DESIGN.md).
 - **Migrations live in `packages/db/`** and apply via the `infra/migrations-runner/` container — **not** in app entrypoints. Relational changes go through Prisma; what Prisma can't model goes in a numbered file under `packages/db/sql/migrations/`. Details and the drift trap: [`packages/db/AGENTS.md`](packages/db/AGENTS.md).
 - **TimescaleDB persists to a bind mount** (`./data/postgres`), as do Garage (`./data/garage`, the bundled S3 store), Prometheus, and Grafana. A legacy `./data/minio` may still exist on upgraded installs; never delete it in code (`scripts/migrate-minio-to-garage.sh` only reads it). The stack runs the `timescale/timescaledb` image (standard Postgres uid handling), so bind mounts are intentional and keep all stack state under `./data/` for easy backup/inspection. (The older `timescaledb-ha` image required named volumes for uid reasons; that constraint no longer applies.)
 - **`apps/web` uses `@ai-agents-observability/auth`** — never introduce NextAuth. Use `currentUser()` from `apps/web/src/lib/auth.ts` in server components / route handlers (see [`apps/web/AGENTS.md`](apps/web/AGENTS.md) for the full conventions).
