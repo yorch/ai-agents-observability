@@ -68,14 +68,27 @@ dev-down:
 dev-logs:
     docker compose --env-file .env -f docker-compose.infra.yml -f docker-compose.app.yml logs -f
 
-# Create the production env file without overwriting an existing one.
+# Create the production env file (no clobber) and generate its tagged secrets.
 prod-init:
-    @if [[ -e "{{ prod_env }}" ]]; then echo "{{ prod_env }} already exists"; else cp .env.production.example "{{ prod_env }}" && echo "Created {{ prod_env }} from .env.production.example"; fi
+    python3 scripts/prod-env.py init --env "{{ prod_env }}"
 
-# Generate production JWT signing keys in ENV_FILE (default: .env.production).
+# Fill empty tagged secrets and the Ed25519/HMAC keys in ENV_FILE (never overwrites).
 prod-keys:
     @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
+    python3 scripts/prod-env.py keys --env "{{ prod_env }}"
     bun run gen:keys -- --env-file="{{ prod_env }}"
+
+# Rotate one tagged secret (variables tagged @norotate are refused).
+prod-rotate name:
+    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
+    python3 scripts/prod-env.py rotate "{{ name }}" --env "{{ prod_env }}"
+
+# Validate the env file, the object-store preflight and the Compose model.
+prod-check:
+    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
+    python3 scripts/prod-env.py check --env "{{ prod_env }}"
+    @./scripts/check-object-store.sh "{{ prod_env }}"
+    APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml config --quiet
 
 # Validate the pre-built-image production Compose model.
 prod-config:
@@ -88,39 +101,27 @@ prod-pull:
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml pull
 
 # Start production from pre-built images.
-prod-up:
-    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
-    @./scripts/check-object-store.sh "{{ prod_env }}"
+prod-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml up -d --remove-orphans
 
 # Start production by building application images from source.
-prod-source-up:
-    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
-    @./scripts/check-object-store.sh "{{ prod_env }}"
+prod-source-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml -f docker-compose.self-hosted.yml up -d --build --remove-orphans
 
 # Start pre-built production images behind an existing Traefik instance.
-prod-traefik-up:
-    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
-    @./scripts/check-object-store.sh "{{ prod_env }}"
+prod-traefik-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml -f docker-compose.traefik.yml up -d --remove-orphans
 
 # Start source-built production behind an existing Traefik instance.
-prod-source-traefik-up:
-    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
-    @./scripts/check-object-store.sh "{{ prod_env }}"
+prod-source-traefik-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml -f docker-compose.self-hosted.yml -f docker-compose.traefik.yml up -d --build --remove-orphans
 
 # Start production with automatic application-image updates.
-prod-watchtower-up:
-    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
-    @./scripts/check-object-store.sh "{{ prod_env }}"
+prod-watchtower-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml -f docker-compose.watchtower.yml up -d --remove-orphans
 
 # Start production behind Traefik with automatic application-image updates.
-prod-full-up:
-    @test -f "{{ prod_env }}" || { echo "Missing {{ prod_env }}; run 'just prod-init' first" >&2; exit 1; }
-    @./scripts/check-object-store.sh "{{ prod_env }}"
+prod-full-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml -f docker-compose.traefik.yml -f docker-compose.watchtower.yml up -d --remove-orphans
 
 # Stop production while preserving data.

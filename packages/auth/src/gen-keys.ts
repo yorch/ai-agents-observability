@@ -30,9 +30,23 @@ const MCP_PAIR: PairSpec = {
   publicVar: 'MCP_JWT_ED25519_PUBLIC_KEY',
 };
 
-/** A non-empty, uncommented `NAME=...` assignment exists (multi-line or not). */
+/** What may follow `=` on a blank line: nothing or `""` / `''`, then maybe a comment. */
+const BLANK_VALUE = `[ \\t]*(?:(?:""|'')[ \\t]*)?`;
+
+/**
+ * A non-empty, uncommented `NAME=...` assignment exists (multi-line or not).
+ * Blank placeholders (`NAME=`, `NAME=""  # @required`) are not set.
+ */
 function isVarSet(content: string, name: string): boolean {
-  return new RegExp(`^${name}=.+`, 'm').test(content);
+  return new RegExp(`^${name}=(?!${BLANK_VALUE}(?:#|$)).+`, 'm').test(content);
+}
+
+/** Remove blank placeholder lines so an appended value is the only assignment. */
+function stripBlankVar(content: string, name: string): string {
+  return content.replace(
+    new RegExp(`^${name}=${BLANK_VALUE}(?:#[^\\r\\n]*)?(?:\\r?\\n|(?![^]))`, 'gm'),
+    '',
+  );
 }
 
 function envValue(pem: string): string {
@@ -40,7 +54,10 @@ function envValue(pem: string): string {
 }
 
 function normalizeLegacyVar(content: string, name: string, keyType: 'PRIVATE' | 'PUBLIC'): string {
-  const legacy = new RegExp(`^${name}="([\\s\\S]*?-----END ${keyType} KEY-----)"\\r?$`, 'm');
+  const legacy = new RegExp(
+    `^${name}="(-----BEGIN[\\s\\S]*?-----END ${keyType} KEY-----)"\\r?$`,
+    'm',
+  );
   return content.replace(legacy, (_match, pem: string) => `${name}=${envValue(pem)}`);
 }
 
@@ -80,7 +97,8 @@ function upsertPair(
     return normalized === content ? null : normalized;
   }
 
-  let base = normalized;
+  // Blank placeholders go first, so stripVar never leaves their comments behind.
+  let base = stripBlankVar(stripBlankVar(normalized, privateVar), publicVar);
   if (force || hasPrivate || hasPublic) {
     base = stripVar(stripVar(base, privateVar), publicVar).replace(
       new RegExp(`^${header.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?\\n?`, 'm'),
@@ -136,7 +154,8 @@ export function upsertMcpHmacEnv(
   if (set && !force) {
     return null;
   }
-  const base = set ? stripVar(content, HMAC_VAR) : content;
+  const cleaned = stripBlankVar(content, HMAC_VAR);
+  const base = set ? stripVar(cleaned, HMAC_VAR) : cleaned;
   const sep = base === '' || base.endsWith('\n') ? '\n' : '\n\n';
   return `${base}${sep}${HMAC_HEADER}\n${HMAC_VAR}=${key}\n`;
 }

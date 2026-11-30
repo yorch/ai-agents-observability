@@ -166,6 +166,42 @@ describe('upsertEnv', () => {
     expect(hasBothVars(out as string)).toBe(true);
   });
 
+  it('treats a blank value followed by a comment as unset and replaces the placeholder', () => {
+    const content = [
+      'JWT_ED25519_PRIVATE_KEY=   # @required',
+      'JWT_ED25519_PUBLIC_KEY=',
+      'OTHER=1',
+      '',
+    ].join('\r\n');
+    const result = upsertEnv(content, generateKeypairPem(), { force: false });
+    expect(result?.match(/^JWT_ED25519_PRIVATE_KEY=/gm)).toHaveLength(1);
+    expect(result?.match(/^JWT_ED25519_PUBLIC_KEY=/gm)).toHaveLength(1);
+    expect(result).toMatch(/^JWT_ED25519_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----/m);
+    expect(result).toContain('OTHER=1');
+  });
+
+  it('treats `""` placeholders as unset, with or without a comment', () => {
+    const content = [
+      'JWT_ED25519_PRIVATE_KEY=""   # @required',
+      'JWT_ED25519_PUBLIC_KEY=""',
+      'OTHER="-----END PRIVATE KEY-----"',
+      '',
+    ].join('\n');
+    const result = upsertEnv(content, generateKeypairPem(), { force: false });
+    expect(result?.match(/^JWT_ED25519_PRIVATE_KEY=/gm)).toHaveLength(1);
+    expect(result?.match(/^JWT_ED25519_PUBLIC_KEY=/gm)).toHaveLength(1);
+    expect(result).toMatch(/^JWT_ED25519_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----/m);
+    expect(result).toMatch(/^OTHER="-----END PRIVATE KEY-----"$/m);
+    expect(result).not.toContain('@required');
+  });
+
+  it('leaves no stray comment when replacing a half-filled pair', () => {
+    const content = 'JWT_ED25519_PRIVATE_KEY=""  # @required\nJWT_ED25519_PUBLIC_KEY=old\n';
+    const result = upsertEnv(content, generateKeypairPem(), { force: false });
+    expect(result).not.toContain('@required');
+    expect(result).not.toContain('=old');
+  });
+
   it('returns null when keys already set and not forced', () => {
     const existing = upsertEnv('', KEYS, { force: false }) as string;
     expect(upsertEnv(existing, KEYS, { force: false })).toBeNull();
@@ -188,6 +224,14 @@ describe('upsertEnv', () => {
 });
 
 describe('MCP_HMAC_KEY', () => {
+  it('fills a blank placeholder that has no trailing newline', () => {
+    const result = upsertMcpHmacEnv('A=1\nMCP_HMAC_KEY=""  # @min=32', 'k'.repeat(64), {
+      force: false,
+    });
+    expect(result?.match(/^MCP_HMAC_KEY=.*$/gm)).toEqual([`MCP_HMAC_KEY=${'k'.repeat(64)}`]);
+    expect(result).toMatch(/^A=1$/m);
+  });
+
   it('generates a 64-hex-character secret (apps/mcp needs 32+)', () => {
     expect(generateHmacKey()).toMatch(/^[0-9a-f]{64}$/);
     expect(generateHmacKey()).not.toBe(generateHmacKey());

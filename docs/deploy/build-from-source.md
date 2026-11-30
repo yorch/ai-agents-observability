@@ -29,9 +29,9 @@ git checkout v1.0.0   # replace with the tag you want
 
 ```bash
 just prod-init
-# Edit .env.production: fill required credentials and deployment settings.
 just prod-keys
-just prod-config
+# Edit .env.production: fill the remaining required values and deployment settings.
+just prod-check   # see README.md#the-production-env-file
 ```
 
 ### 3. Build and start the stack

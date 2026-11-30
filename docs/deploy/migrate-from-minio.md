@@ -34,7 +34,7 @@ The bundled store is for dev, homelab and small teams. Single-node Garage has no
 ## Docker Compose / `just`
 
 1. **Stop the stack** so nothing writes during the copy: `just prod-down` (or `just dev-down` / `just dev-infra-down`).
-2. **Update your env file** (`.env` or `.env.production`; compare with `.env.example` / `.env.production.example`): set `S3_ACCESS_KEY_ID` and a `S3_SECRET_ACCESS_KEY` of at least 16 characters. Migrating with your existing MinIO password is fine if it is already 16+ characters; the old credentials of the *old* MinIO are read from `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` in the same file (or `OLD_MINIO_USER` / `OLD_MINIO_PASSWORD`), so leave them in place until the migration succeeds.
+2. **Update your env file** (`.env` or `.env.production`; compare with `.env.example` / `.env.production.example`): set `S3_ACCESS_KEY_ID` and a `S3_SECRET_ACCESS_KEY` of at least 16 characters. Migrating with your existing MinIO password is fine if it is already 16+ characters; the old credentials of the *old* MinIO are read from `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` in the same file (or `OLD_MINIO_USER` / `OLD_MINIO_PASSWORD`), so leave them in place until the migration succeeds. For production, `just prod-check` (run by every `prod-*-up`) requires the `S3_*` names; copy your values there rather than generating new ones.
 3. **Run the migration** (needs `docker` and `bun`; free disk of about **twice** the size of `./data/minio`: one copy for the scratch source, removed afterwards, and one for the new `./data/garage`):
 
    ```bash

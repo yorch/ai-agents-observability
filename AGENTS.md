@@ -46,7 +46,7 @@ bun run --cwd apps/hook dev         # the developer-installed CLI; use during ho
 # Docker (Justfile is the preferred interface; run `just` to list all recipes)
 just dev-infra-up                   # backing services for native app development
 just dev-up                         # fully Dockerized development stack
-just prod-config                    # validate production configuration
+just prod-check                     # validate the production env file + compose (prod-*-up runs it)
 just prod-up                        # production with pre-built images
 just prod-source-up                 # production built from source
 bun run docker:infra:down:v         # DESTRUCTIVE — wipes the DB; no Just recipe by design
@@ -147,5 +147,6 @@ Unlike most workspace repos (which migrate from each app's `docker-entrypoint.sh
 - **Redaction runs before S3 writes.** Transcripts pass through `packages/redaction` first — never write raw transcripts to the object store. New telemetry shapes that carry user-pasted content must add their own redaction rules to that package.
 - **`packages/schemas` is the truth** for telemetry event shapes. The hook CLI, ingest, and web all import from there. Don't redeclare event types app-locally.
 - **A definition two workspaces must agree on lives in `packages/schemas`, not in whichever one wrote it first.** `toolCategory()` (P14-002), the cost-attribution arithmetic (P14-011), `judgeCostUsd`, `estimateRoutingSavings` and the trajectory scorers are all there because a second caller — usually `packages/db/src/seed.ts`, which cannot depend on an app — would otherwise reimplement them. A seed that recomputes production's arithmetic is how a fabricated number survives review: every query gets written against it and agrees with it. Adding a caller is the fix; retyping the definition is the bug.
+- **Production env file** — `.env.production.example` carries `@` tags read by `scripts/env-tool.py` (vendored; never edit it here). Use `scripts/prod-env.py`, which strips them from the env file: services load it with `format: raw`, so a same-line comment becomes part of the value. A new required production variable needs an `@required` tag.
 - **Service-side env validation** — each app's `loadConfig()` (Zod-validated) is the only place that touches `process.env`. Missing config is a startup failure, not a runtime crash.
 - **Check task status before assuming a feature is signed off.** [`tasks/INDEX.md`](tasks/INDEX.md) is the source of truth for what is `done` vs `ready` vs `review` — the roadmap prose in `README.md` / `PLAN.md` is a convenience copy and has drifted before. Caveats live in the individual task files.

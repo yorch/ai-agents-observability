@@ -25,18 +25,26 @@ for each approved release. Production uses `.env.production`, never the host-nat
 
 ```bash
 just prod-init
-# Fill the required values and choose one release tag in .env.production.
 just prod-keys
-just prod-config
+# Fill the remaining blank values and choose one release tag in .env.production.
+just prod-check
 just prod-up
 ```
 
-The equivalent command without `just` is:
+The equivalent commands without `just` are:
 
 ```bash
+python3 scripts/prod-env.py init
+python3 scripts/prod-env.py keys
+bun run gen:keys -- --env-file=.env.production
+# Fill the remaining blank values, then:
+python3 scripts/prod-env.py check
+./scripts/check-object-store.sh .env.production
 APP_ENV_FILE=.env.production docker compose --env-file .env.production \
   -f docker-compose.infra.yml -f docker-compose.prod.yml up -d
 ```
+
+See [The production env file](#the-production-env-file) for what each step does.
 
 Compose v2.30 or newer is required for raw service env files, which preserve literal
 `$` characters in application secrets. Values Compose interpolates into the model
@@ -114,6 +122,66 @@ curl -fsSL https://raw.githubusercontent.com/yorch/ai-agents-observability/main/
 
 After install, `aiot install` runs delivery as two resident background services (the default) or, with `--mode on-demand`, as a short-lived drainer started by agent hooks, with no service registered. See [hook-binary.md](./hook-binary.md).
 
+## The production env file
+
+Python 3.8+ is required on the deploy host. `ENV_FILE=/path/to/env` selects another
+file for every `just prod-*` recipe (`--env` for `scripts/prod-env.py`).
+
+| Recipe | What it does |
+|---|---|
+| `just prod-init` | Creates the env file from the template (mode 600) and generates `POSTGRES_PASSWORD`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `GRAFANA_PASSWORD` and `GITHUB_APP_WEBHOOK_SECRET`. An existing file is not changed. |
+| `just prod-keys` | Fills those variables where empty or missing, then writes the Ed25519 pairs and `MCP_HMAC_KEY`. Existing values are never overwritten. Needs `bun`. |
+| `just prod-check` | Fails on missing or empty required values, short, weak or rejected values and inline comments; warns on drift from the template. Then runs the object-store preflight and `docker compose config`. Every `prod-*-up` recipe runs it first. |
+| `just prod-rotate NAME` | Replaces a rotatable secret. All the generated ones here are tagged `@norotate`, so it currently refuses each of them (see below). |
+
+Values are never printed. `python3 scripts/prod-env.py check --fix` appends variables a
+newer release added to the template.
+
+Rules for the env file:
+
+- **No comment on the same line as a value, and no quotes.** The application services load
+  the file in Compose's raw mode, where `NAME=value # note` makes the note part of the
+  value and quotes are kept. Do not `cp` the template for the same reason: its `# @...`
+  tags are removed by `prod-init`.
+- Use `scripts/prod-env.py`, not `scripts/env-tool.py` directly: the latter writes tag
+  comments into the env file (including blank values appended by `check --fix`).
+- **Existing data keeps its credentials.** `prod-keys` generates any missing or empty
+  generated variable, including those tagged `@norotate`. If `./data/` already holds a
+  stack and the env file is new, or lacks one of them, set the existing value yourself;
+  a generated one will not match.
+- Paste the generated `GITHUB_APP_WEBHOOK_SECRET` into the GitHub App, or replace it with
+  the secret the App already uses.
+
+Changing a generated secret by hand:
+
+| Variable | How |
+|---|---|
+| `POSTGRES_PASSWORD` | `ALTER ROLE` in the database, then edit the env file |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Delete the old Garage key first; see [object-store notes](./migrate-from-minio.md) |
+| `GRAFANA_PASSWORD` | Change it in Grafana (the env value applies on first initialisation only), then edit the env file |
+| `GITHUB_APP_WEBHOOK_SECRET` | Edit the env file and the GitHub App together |
+
+### Upgrading an existing env file
+
+`prod-up` now runs `prod-check`, so an env file that started the stack before can be
+rejected. Run `just prod-check` before upgrading. It fails when:
+
+- any of these is missing or empty: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
+  `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `GRAFANA_PASSWORD`, `JWT_ED25519_PRIVATE_KEY`,
+  `JWT_ED25519_PUBLIC_KEY`, `MCP_PUBLIC_URL`, `WEB_PUBLIC_URL`,
+  `MCP_JWT_ED25519_PRIVATE_KEY`, `MCP_JWT_ED25519_PUBLIC_KEY`, `MCP_HMAC_KEY`,
+  `TRUSTED_PROXY_COUNT`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`,
+  `GITHUB_APP_WEBHOOK_SECRET`;
+- the object store still uses only `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` (copy the
+  values to the `S3_*` names; `prod-keys` refuses to generate over them);
+- `POSTGRES_PASSWORD` or `GRAFANA_PASSWORD` is under 12 characters,
+  `S3_SECRET_ACCESS_KEY` or `GITHUB_APP_WEBHOOK_SECRET` under 16, or `MCP_HMAC_KEY`
+  under 32;
+- a secret holds a placeholder or default (`postgres`, `password`, `admin`, `grafana`,
+  `minioadmin`, `devaccesskey`, `devsecretkey-change-me`, `changeme...`, and similar);
+  this includes untagged secret-looking variables such as `ADMIN_SECRET`;
+- a value is followed by a comment on the same line.
+
 ## Internal registry sync recipe
 
 If org policy requires images to live in your internal registry (Harbor, Artifactory, ECR, GAR, ACR), sync from GHCR on each release:
@@ -183,7 +251,9 @@ gh release download v1.0.0 --repo yorch/ai-agents-observability --pattern "sbom-
 
 | File | Purpose |
 |---|---|
-| `.env.production.example` | Production-only environment template |
+| `.env.production.example` | Production-only environment template, with `@` tags |
+| `scripts/prod-env.py` | Creates, fills and checks the production env file |
+| `scripts/env-tool.py` | Vendored workspace tool behind it (do not edit here) |
 | `Justfile` | Named local-development and production Compose workflows |
 | `docker-compose.prod.yml` | Pre-built image deployment (default) |
 | `docker-compose.self-hosted.yml` | Build-from-source overlay |

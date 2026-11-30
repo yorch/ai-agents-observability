@@ -28,8 +28,12 @@ env_value() {
   local line
   line="$(grep -E "^[[:space:]]*$1=" "$ENV_FILE" | tail -n 1 || true)"
   line="${line#*=}"
-  # Unquoted values: drop a trailing " # comment" the way Compose's env-file parser does.
-  if [[ "$line" != \"* && "$line" != \'* ]]; then
+  # Drop a trailing " # comment" the way Compose's env-file parser does: after the
+  # closing quote of a quoted value (`""  # tag` is empty), or from an unquoted one.
+  local quoted='^("[^"]*"|'\''[^'\'']*'\'')[[:space:]]+#'
+  if [[ "$line" =~ $quoted ]]; then
+    line="${BASH_REMATCH[1]}"
+  elif [[ "$line" != \"* && "$line" != \'* ]]; then
     line="$(printf '%s' "$line" | sed -E 's/[[:space:]]+#.*$//')"
   fi
   line="${line%\"}"; line="${line#\"}"

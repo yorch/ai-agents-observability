@@ -17,8 +17,8 @@ services:
 
   object-store:
     environment:
-      GARAGE_DEFAULT_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-${MINIO_ROOT_USER:?S3_ACCESS_KEY_ID must be set in the production env file}}
-      GARAGE_DEFAULT_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD:?S3_SECRET_ACCESS_KEY must be set in the production env file (at least 16 characters)}}
+      GARAGE_DEFAULT_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-${MINIO_ROOT_USER:-${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID must be set in the production env file}}}
+      GARAGE_DEFAULT_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD:-${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY must be set in the production env file (at least 16 characters)}}}
 
   grafana:
     environment:
