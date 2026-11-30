@@ -1,6 +1,6 @@
 {
   "name": "@ai-agents-observability/access",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "private": true,
   "description": "Principal, pure access decisions and audit intent shared by web and mcp",
   "engines": {

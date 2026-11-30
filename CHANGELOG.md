@@ -6,6 +6,12 @@ The format is based on [Conventional Commits](https://conventionalcommits.org/)
 and generated automatically by `scripts/prepare-release.sh` as part of the
 release workflow (`.github/workflows/release.yml`).
 
+## v3.3.0 (2026-11-30)
+
+### Features
+
+- deploy: adopt the workspace env toolset for production env files (#295)
+
 ## v3.2.0 (2026-11-29)
 
 ### Features
