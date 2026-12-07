@@ -16,6 +16,7 @@ export type McpConfig = Pick<
   | 'mcp_hmac_key'
   | 'mcp_public_url'
   | 'mcp_rate_initialize_per_min_user'
+  | 'mcp_rate_ipv6_prefix_ceiling_multiplier'
   | 'mcp_rate_protocol_per_min_user'
   | 'mcp_rate_tool_calls_per_min_user'
   | 'mcp_rate_tool_expensive_per_min_user'

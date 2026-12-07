@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { resolveClientIp } from '@ai-agents-observability/access';
 
 /**
  * In-process token-bucket rate limiter (docs/mcp/DESIGN.md section 1.8).
@@ -129,18 +130,8 @@ function decide(tokens: number, cost: number, rule: RateRule): RateDecision {
 
 // ── Client IP ───────────────────────────────────────────────────────────────
 
-function stripPort(raw: string): string {
-  const v = raw.trim();
-  if (v.startsWith('[')) {
-    const end = v.indexOf(']');
-    return end > 0 ? v.slice(1, end) : v;
-  }
-  // "1.2.3.4:5678" (a single colon) carries a port; bare IPv6 has several.
-  if (v.includes('.') && v.split(':').length === 2) {
-    return v.split(':')[0] ?? v;
-  }
-  return v;
-}
+/** The single shared bucket for an address that is missing or not a valid IP (see `ipRateKey`). */
+export const UNKNOWN_IP = 'unknown';
 
 function expandIpv6(ip: string): number[] | null {
   let addr = ip.toLowerCase();
@@ -176,68 +167,186 @@ function expandIpv6(ip: string): number[] | null {
     : null;
 }
 
+/** The IPv4 address embedded in an IPv6 address by a well-known transition form, else null. */
+function embeddedIpv4(h: number[]): string | null {
+  const [h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0, h5 = 0, a = 0, b = 0] = h;
+  const v4 = (x: number, y: number) => `${x >> 8}.${x & 255}.${y >> 8}.${y & 255}`;
+  const zeros = (...xs: number[]) => xs.every((n) => n === 0);
+  // ::ffff:a.b.c.d (IPv4-mapped).
+  if (zeros(h0, h1, h2, h3, h4) && h5 === 0xffff) {
+    return v4(a, b);
+  }
+  // ::ffff:0:a.b.c.d (SIIT / stateless translation).
+  if (zeros(h0, h1, h2, h3, h5) && h4 === 0xffff) {
+    return v4(a, b);
+  }
+  // 64:ff9b::a.b.c.d (NAT64 well-known prefix, RFC 6052).
+  if (h0 === 0x64 && h1 === 0xff9b && zeros(h2, h3, h4, h5)) {
+    return v4(a, b);
+  }
+  // ::a.b.c.d (deprecated IPv4-compatible). `::` and `::1` are not embedded addresses.
+  if (zeros(h0, h1, h2, h3, h4, h5) && a * 65536 + b > 1) {
+    return v4(a, b);
+  }
+  // 2001:0:server:flags:port:client (Teredo, RFC 4380): the client IPv4 is the bitwise
+  // complement of the last 32 bits. Every Teredo client of one server shares a /64, so
+  // keying by /64 would merge them.
+  if (h0 === 0x2001 && h1 === 0) {
+    return v4(~a & 0xffff, ~b & 0xffff);
+  }
+  return null;
+}
+
 /**
- * Collapse an IP to the unit a limit should apply to: IPv4 as is, IPv4-mapped
- * IPv6 as the IPv4 address, other IPv6 as its /48. A single subscriber commonly
- * owns a /64, and a site commonly owns a /48 (65 536 /64s), so keying on anything
- * finer lets one party rotate addresses for fresh budgets. The cost is that
- * unrelated tenants of one /48 share a budget; that is the intended trade for the
- * unauthenticated surfaces (register, token, failed-auth), never per-user budgets.
+ * Collapse an IP to the unit a per-IP limit applies to: IPv4 as is, IPv6 forms that
+ * embed an IPv4 address (mapped `::ffff:`, SIIT `::ffff:0:`, NAT64 `64:ff9b::/96`,
+ * compatible `::a.b.c.d`, Teredo) as that IPv4 address, other IPv6 as its /64
+ * (`2001:db8:1:2::/64`). A /64 is what one subscriber or host normally owns, so each gets
+ * its own normal budget. The embedded forms must not fall through to the /64: a NAT64
+ * ingress would otherwise put every IPv4 client of the internet into one bucket.
+ *
+ * Anything `isIP` rejects keys to `UNKNOWN_IP`, the one shared bucket. That is deliberate
+ * and fail-closed: a caller cannot mint rate-limit keys out of arbitrary strings, and
+ * `clientIp` never produces such input (it validates first), so reaching this branch means
+ * a bug upstream that a shared, eventually exhausted bucket makes visible rather than
+ * hides.
+ *
+ * A /64 key alone is not enough: a site owns a /48 (65 536 /64s) and could rotate
+ * /64s for fresh budgets. `ipBudgets` therefore pairs a /64 key with its enclosing
+ * /48 as a second, larger bucket; see `consumeIp`.
  */
 export function ipRateKey(ip: string): string {
   if (isIP(ip) === 4) {
     return ip;
   }
-  const h = expandIpv6(ip);
+  const h = isIP(ip) === 6 ? expandIpv6(ip) : null;
   if (!h) {
-    return ip.toLowerCase();
+    return UNKNOWN_IP;
   }
-  if (h.slice(0, 5).every((n) => n === 0) && h[5] === 0xffff) {
-    const [a = 0, b = 0] = h.slice(6);
-    return `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`;
+  const embedded = embeddedIpv4(h);
+  if (embedded) {
+    return embedded;
   }
   return `${h
-    .slice(0, 3)
+    .slice(0, 4)
     .map((n) => n.toString(16))
-    .join(':')}::/48`;
+    .join(':')}::/64`;
 }
 
-export const UNKNOWN_IP = 'unknown';
+const V6_64_KEY = /^([0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/;
+
+/** The enclosing /48 key of a /64 key from `ipRateKey`; null for IPv4 and anything else. */
+export function ipCeilingKey(ipKey: string): string | null {
+  const m = V6_64_KEY.exec(ipKey);
+  return m ? `${m[1]}::/48` : null;
+}
+
+/** Default size of a /48 ceiling relative to the per-/64 limit (config can override). */
+export const DEFAULT_IPV6_CEILING_MULTIPLIER = 8;
+
+type IpBudget = { key: string; rule: RateRule };
 
 /**
- * The client address for rate limiting.
- *
- * `trustedProxyCount` is the number of reverse proxies in front of this service.
- * Each appends the address it received the connection from to X-Forwarded-For, so
- * with N trusted proxies the real client is the Nth entry from the RIGHT. Entries
- * further left are client-supplied and ignored: reading the leftmost entry would
- * let anyone pick their own bucket. With N = 0 no header is trusted and the socket
- * peer is used. X-Real-IP is deliberately never consulted.
- *
- * A header that is shorter than N, or whose chosen entry is not an IP, means the
- * proxy chain is not what config says; fall back to the socket peer rather than
- * trusting it.
+ * The buckets one request from `ipKey` must fit in: its own (/64 or IPv4) bucket
+ * under `rule`, and for IPv6 also the enclosing /48 bucket under `rule.limit *
+ * multiplier`. Same window, so both refill on the same clock.
+ */
+function ipBudgets(prefix: string, ipKey: string, rule: RateRule, multiplier: number): IpBudget[] {
+  const budgets: IpBudget[] = [{ key: `${prefix}${ipKey}`, rule }];
+  const ceiling = ipCeilingKey(ipKey);
+  if (ceiling) {
+    const limit = Math.max(rule.limit, Math.ceil(rule.limit * multiplier));
+    budgets.push({ key: `${prefix}${ceiling}`, rule: { limit, windowMs: rule.windowMs } });
+  }
+  return budgets;
+}
+
+function firstDenied(limiter: RateLimiter, budgets: IpBudget[]): RateDecision | null {
+  let denied: RateDecision | null = null;
+  for (const b of budgets) {
+    const d = limiter.peek(b.key, b.rule);
+    if (!d.allowed && (!denied || d.retryAfterS > denied.retryAfterS)) {
+      denied = d;
+    }
+  }
+  return denied;
+}
+
+/**
+ * Would a request from `ipKey` fit its /64 and /48 budgets? Spends nothing. The
+ * decision carries the longer retry-after when both are exhausted.
+ */
+export function peekIp(
+  limiter: RateLimiter,
+  prefix: string,
+  ipKey: string,
+  rule: RateRule,
+  multiplier: number,
+): RateDecision {
+  return (
+    firstDenied(limiter, ipBudgets(prefix, ipKey, rule, multiplier)) ?? {
+      allowed: true,
+      retryAfterS: 0,
+    }
+  );
+}
+
+/**
+ * Charge both the per-/64 (or IPv4) bucket and the /48 ceiling, or neither. Either
+ * being exhausted denies the request. Checking both BEFORE spending either is what
+ * keeps the ceiling honest: a /64 that is over its own budget is refused without
+ * touching the /48, so one /64 takes at most its own `limit` per window out of the
+ * ceiling (1/multiplier of it). That is all it guarantees: `multiplier` /64s together
+ * (a /56 holder owns 256) CAN exhaust the /48 and lock every other /64 of it out until
+ * the window refills (an hour for register). The ceiling bounds what a /48 may spend;
+ * it does not protect a /48's innocent tenants from a hostile one. An attacker rotating
+ * /64s inside one /48 gets a fresh /64 budget each time but is still capped by the ceiling.
+ */
+export function consumeIp(
+  limiter: RateLimiter,
+  prefix: string,
+  ipKey: string,
+  rule: RateRule,
+  multiplier: number,
+): RateDecision {
+  const budgets = ipBudgets(prefix, ipKey, rule, multiplier);
+  const denied = firstDenied(limiter, budgets);
+  if (denied) {
+    return denied;
+  }
+  for (const b of budgets) {
+    limiter.consume(b.key, b.rule);
+  }
+  return { allowed: true, retryAfterS: 0 };
+}
+
+/** Spend both buckets unconditionally (a failure that was admitted by `peekIp`). */
+export function chargeIp(
+  limiter: RateLimiter,
+  prefix: string,
+  ipKey: string,
+  rule: RateRule,
+  multiplier: number,
+): void {
+  for (const b of ipBudgets(prefix, ipKey, rule, multiplier)) {
+    limiter.consume(b.key, b.rule);
+  }
+}
+
+/**
+ * The client address for rate limiting and audit rows, as a rate key (`ipRateKey`).
+ * Derivation is the shared `resolveClientIp` (`@ai-agents-observability/access`), the same
+ * one web uses: with N trusted proxies the Nth `X-Forwarded-For` entry from the RIGHT,
+ * the socket peer for N = 0 or an unusable header, never X-Real-IP. No usable address at
+ * all yields `UNKNOWN_IP`.
  */
 export function clientIp(
   headers: Headers,
   trustedProxyCount: number,
   peer?: string | undefined,
 ): string {
-  const peerIp = peer ? stripPort(peer) : '';
-  const peerKey = isIP(peerIp) ? ipRateKey(peerIp) : UNKNOWN_IP;
-  if (trustedProxyCount <= 0) {
-    return peerKey;
-  }
-  const entries = (headers.get('x-forwarded-for') ?? '')
-    .split(',')
-    .map((e) => e.trim())
-    .filter(Boolean);
-  const chosen = entries[entries.length - trustedProxyCount];
-  if (chosen === undefined) {
-    return peerKey;
-  }
-  const ip = stripPort(chosen);
-  return isIP(ip) ? ipRateKey(ip) : peerKey;
+  const ip = resolveClientIp(headers, trustedProxyCount, peer);
+  return ip ? ipRateKey(ip) : UNKNOWN_IP;
 }
 
 // ── Proxy-count misconfiguration warning ────────────────────────────────────

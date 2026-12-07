@@ -90,6 +90,30 @@ describe('POST /oauth/register', () => {
     expect((await h.req('/oauth/register', { ...ok, ip: '198.51.100.2' })).status).toBe(201);
   });
 
+  it('budgets IPv6 per /64 with a larger /48 ceiling on register', async () => {
+    const h = await makeHarness({ config: { mcp_rate_ipv6_prefix_ceiling_multiplier: 3 } });
+    const ok = json({ redirect_uris: [REDIRECT] });
+    const reg = (ip: string) => h.req('/oauth/register', { ...ok, ip });
+    // One /64 gets its own 10/hour; the next /64 of the same /48 is not affected by it.
+    for (let i = 0; i < 10; i++) {
+      expect((await reg('2001:db8:abcd:1::1')).status).toBe(201);
+    }
+    expect((await reg('2001:db8:abcd:1::2')).status).toBe(429); // same /64, other host
+    for (let i = 0; i < 10; i++) {
+      expect((await reg('2001:db8:abcd:2::1')).status).toBe(201);
+    }
+    for (let i = 0; i < 10; i++) {
+      expect((await reg('2001:db8:abcd:3::1')).status).toBe(201);
+    }
+    // 30 = 3 x 10 spent: rotating to a fresh /64 in the same /48 is now refused.
+    const ceiling = await reg('2001:db8:abcd:4::1');
+    expect(ceiling.status).toBe(429);
+    expect(Number(ceiling.headers.get('retry-after'))).toBeGreaterThan(0);
+    // A different /48 and an IPv4-mapped client are unaffected.
+    expect((await reg('2001:db8:abce:1::1')).status).toBe(201);
+    expect((await reg('::ffff:198.51.100.9')).status).toBe(201);
+  });
+
   it('honours MCP_ALLOWED_ORIGINS for CORS', async () => {
     const h = await makeHarness();
     const allowed = await h.req('/oauth/register', {

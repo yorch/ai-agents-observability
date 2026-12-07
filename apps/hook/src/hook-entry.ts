@@ -1,9 +1,22 @@
 import { existsSync } from 'node:fs';
 
-import { type HookAdapter, selectAdapter } from './adapters';
+import { type ConformantEvent, type HookAdapter, selectAdapter } from './adapters';
 import { createDeadline } from './lib/deadline';
-import { commitDeferred, discardDeferred, resetDeferred } from './lib/deferred-commit';
+import {
+  commitDeferred,
+  discardDeferred,
+  hasPendingDeferred,
+  resetDeferred,
+} from './lib/deferred-commit';
 import { maybeSpawnDrainer } from './lib/drainer-spawn';
+import {
+  dropReportEvent,
+  finishDrops,
+  hasPendingDrops,
+  recordDrop,
+  restoreDrops,
+  takeDrops,
+} from './lib/drop-counter';
 import { getGitContext } from './lib/git';
 import { log } from './lib/log';
 import { pausedPath } from './lib/paths';
@@ -110,6 +123,27 @@ function queueTail(
     }
   } catch (err) {
     log('error', 'hook.tail.failed', { kind, message: (err as Error).message, queued });
+  }
+}
+
+/** Queue ONE event for the drops recorded so far; on failure put them back. Never throws. */
+function reportDrops(queue: Queue, base: ConformantEvent | undefined): void {
+  if (!base) {
+    return;
+  }
+  const report = takeDrops();
+  if (!report) {
+    return;
+  }
+  try {
+    const event = dropReportEvent(base, report);
+    queue.enqueueBatch([
+      { event_id: event.event_id, payload_json: JSON.stringify(event), ts: event.ts },
+    ]);
+    finishDrops(report);
+  } catch (err) {
+    log('warn', 'hook.drops.report_failed', { message: (err as Error).message });
+    restoreDrops(report);
   }
 }
 
@@ -239,6 +273,12 @@ export async function runHook(
         );
         enqueued = events.length;
       } catch (err) {
+        // A drop must leave a trace that does not depend on the locked queue, but only a REAL
+        // loss counts: a cursor-protected batch (a Stop's transcript turns) is re-read by the
+        // next hook, so it is delayed, not lost.
+        if (!hasPendingDeferred()) {
+          recordDrop(events[0]?.agent_type ?? adapter.agentType, events.length);
+        }
         log('error', 'hook.queue.enqueue_failed', {
           code: (err as { code?: unknown }).code,
           events: events.length,
@@ -299,6 +339,20 @@ export async function runHook(
       // A SessionEnd is the last chance to ship that session, so it ignores the
       // backoff a failing environment has put on spawning (never the burst dedupe).
       maybeSpawnDrainer(queue, { bypassHold: events.some((e) => e.event_type === 'SessionEnd') });
+    }
+
+    // Report earlier drops, once, LAST: after the ship marker, the tail and the drainer spawn
+    // are durable, so a contended report can never push them past the host's kill. Only hooks
+    // that already do extra work (the DRAIN_TRIGGERS kinds) report; a tool-lifecycle hook does
+    // no file access for this at all, not even the stat. Skipped when the lock-wait deadline
+    // is spent (the lines stay for the next hook).
+    if (
+      enqueued > 0 &&
+      deadline.remaining() > 0 &&
+      events.some((e) => DRAIN_TRIGGERS.has(e.event_type)) &&
+      hasPendingDrops()
+    ) {
+      reportDrops(queue, events[0]);
     }
 
     try {

@@ -5,6 +5,7 @@ import { type Context, Hono } from 'hono';
 import { insufficientScopeChallenge, unauthorizedChallenge } from '../auth/challenge';
 import { authenticate, type McpPrincipal } from '../auth/verify';
 import { type McpLogger, requestLogger, safeError } from '../lib/logger';
+import { chargeIp, peekIp } from '../lib/rate-limit';
 import { buildRequestMeta, type McpRequestMeta } from '../lib/request-meta';
 import {
   issuerOf,
@@ -201,8 +202,8 @@ export function createMcpRoutes(
     // 3. Unauthenticated budget per IP: only FAILED authentications spend it, so
     //    legitimate traffic never competes with a scanner for the same bucket.
     const unauthRule = { limit: config.mcp_rate_unauth_mcp_per_min_ip, windowMs: 60_000 };
-    const unauthKey = `mcp:unauth:${meta.ip}`;
-    const budget = deps.limiter.peek(unauthKey, unauthRule);
+    const ceilingMultiplier = config.mcp_rate_ipv6_prefix_ceiling_multiplier;
+    const budget = peekIp(deps.limiter, 'mcp:unauth:', meta.ip, unauthRule, ceilingMultiplier);
     if (!budget.allowed) {
       return {
         response: json(
@@ -227,7 +228,7 @@ export function createMcpRoutes(
           response: json(503, { error: 'temporarily_unavailable' }, { 'Retry-After': '5' }),
         };
       }
-      deps.limiter.consume(unauthKey, unauthRule);
+      chargeIp(deps.limiter, 'mcp:unauth:', meta.ip, unauthRule, ceilingMultiplier);
       return {
         response: json(
           401,

@@ -16,7 +16,8 @@ export type AlertRuleType =
   | 'disallowed_model'
   | 'secret_exposure'
   | 'team_spend_spike'
-  | 'mcp_token_reuse';
+  | 'mcp_token_reuse'
+  | 'mcp_stepup_denied_burst';
 
 export type AlertSeverity = 'warn' | 'critical';
 
@@ -125,6 +126,23 @@ export const MCP_TOKEN_REUSE_DEFAULT_THRESHOLD = 1;
 export const MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS = 24;
 // Cap on the per-user / per-client entries included in the alert details.
 export const MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT = 5;
+
+// MCP step-up denied burst: the same user denied tier-2 approvals (MCP_STEPUP_DENIED
+// audit rows) at least `threshold` times within `windowMinutes`. A human refusing
+// once is normal; repeated refusals in a short window mean an agent keeps asking for
+// a sensitive write (possibly prompt-injected). Counted PER USER, so one noisy user
+// cannot be hidden by, or blamed on, others. Reads audit_log only. PROFILE_UPDATED
+// deliberately has no rule: me_update_profile is already rate-limited (5 per day).
+export const MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD = 3;
+// evaluate-alerts is a daily job, so the evaluator looks back from the last SUCCESSFUL
+// evaluate-alerts run (a cursor) and applies the sliding window to every row. This is
+// the fallback lookback when no run has succeeded yet (params.lookbackHours overrides)...
+export const MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS = 24;
+// ...and the ceiling on how far back a stale cursor may reach after skipped runs.
+export const MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS = 168;
+export const MCP_STEPUP_DENIED_BURST_DEFAULT_WINDOW_MINUTES = 15;
+// Cap on the per-user entries included in the alert details.
+export const MCP_STEPUP_DENIED_BURST_USERS_IN_ALERT = 5;
 
 // Team spend spike (C2): per-team z-score anomaly detection on daily spend.
 // Same statistical approach as the org-wide spend_spike, but scoped to each

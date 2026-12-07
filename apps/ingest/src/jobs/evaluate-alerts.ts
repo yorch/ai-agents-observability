@@ -17,6 +17,11 @@ import {
   ERROR_RATE_WARN,
   ERROR_RATE_WINDOW_DAYS,
   LOW_OVERSIGHT_MODES,
+  MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS,
+  MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD,
+  MCP_STEPUP_DENIED_BURST_DEFAULT_WINDOW_MINUTES,
+  MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS,
+  MCP_STEPUP_DENIED_BURST_USERS_IN_ALERT,
   MCP_TOKEN_REUSE_DEFAULT_THRESHOLD,
   MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS,
   MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT,
@@ -686,6 +691,119 @@ export async function evalMcpTokenReuse(db: AlertsDb, params: unknown): Promise<
   };
 }
 
+// MCP step-up denied burst: reads ONLY audit_log (+ users for the login) and, for the
+// cursor, the last successful `evaluate-alerts` job_runs row. Fires when ANY user has
+// at least `threshold` MCP_STEPUP_DENIED rows inside ANY sliding `windowMinutes` window.
+//
+// The job that runs this (evaluate-alerts) is a DAILY job, so counting only "the last
+// 15 minutes before now" would almost never see a burst, and a fixed 24 h lookback
+// leaves boundary gaps (a burst straddling two runs is split between two lookbacks)
+// and loses a whole day when a run is skipped. So the evaluator keeps a CURSOR: the
+// start time of the last SUCCESSFUL evaluate-alerts run (capped at
+// MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS; `lookbackHours` is the fallback when
+// there is no prior success). A window is judged by its CURRENT row: only rows newer
+// than the cursor can complete a window, but the rows are read from
+// `cursor - windowMinutes` so a burst straddling the cursor still counts its earlier
+// denials. Every burst is therefore evaluated exactly once: no gap, and an
+// overlap-only burst is not re-fired by the next run. Dedupe is the same as
+// mcp_token_reuse: one open alert_event per rule (applyAlertTransition) plus a stable
+// dedupe key over the offending user set. The alert resolves on the first run that
+// finds no new burst, not after a 24 h age-out.
+// Caveat: a rule evaluation that throws is swallowed per rule while the run is still
+// recorded as success, so that day's cursor advances past it (logged as a warning).
+// The row carries ids only (never arguments), and neither does this query.
+export async function evalMcpStepupDeniedBurst(
+  db: AlertsDb,
+  params: unknown,
+  now: number = Date.now(),
+): Promise<Evaluation> {
+  const p = paramsObject(params);
+  const rawThreshold = Number(p.threshold ?? MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD);
+  const threshold =
+    Number.isFinite(rawThreshold) && rawThreshold >= 1
+      ? rawThreshold
+      : MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD;
+  const rawMinutes = Number(p.windowMinutes ?? MCP_STEPUP_DENIED_BURST_DEFAULT_WINDOW_MINUTES);
+  const windowMinutes =
+    Number.isFinite(rawMinutes) && rawMinutes > 0
+      ? rawMinutes
+      : MCP_STEPUP_DENIED_BURST_DEFAULT_WINDOW_MINUTES;
+  const rawLookback = Number(p.lookbackHours ?? MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS);
+  const lookbackHours =
+    Number.isFinite(rawLookback) && rawLookback > 0
+      ? rawLookback
+      : MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS;
+  const maxMs = MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS * 3_600_000;
+  const lastSuccess = await db.jobRun.findFirst({
+    orderBy: { startedAt: 'desc' },
+    select: { startedAt: true },
+    where: { jobName: 'evaluate-alerts', status: 'success' },
+  });
+  const cursorMs = lastSuccess ? lastSuccess.startedAt.getTime() : now - lookbackHours * 3_600_000;
+  // `since`: only windows whose current row is newer than this are judged.
+  const since = new Date(Math.min(now, Math.max(cursorMs, now - maxMs)));
+  // Rows are read from one window earlier so the window ending at `since` is complete.
+  const readFrom = new Date(since.getTime() - windowMinutes * 60_000);
+  const windowSeconds = windowMinutes * 60;
+  const rows = await db.$queryRaw<
+    { login: string | null; n: number | bigint; user_id: string | null }[]
+  >(Prisma.sql`
+    WITH d AS (
+      SELECT a.actor_user_id, a.ts
+      FROM audit_log a
+      WHERE a.action = 'MCP_STEPUP_DENIED'
+        AND a.actor_user_id IS NOT NULL
+        AND a.ts >= ${readFrom}
+    ),
+    w AS (
+      SELECT actor_user_id, ts,
+             COUNT(*) OVER (
+               PARTITION BY actor_user_id
+               ORDER BY ts
+               RANGE BETWEEN ${windowSeconds}::double precision * INTERVAL '1 second' PRECEDING AND CURRENT ROW
+             ) AS n
+      FROM d
+    )
+    SELECT w.actor_user_id AS user_id,
+           u.github_login AS login,
+           MAX(w.n) AS n
+    FROM w
+    LEFT JOIN users u ON u.id = w.actor_user_id
+    WHERE w.ts > ${since}
+    GROUP BY w.actor_user_id, u.github_login
+    HAVING MAX(w.n) >= ${threshold}::double precision
+    ORDER BY n DESC, w.actor_user_id
+  `);
+  if (rows.length === 0) {
+    return null;
+  }
+  const count = rows.reduce((sum, r) => sum + Number(r.n), 0);
+  const dedupeKey = createHash('sha256')
+    .update(
+      `${windowMinutes}m|${rows
+        .map((r) => r.user_id ?? '')
+        .sort()
+        .join(',')}`,
+    )
+    .digest('hex')
+    .slice(0, 16);
+  return {
+    details: {
+      count,
+      dedupeKey: `mcp_stepup_denied_burst:${dedupeKey}`,
+      distinctUsers: rows.length,
+      evaluatedSince: since.toISOString(),
+      lookbackHours,
+      threshold,
+      users: rows
+        .slice(0, MCP_STEPUP_DENIED_BURST_USERS_IN_ALERT)
+        .map((r) => ({ denials: Number(r.n), login: r.login, userId: r.user_id })),
+      windowMinutes,
+    },
+    severity: 'warn',
+  };
+}
+
 async function evaluateRule(db: AlertsDb, rule: RuleRow): Promise<Evaluation> {
   switch (rule.ruleType) {
     case 'spend_spike':
@@ -708,6 +826,8 @@ async function evaluateRule(db: AlertsDb, rule: RuleRow): Promise<Evaluation> {
       return evalTeamSpendSpike(db);
     case 'mcp_token_reuse':
       return evalMcpTokenReuse(db, rule.params);
+    case 'mcp_stepup_denied_burst':
+      return evalMcpStepupDeniedBurst(db, rule.params);
     default:
       // Any future types: unimplemented evaluators never fire rather than throwing,
       // so one bad rule can't fail the whole sweep.

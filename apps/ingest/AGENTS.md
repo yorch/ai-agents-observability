@@ -346,6 +346,17 @@ increment the breach counter. `COPILOT` is in exactly that state today, and
 without the distinction it would fire a pricing alert every month for a hook
 that is working as built.
 
+**`mcp_stepup_denied_burst` reads from a cursor, not a fixed lookback.** `evaluate-alerts`
+is daily, so a 24 h lookback leaves gaps and loses a day on a skipped run. The evaluator
+reads from the last *successful* `evaluate-alerts` `job_runs.started_at` (max 7 days, 24 h
+fallback) minus `windowMinutes`, and judges a window only if its newest row is newer than
+the cursor, so overlap never double-fires. Its SQL is covered by
+`test/mcp-stepup-denied-burst.db.test.ts` (`bun run --cwd apps/ingest test:db`).
+
+**Webhook delivery never double-POSTs.** `lib/notify/guard.ts` falls back to the next
+pinned address only when the failure provably preceded the request (connect/TLS errors,
+`failedBeforeSend`); resets, closed sockets, timeouts and aborts are thrown.
+
 **`reprice-events` is two job names on purpose.** The bare name reports what
 repricing would change; `reprice-events-apply` writes it. The trigger endpoint
 takes no request body, so a `dryRun` flag had nowhere to live — and rewriting

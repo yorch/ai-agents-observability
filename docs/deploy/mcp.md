@@ -75,15 +75,49 @@ two durable exceptions are not knobs here: the transcript-search daily cap (200 
 per 24 h) and the display-name limit (5 changes per user per 24 h, MCP only) count audit rows
 in the database and survive restarts.
 
+**Decision: the general limiters stay per-process and reset on restart.** The per-IP limits
+(register, authorize, token, revoke, failed `/mcp` authentications) and the per-user limits
+(protocol, initialize, tool-call classes, transcript bytes) live in `InMemoryRateLimiter`. This is
+accepted, not an oversight:
+
+- The server is a single replica (helm `Recreate`), so there is no second process whose
+  counters could disagree. A durable store would buy nothing across replicas, because there
+  are none.
+- A restart only gives a key a fresh bucket; it can never lock anyone out. The worst case is
+  that an abuser's spent budget is forgotten once per deploy or crash, which is bounded by how
+  often the pod restarts, not by anything the abuser controls.
+- The limits that must hold exactly (transcript search per day, display-name changes) are
+  already durable, counted from audit rows. Everything left is abuse throttling on endpoints
+  that are also protected by authentication, PKCE, single-use codes and strict refresh rotation.
+- A Postgres-backed limiter would put a write on every unauthenticated request, which is the
+  traffic the limiter exists to absorb.
+
+Revisit if any of these change: the server runs more than one replica; restarts become frequent
+enough that an abuser can reliably outlast a budget (watch the `mcp.oauth.*_rate_limited` and
+`mcp.protocol_rate_limited` log lines for bursts that straddle restarts); or a limit becomes a
+billing or compliance control rather than abuse throttling. The `RateLimiter` interface
+(`apps/mcp/src/lib/rate-limit.ts`) is the seam for a durable implementation.
+
+**IPv6 clients.** Unauthenticated per-IP limits key an IPv6 client by its /64, so each /64 gets
+the normal budget above. The enclosing /48 additionally gets a ceiling of
+`MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` times that budget (default 8), which bounds a client
+that rotates /64s inside one site allocation. A request must fit both buckets, and either being
+exhausted returns 429. IPv4 and IPv4-mapped IPv6 clients are keyed by their IPv4 address with
+no ceiling. Raise the multiplier if a carrier or campus /48 with many legitimate users hits the
+ceiling; lowering it to `1` makes the whole /48 share one /64-sized budget.
+
+The per-(client, IP) token budgets (`MCP_RATE_TOKEN_PER_MIN_CLIENT`, `MCP_RATE_TOKEN_FAILURES_PER_15MIN`) have the same /48 ceiling per client. With the default multiplier 8 a whole /48 therefore gets at most 80 registrations/hour, 480 authorize/min, 240 token requests/min per IP and 80/min per client, 160 failed token requests/15 min per client and 1600/15 min in total, and 480 failed authentications/min on `/mcp`: 8 times what one IPv4 address gets. That is a deliberate relaxation, not parity with the pre-/64 behaviour (one /48 used to be one bucket). Eight /64s (a /56 holder owns 256) can exhaust a /48's ceiling and lock the other /64s of that /48 out until it refills (an hour for registration). Addresses that embed an IPv4 address (IPv4-mapped, SIIT, NAT64 `64:ff9b::/96`, IPv4-compatible, Teredo) are keyed by that IPv4 address, so a NAT64 ingress does not put every client in one bucket. A value that is not an IP shares one `unknown` bucket.
+
 | Variable | Default |
 |---|---|
 | `MCP_RATE_REGISTER_PER_HOUR_IP` | 10 |
 | `MCP_RATE_AUTHORIZE_PER_MIN_IP` | 60 |
 | `MCP_RATE_TOKEN_PER_MIN_IP` | 30 |
 | `MCP_RATE_TOKEN_PER_MIN_CLIENT` | 10 |
-| `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (failed token requests, keyed on IP and client) |
+| `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (failed token requests, keyed on IP and client; /48 ceiling per client) |
 | `MCP_RATE_TOKEN_FAILURES_PER_15MIN_IP` | 200 (failed token requests, per IP ceiling across all clients) |
 | `MCP_RATE_UNAUTH_MCP_PER_MIN_IP` | 60 (failed authentications only) |
+| `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` | 8 (see below) |
 | `MCP_RATE_PROTOCOL_PER_MIN_USER` | 600 |
 | `MCP_RATE_INITIALIZE_PER_MIN_USER` | 20 |
 | `MCP_RATE_TOOL_CALLS_PER_MIN_USER` | 120 |
@@ -281,15 +315,41 @@ The service logs JSON with pino. The main events:
 Audit rows for OAuth events are written to the same `audit_log` as web's: consent granted,
 token revoked, token reuse detected (alert-grade: a rotated refresh token was replayed and its family was revoked), and step-up approved.
 
-**Alert-rule gap.** Two of the new audit actions have no alert rule. `MCP_STEPUP_DENIED` (a denied
-tier-2 approval) and `PROFILE_UPDATED` are recorded and visible in the audit log, but no
-`evaluate-alerts` rule reads them, so a burst of denials does not page anyone. Only token reuse
-has an alert today.
+**Alert rules for the new audit actions.** `MCP_STEPUP_DENIED` (a denied tier-2 approval) is read by the
+`mcp_stepup_denied_burst` rule (see below). `PROFILE_UPDATED` deliberately has **no** rule: it is already
+rate-limited (5 changes per rolling 24 h on the MCP channel), so a burst cannot happen. Step-up approve and
+deny rows also record the browser's client IP (the Nth `X-Forwarded-For` entry from the right for `TRUSTED_PROXY_COUNT` = N, identical in web and mcp, validated as an IP; `NULL` when the count is 0, never `X-Real-IP`) and a length-bounded,
+control-character-stripped user agent on the `audit_log` row.
 
 Token reuse also raises the `mcp_token_reuse` alert (enabled by default, threshold 1 over 24 h, critical). It is evaluated by `ingest`'s `evaluate-alerts` job, so configure an alert channel in `/admin/alerts` to be notified; tune `threshold` / `windowHours` there (raising either is a tier-2 change over MCP).
 
+The `mcp_stepup_denied_burst` alert (enabled by default, warn) fires when the same user has at least `threshold` (default 3) `MCP_STEPUP_DENIED` rows inside any `windowMinutes` (default 15) window. `evaluate-alerts` is a daily job, so the evaluator applies the window as a sliding window over everything since the **last successful `evaluate-alerts` run** (`job_runs`), reading from one `windowMinutes` earlier so a burst straddling two runs is counted whole. Each burst is judged exactly once: a window only counts when its newest denial is newer than that cursor, so overlapping reads never re-fire it. After skipped runs the cursor reaches back at most 7 days; with no prior success it falls back to `lookbackHours` (default 24). One open alert per rule (as for `mcp_token_reuse`); it resolves on the first run that finds no new burst. A rule evaluation that throws is logged and swallowed while the run still counts as successful, so that day is not re-read. The seed's `cadence_minutes` is 1440 and nothing reads it. Seeded by `packages/db/sql/migrations/0006_mcp_stepup_denied_burst_rule.sql`; it is in `SECURITY_RULE_TYPES`, so disabling, silencing or raising it is a tier-2 change over MCP.
+
 The service exposes no `/metrics` endpoint. Monitor through the logs above and the
 `/health`/`/readyz` probes.
+
+## Alert webhook delivery (DNS rebinding)
+
+Delivery lives in `apps/ingest/src/lib/notify/guard.ts` (`guardedPost`), the only code path
+that POSTs to an alert target; web and MCP only validate and store. At send time it:
+
+1. re-runs `validateAlertTarget` (scheme, port 443, Slack host pin, every resolved address public);
+2. connects to the resolved IP literal via `pinAlertTargets` (`packages/actions/src/alert-pin.ts`),
+   sending the original `Host` header and `tls.serverName`, so the runtime performs no second
+   lookup and the certificate is still verified against the configured hostname;
+3. refuses the whole delivery if any address in the answer is non-public (a mixed answer is the
+   rebinding signature) and refuses a delivery if an address cannot be placed into the URL (for example a zone-id literal); it tries at most 3 validated addresses, falling back to the next one **only** when the failure provably happened before any request bytes were sent (TCP connect refused/unreachable, or a TLS handshake or certificate failure). A reset, closed socket, timeout or abort after connect is never retried, because the receiver may already have processed the POST;
+4. never follows redirects (a 3xx is a failure).
+
+Verified on Bun 1.4: fetch to an IP literal with `headers.Host` and `tls.serverName` connects to
+the literal, sends the original Host, and fails certificate verification when the certificate
+does not match the name.
+
+Residual risk: with `HTTPS_PROXY` set, the proxy makes the connection (it gets the literal, so
+DNS cannot rebind it, but its egress rules are what applies). A DNS owner can still choose which
+public address is pinned, which is not an SSRF. The blind fixed-body POST with a status code in
+the delivery log is the worst case if the policy itself is wrong. `allowInsecureDev` disables
+the address checks and must not be set in production.
 
 ## Troubleshooting
 

@@ -81,7 +81,8 @@ with an opaque RFC 6749 `server_error`. The consent and approval pages are serve
   it; a retry of a lost refresh response with the same token revokes the family.
   Detection now alerts admins: the `mcp_token_reuse` alert rule (seeded enabled by
   `packages/db/sql/migrations/0005_mcp_token_reuse_rule.sql`, evaluated by ingest from
-  `audit_log` only) is in `SECURITY_RULE_TYPES`, so weakening it is tier 2.
+  `audit_log` only) is in `SECURITY_RULE_TYPES`, so weakening it is tier 2. Likewise `mcp_stepup_denied_burst`
+  (`0006_mcp_stepup_denied_burst_rule.sql`, per-user bursts of `MCP_STEPUP_DENIED`).
 - **Live families are capped per (user, client) at 10** (`MAX_LIVE_FAMILIES_PER_USER_CLIENT`,
   `packages/oauth/src/tokens.ts`). A mint that would exceed it revokes the least recently
   rotated families first (`family_cap`, one `MCP_TOKEN_REVOKED` row each) in the same
@@ -232,7 +233,7 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 ## Limits and performance
 
 - Rate limiter: in-process token bucket (`src/lib/rate-limit.ts`), bounded map, keyed so
-  one party cannot spend another's budget. Per-process only, so it resets on restart; a
+  one party cannot spend another's budget. Per-process only, so it resets on restart (accepted for the single replica; reasoning and revisit triggers in `docs/deploy/mcp.md`); a
   Postgres-backed implementation can slot in behind the `RateLimiter` interface.
 - **Durable caps are the exception, and they count audit rows, not memory.** Two limits
   survive a restart and hold exactly under concurrency:
@@ -248,7 +249,7 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 - **Request ids are server-minted** for every request (`src/lib/request-meta.ts`). A caller's
   `X-Request-Id` is never stored in audit rows, used for dedupe or counted. It is kept only as
   `client_request_id` in logs, and only when it matches `[A-Za-z0-9._-]{8,64}`.
-- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /48 (IPv4-mapped addresses by their IPv4), so one /48 shares one unauthenticated budget. A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; at most once every 15 minutes per condition, no addresses); derivation is unchanged.
+- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /64 (IPv4-mapped addresses by their IPv4), and the enclosing /48 has a ceiling of `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` (default 8) times the per-/64 budget. Use `consumeIp`/`peekIp`/`chargeIp` for per-IP limits, never a bare `limiter.consume` on the IP key: they check both buckets before spending either, so a /64 over its own budget never drains the ceiling. The (client, IP) token keys (`token:client:<client>:` request budget, `token:fail:<client>:` failure budget) go through the same helpers with a client-scoped prefix, so each also has a per-(client, /48) ceiling; only per-user keys stay single-bucket. Embedded-IPv4 forms (`::ffff:`, `::ffff:0:` SIIT, `64:ff9b::/96` NAT64, `::a.b.c.d`, Teredo) are keyed by the embedded IPv4 address. Anything that is not a valid IP keys to the single shared `unknown` bucket (deliberate: callers cannot mint keys; `clientIp` validates first, so it only appears when no address is derivable). The derivation itself is `resolveClientIp` in `packages/access`, shared with `apps/web` (Nth `X-Forwarded-For` entry from the right; peer for 0 or an unusable header; never `X-Real-IP`); do not re-implement it per app. Effective /48 budgets at multiplier 8: register 80/h, authorize 480/min, token 240/min/IP and 80/min per client, token failures 160/15 min per client and 1600/15 min per IP, unauthenticated `/mcp` 480/min. Eight /64s can exhaust a /48 ceiling and lock the other /64s of it out for the window. A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; at most once every 15 minutes per condition, no addresses); derivation is unchanged.
 - Defaults (all env-overridable, see `src/config.ts`): OAuth register 10/h/IP; authorize
   60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min per (IP, client_id) plus a
   200/15 min per-IP ceiling (`MCP_RATE_TOKEN_FAILURES_PER_15MIN[_IP]`; NAT friendly); unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls

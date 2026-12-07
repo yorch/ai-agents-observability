@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { issuerOf, type OAuthDeps, resourceOf } from './deps';
 import {
   allowListCors,
-  limitOrResponse,
+  limitIpOrResponse,
   MINUTE_MS,
   NO_STORE_HEADERS,
   oauthJsonError,
@@ -27,7 +27,7 @@ export function revokeRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     const ip = requestIp(c, deps);
 
     // Revocation shares the token endpoint's per-IP budget shape.
-    const limited = limitOrResponse(c, deps, `revoke:ip:${ip}`, {
+    const limited = limitIpOrResponse(c, deps, 'revoke:ip:', ip, {
       limit: deps.config.mcp_rate_token_per_min_ip,
       windowMs: MINUTE_MS,
     });

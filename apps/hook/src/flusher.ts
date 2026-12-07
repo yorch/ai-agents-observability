@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import type { GitContext } from '@ai-agents-observability/schemas';
 
 import { backoffMs, backoffSleep } from './lib/backoff';
+import { sweepOrphanedDrops } from './lib/drop-counter';
 import { getGitContext } from './lib/git';
 import type { PrSnapshot } from './lib/github-pr';
 import { fetchOpenPrNumber, fetchPrSnapshot } from './lib/github-pr';
@@ -469,6 +470,8 @@ export async function flushOnce(
   } = {},
 ): Promise<FlushResult> {
   const { persistBackoff = false, signal } = opts;
+  // Out of the hook path: adopt drop-counter files orphaned by a killed hook.
+  sweepOrphanedDrops();
   // Only the drainer honours the persisted retry time; the resident daemon keeps
   // the in-memory backoff it always had.
   const due = reader.drain(BATCH_SIZE, persistBackoff);

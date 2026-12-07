@@ -34,6 +34,7 @@ export function baseConfig(overrides: Partial<OAuthConfig> = {}): OAuthConfig {
     mcp_allowed_origins: ['https://inspector.example.com'],
     mcp_public_url: ISSUER,
     mcp_rate_authorize_per_min_ip: 60,
+    mcp_rate_ipv6_prefix_ceiling_multiplier: 8,
     mcp_rate_register_per_hour_ip: 10,
     mcp_rate_token_failures_per_15min: 20,
     mcp_rate_token_failures_per_15min_ip: 200,

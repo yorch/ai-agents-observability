@@ -9,6 +9,8 @@
 import { canRequestGrants, isOrgAdmin, LEAD_ROLES } from '@ai-agents-observability/access';
 import type { OrgRole, PrismaClient } from '@ai-agents-observability/db';
 import {
+  boundIp,
+  boundUserAgent,
   classifyRedirect,
   constantTimeEqual,
   evaluateRememberedConsent,
@@ -435,7 +437,15 @@ export function confirmationStatus(
  */
 export async function denyConfirmation(
   db: Pick<PrismaClient, 'oAuthConfirmation' | '$transaction'>,
-  input: { id: string; userId: string; approvalNonce: string; now?: Date },
+  input: {
+    id: string;
+    userId: string;
+    approvalNonce: string;
+    now?: Date;
+    /** Client IP (trusted-proxy aware) and user agent from the request; bounded here. */
+    ip?: string | null;
+    userAgent?: string | null;
+  },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
   if (!isUuid(input.id)) {
@@ -472,17 +482,20 @@ export async function denyConfirmation(
       }
       // The SAME shape as the approve row (packages/oauth `approveConfirmation` via
       // `writeAudit`): context channel `MCP`, the client id, and the tool name in
-      // `justification`. Neither row records ip/user agent (approve does not), no
-      // `toolName` and no `requestId` (the confirmation id is not an audit request
-      // id). Both are therefore found by the same filters: action prefix
-      // `MCP_STEPUP_`, channel `MCP`, client id, justification = tool.
+      // `justification`. Neither row has a `toolName` or a `requestId` (the confirmation
+      // id is not an audit request id). Both are therefore found by the same filters:
+      // action prefix `MCP_STEPUP_`, channel `MCP`, client id, justification = tool.
+      // Both also record the requesting browser's IP and user agent on `audit_log` itself
+      // (`audit_log_context` has no such columns), bounded by the same helpers.
       await tx.auditLog.create({
         data: {
           action: 'MCP_STEPUP_DENIED',
           actorUserId: input.userId,
           context: { create: { channel: 'MCP', clientId: row.clientId } },
+          ip: boundIp(input.ip),
           justification: row.tool,
           targetUserId: input.userId,
+          userAgent: boundUserAgent(input.userAgent),
         },
       });
       return true;

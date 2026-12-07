@@ -17,6 +17,7 @@ export type OAuthConfig = Pick<
   | 'mcp_allowed_origins'
   | 'mcp_public_url'
   | 'mcp_rate_authorize_per_min_ip'
+  | 'mcp_rate_ipv6_prefix_ceiling_multiplier'
   | 'mcp_rate_register_per_hour_ip'
   | 'mcp_rate_token_failures_per_15min'
   | 'mcp_rate_token_failures_per_15min_ip'

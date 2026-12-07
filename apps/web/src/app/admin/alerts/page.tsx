@@ -38,6 +38,7 @@ const RULE_TYPE_LABEL: Record<AlertRuleType, string> = {
   budget_threshold: 'Budget threshold',
   disallowed_model: 'Disallowed model',
   high_error_rate: 'High error rate',
+  mcp_stepup_denied_burst: 'MCP step-up denied burst',
   mcp_token_reuse: 'MCP token reuse',
   routing_waste: 'Routing waste',
   secret_exposure: 'Secret exposure',

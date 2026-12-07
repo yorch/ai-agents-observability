@@ -36,6 +36,7 @@ describe('loadConfig', () => {
     expect(config.mcp_allowed_origins).toEqual([]);
     expect(config.s3_region).toBe('us-east-1');
     expect(config.s3_force_path_style).toBe(true);
+    expect(config.mcp_rate_ipv6_prefix_ceiling_multiplier).toBe(8);
     expect(config.mcp_rate_tool_calls_per_min_user).toBe(120);
     expect(config.mcp_rate_transcript_bytes_per_10min_user).toBe(5 * 1024 * 1024);
   });
@@ -142,5 +143,15 @@ describe('loadConfig', () => {
     const config = loadConfig(minimalEnv({ MCP_RATE_TOKEN_PER_MIN_IP: '7' }));
 
     expect(config.mcp_rate_token_per_min_ip).toBe(7);
+  });
+
+  it('reads and validates the IPv6 /48 ceiling multiplier', () => {
+    const config = loadConfig(minimalEnv({ MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER: '16' }));
+    expect(config.mcp_rate_ipv6_prefix_ceiling_multiplier).toBe(16);
+    for (const bad of ['0', '-1', '1.5', 'abc', '5000']) {
+      expect(() =>
+        loadConfig(minimalEnv({ MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER: bad })),
+      ).toThrow();
+    }
   });
 });

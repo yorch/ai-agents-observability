@@ -3,7 +3,7 @@ id: P16-005
 title: MCP follow-ups and known gaps (after the v3.2.0 hardening batch)
 phase: 16
 workstream: MCP
-status: ready
+status: done
 owner: null
 depends_on: [P16-001, P16-002, P16-003, P16-004]
 blocks: []
@@ -28,40 +28,43 @@ in [`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md) section 11.
 
 ## Acceptance criteria
 
-- [ ] **Alert coverage for the new audit actions.** An alert rule (or an explicit decision
+- [x] **Alert coverage for the new audit actions.** An alert rule (or an explicit decision
       recorded in `docs/deploy/mcp.md` that none is wanted) covers `MCP_STEPUP_DENIED` and
-      `PROFILE_UPDATED`. Today no `evaluate-alerts` rule reads either.
-- [ ] **Audit labels for OAuth actions.** `apps/web/src/components/me/AuditTable.tsx` gives
+      `PROFILE_UPDATED`. Done: `mcp_stepup_denied_burst` (migration `0006`, evaluated from the last successful `evaluate-alerts` run with a 7-day cap, DB-tested) covers denials; no rule for
+      `PROFILE_UPDATED` (already rate-limited), recorded in `docs/deploy/mcp.md`.
+- [x] **Audit labels for OAuth actions.** `apps/web/src/components/me/AuditTable.tsx` gives
       `MCP_STEPUP_APPROVED`, `MCP_TOKEN_REVOKED`, `MCP_CONSENT_GRANTED` and
       `MCP_TOKEN_REUSE_DETECTED` friendly labels. Today they show internal names.
-- [ ] **Step-up audit context.** Decide whether approve and deny rows should carry the IP and
+- [x] **Step-up audit context.** Done: both rows record bounded IP and user agent on `audit_log`. Decide whether approve and deny rows should carry the IP and
       user agent (`denyConfirmation` and the approve path in `apps/web/src/lib/oauth-consent.ts`
       currently record neither). If yes, add them and cover with a test; if no, record why.
-- [ ] **Durable general rate limits (or a documented decision not to).** The per-IP and
+- [x] **Durable general rate limits (or a documented decision not to).** The per-IP and
       per-user limiters in `apps/mcp/src/lib/rate-limit.ts` reset on restart and are per
       process. Either move them behind a durable `RateLimiter` implementation, or record in
       `docs/deploy/mcp.md` that the single replica and its restart behaviour are accepted.
-- [ ] **IPv6 /48 shared budgets.** Decide whether the /48 key for unauthenticated surfaces
+- [x] **IPv6 /48 shared budgets.** Decide whether the /48 key for unauthenticated surfaces
       (`ipRateKey` in `apps/mcp/src/lib/rate-limit.ts`) should change, for example to /56 or
       per-address with a /48 ceiling, and measure the lockout risk. Update the README limitation
       to match the decision.
-- [ ] **DNS rebinding on alert webhook delivery.** `validateAlertTarget`
+- [x] **DNS rebinding on alert webhook delivery.** `validateAlertTarget`
       (`packages/actions/src/alert-target.ts`) resolves the host, then the caller fetches it,
       which resolves it again. Pin the checked address for the request, or document a Bun
       limitation that prevents it and keep the residual risk listed.
-- [ ] **Hook drop visibility.** The hook logs `hook.queue.enqueue_failed` when an event is
+      Done: `pinAlertTargets` + `guardedPost` connect to the IP literal with Host and
+      `tls.serverName`; residual HTTPS_PROXY note in `docs/deploy/mcp.md`.
+- [x] **Hook drop visibility.** The hook logs `hook.queue.enqueue_failed` when an event is
       dropped after its retry budget and keeps no count. Add a durable drop counter or a spool,
       or record the decision. (Hook item, tracked here because it was found in the same review.)
-- [ ] **Hook end-to-end suite stability.** `apps/hook/src/session-end.e2e.test.ts` is slow and
+- [x] **Hook end-to-end suite stability.** `apps/hook/src/session-end.e2e.test.ts` is slow and
       can be flaky on small shared machines. Either stabilise it (CPU-starved runs in CI) or
       split the contention cases into a documented, separately run suite.
-- [ ] **Consent screen wording.** The consent screen shows only the host for `https` and
+- [x] **Consent screen wording.** The consent screen shows only the host for `https` and
       loopback redirects (`redirectDisplayHost` in `packages/oauth/src/redirect.ts`). Decide
       whether the path should be shown, and update `docs/mcp/README.md` and DESIGN section 11
       to match.
-- [ ] **Stale config comment.** `apps/mcp/src/config.ts` still describes the statement timeout
+- [x] **Stale config comment.** `apps/mcp/src/config.ts` still describes the statement timeout
       as a `DATABASE_URL` option; the code passes it as a pool option. Correct the comment.
-- [ ] **Docs follow the code.** After any item above lands, `docs/mcp/README.md`,
+- [x] **Docs follow the code.** After any item above lands, `docs/mcp/README.md`,
       `docs/deploy/mcp.md` and the `AGENTS.md` files it touches are updated in the same change.
 
 ## Implementation notes

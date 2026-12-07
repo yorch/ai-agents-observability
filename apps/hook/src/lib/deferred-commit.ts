@@ -97,6 +97,16 @@ export function commitDeferred(): void {
 }
 
 /**
+ * True when an adapter registered a destructive read for this invocation, i.e. the batch is
+ * cursor-protected: if it fails to queue, `discardDeferred` leaves the cursor in place and the
+ * next hook re-reads the same turns. Such a failure delays events, it does not lose them, so
+ * the drop counter must not count it. Call BEFORE `discardDeferred`.
+ */
+export function hasPendingDeferred(): boolean {
+  return pending.length > 0;
+}
+
+/**
  * Drop everything registered without running it — the events did not reach the
  * queue. Logs what was dropped, because a silently skipped commit and a
  * committed one are otherwise indistinguishable after the fact.

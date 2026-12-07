@@ -18,6 +18,7 @@
     "build:linux-arm64": "bun build src/cli.ts --compile --target bun-linux-arm64 --outfile dist/aiot-runtime-linux-arm64 && cargo build --release --manifest-path launcher/Cargo.toml --target aarch64-unknown-linux-gnu && cp launcher/target/aarch64-unknown-linux-gnu/release/aiot dist/aiot-linux-arm64",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "test:contention": "bun test ./src/session-end.contention.e2e.ts",
     "bench": "bun run bench/hook.bench.ts"
   },
   "dependencies": {

@@ -5,6 +5,7 @@ import {
   addChannel,
   classifyAlertMutation,
   deleteChannel,
+  isSecurityRuleType,
   isThresholdRaise,
   setChannelEnabled,
   setRuleEnabled,
@@ -55,6 +56,22 @@ describe('classifyAlertMutation (F18)', () => {
     ).toBe(2);
     expect(classifyAlertMutation({ enabled: true, kind: 'rule_enable', ruleType: t })).toBe(1);
     expect(classifyAlertMutation({ kind: 'rule_unsilence', ruleType: t })).toBe(1);
+  });
+
+  it('treats mcp_stepup_denied_burst as a security rule (tier 2 to weaken, tier 1 to strengthen)', () => {
+    const t = 'mcp_stepup_denied_burst';
+    expect(isSecurityRuleType(t)).toBe(true);
+    expect(classifyAlertMutation({ enabled: false, kind: 'rule_enable', ruleType: t })).toBe(2);
+    expect(classifyAlertMutation({ kind: 'rule_silence', ruleType: t })).toBe(2);
+    expect(
+      classifyAlertMutation({
+        after: { threshold: 10 },
+        before: { threshold: 3 },
+        kind: 'rule_params',
+        ruleType: t,
+      }),
+    ).toBe(2);
+    expect(classifyAlertMutation({ enabled: true, kind: 'rule_enable', ruleType: t })).toBe(1);
   });
 
   it('keeps enabling, unsilencing and lowering a security rule at tier 1', () => {

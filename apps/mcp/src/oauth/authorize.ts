@@ -1,6 +1,6 @@
 import { startAuthorization } from '@ai-agents-observability/oauth';
 import { Hono } from 'hono';
-
+import { consumeIp } from '../lib/rate-limit';
 import { issuerOf, type OAuthDeps, resourceOf } from './deps';
 import { escapeHtml, MINUTE_MS, NO_STORE_HEADERS, requestIp } from './http';
 
@@ -37,10 +37,13 @@ export function authorizeRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     const deps = await getDeps();
     const ip = requestIp(c, deps);
 
-    const decision = deps.limiter.consume(`authorize:ip:${ip}`, {
-      limit: deps.config.mcp_rate_authorize_per_min_ip,
-      windowMs: MINUTE_MS,
-    });
+    const decision = consumeIp(
+      deps.limiter,
+      'authorize:ip:',
+      ip,
+      { limit: deps.config.mcp_rate_authorize_per_min_ip, windowMs: MINUTE_MS },
+      deps.config.mcp_rate_ipv6_prefix_ceiling_multiplier,
+    );
     if (!decision.allowed) {
       deps.logger.warn({ ip }, 'mcp.oauth.authorize_rate_limited');
       const res = errorPage(429, 'Too many requests', 'Please wait a moment and try again.');
