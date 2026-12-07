@@ -76,6 +76,7 @@ enum AuditAction {
   ALERT_RULE_CHANGED
   ALERT_CHANNEL_CHANGED
   GRANT_DENIED
+  MCP_STEPUP_DENIED
 }
 
 enum GrantScope {

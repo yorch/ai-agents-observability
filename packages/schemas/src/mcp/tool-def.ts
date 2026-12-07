@@ -54,6 +54,7 @@ export const MCP_AUDIT_ACTIONS = [
   'ALERT_RULE_CHANGED',
   'ALERT_CHANNEL_CHANGED',
   'GRANT_DENIED',
+  'MCP_STEPUP_DENIED',
 ] as const;
 export type McpAuditAction = (typeof MCP_AUDIT_ACTIONS)[number];
 

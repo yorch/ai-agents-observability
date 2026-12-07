@@ -113,6 +113,11 @@ directory runs exactly once on every fresh and every upgraded database, and
   `expires_at` index instead of keeping every row of a live family as a deadline anchor
   (REVIEW-final N1).
 
+- Fifth user: `20261202000000_stepup_denied_audit` adds `AuditAction.MCP_STEPUP_DENIED`
+  (the owner denied a tier-2 step-up approval in the web UI; written in the same
+  transaction as the deny, ids only). Enum-only, `ADD VALUE IF NOT EXISTS`, no table
+  lock so no `lock_timeout`. `test/stepup-denied-migration.test.ts` is its text guard.
+
 ### Applied migrations are pinned (REVIEW-db M4)
 
 `test/migration-checksums.test.ts` compares the sha256 of every

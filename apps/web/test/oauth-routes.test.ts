@@ -405,6 +405,13 @@ describe('POST /oauth/approve/decision', () => {
     expect(again.headers.get('location')).toContain('error=invalid_request');
   });
 
+  it('a deny whose audit write fails is the generic error, not a 500', async () => {
+    mocks.denyConfirmation.mockRejectedValue(new Error('audit down'));
+    const res = await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' })));
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toContain('error=invalid_request');
+  });
+
   it('a non-uuid confirmation id is a 400 and never echoed into a redirect', async () => {
     const res = await approvePost(post('/oauth/approve/decision', fields({ c: '//evil.example' })));
     expect(res.status).toBe(400);

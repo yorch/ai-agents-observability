@@ -396,9 +396,16 @@ export function confirmationStatus(
  * expressed as consuming the row without approving it: `consumeConfirmation`
  * requires `consumed_at IS NULL`, so a denied row can never be used. Same guards as
  * approval (owner, tier 2, unexpired, unapproved, constant-time nonce); single use.
+ *
+ * A denial is a security signal (an agent, possibly prompt-injected, asked for a
+ * sensitive write and the human refused), so the `MCP_STEPUP_DENIED` audit row is
+ * written in the SAME transaction as the consume. If the audit insert fails the
+ * transaction rolls back (the row stays pending and the error propagates: fail
+ * closed). No row is written when any guard or the nonce check fails. The row
+ * carries ids only: never the arguments, summary or nonce.
  */
 export async function denyConfirmation(
-  db: Pick<PrismaClient, 'oAuthConfirmation'>,
+  db: Pick<PrismaClient, 'oAuthConfirmation' | '$transaction'>,
   input: { id: string; userId: string; approvalNonce: string; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
@@ -418,18 +425,45 @@ export async function denyConfirmation(
   ) {
     return false;
   }
-  const res = await db.oAuthConfirmation.updateMany({
-    data: { approvalNonce: null, consumedAt: now },
-    where: {
-      approvalNonce: row.approvalNonce,
-      approvedAt: null,
-      consumedAt: null,
-      expiresAt: { gt: now },
-      id: row.id,
-      userId: input.userId,
+  return db.$transaction(
+    async (tx) => {
+      const res = await tx.oAuthConfirmation.updateMany({
+        data: { approvalNonce: null, consumedAt: now },
+        where: {
+          approvalNonce: row.approvalNonce,
+          approvedAt: null,
+          consumedAt: null,
+          expiresAt: { gt: now },
+          id: row.id,
+          userId: input.userId,
+        },
+      });
+      if (res.count !== 1) {
+        return false;
+      }
+      // Same shape as packages/access `auditInTx` for a web row, plus the
+      // `audit_log_context` side row (client, tool, confirmation id) that
+      // `auditInTx` only writes for an mcp-channel principal (a web denial has no jti).
+      await tx.auditLog.create({
+        data: {
+          action: 'MCP_STEPUP_DENIED',
+          actorUserId: input.userId,
+          context: {
+            create: {
+              channel: 'WEB',
+              clientId: row.clientId,
+              requestId: row.id,
+              toolName: row.tool,
+            },
+          },
+          justification: `tier=${row.tier}`,
+          targetUserId: input.userId,
+        },
+      });
+      return true;
     },
-  });
-  return res.count === 1;
+    { maxWait: 5_000, timeout: 10_000 },
+  );
 }
 
 // ── Connections ──────────────────────────────────────────────────────────────

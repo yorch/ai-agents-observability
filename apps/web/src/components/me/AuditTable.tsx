@@ -27,6 +27,7 @@ const ACTION_LABELS: Record<string, string> = {
   // P13-009: the LLM-as-judge runner read this transcript. Phrased as an
   // action taken *on* the subject, like every other row in this feed.
   JUDGE_READ_TRANSCRIPT: 'automated evaluation read transcript',
+  MCP_STEPUP_DENIED: 'agent approval request denied',
   VIEW_SESSION: 'viewed session',
   VIEW_TRANSCRIPT: 'viewed transcript',
 };
