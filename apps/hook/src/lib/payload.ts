@@ -191,7 +191,7 @@ export function buildClaudeToolInfo(raw: ClaudeCodeHookPayload): ToolInfo {
  */
 export function enrichClaudeMetadata(
   metadata: Record<string, unknown>,
-  eventType: EventType,
+  eventType: string,
   raw: ClaudeCodeHookPayload,
 ): void {
   if (eventType === 'UserPromptSubmit' && typeof raw.prompt === 'string') {

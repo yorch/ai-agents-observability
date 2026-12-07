@@ -123,6 +123,12 @@ export const EventSchema = z.discriminatedUnion('event_type', [
   z.object({ ...baseEventShape, event_type: z.literal('UserPromptSubmit'), tool: toolOptional }),
   z.object({ ...baseEventShape, event_type: z.literal('PreCompact'), tool: toolOptional }),
   z.object({ ...baseEventShape, event_type: z.literal('Notification'), tool: toolOptional }),
+  // Emitted by the hook itself, once, after it dropped events it could not queue (the queue
+  // stayed locked past its retry budget). Not an agent event: it carries no agent activity and
+  // no consumer counts it as one. `metadata` holds `dropped_events` (int), `first_dropped_at`,
+  // `last_dropped_at` (ISO datetimes) and `dropped_by_agent` (agent_type -> int). Attached to the
+  // session of the hook run that reported it, and agent-neutral: any adapter can drop and report.
+  z.object({ ...baseEventShape, event_type: z.literal('HookEventsDropped'), tool: toolOptional }),
 ]);
 
 export type Event = z.infer<typeof EventSchema>;
