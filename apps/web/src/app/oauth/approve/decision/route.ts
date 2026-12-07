@@ -77,9 +77,15 @@ export async function POST(req: Request): Promise<Response> {
       return see(page);
     }
     if (decision === 'deny') {
-      return (await denyConfirmation(db, { approvalNonce, id, userId: user.id }))
-        ? see(page)
-        : failed;
+      // Fail closed: if the in-transaction audit insert fails the deny rolls back
+      // and the user sees the same generic error as any other refused decision.
+      let denied = false;
+      try {
+        denied = await denyConfirmation(db, { approvalNonce, id, userId: user.id });
+      } catch {
+        denied = false;
+      }
+      return denied ? see(page) : failed;
     }
     return text(400, 'Bad request');
   } catch (err) {
