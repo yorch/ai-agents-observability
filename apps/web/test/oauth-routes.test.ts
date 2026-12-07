@@ -350,8 +350,29 @@ describe('POST /oauth/approve/decision', () => {
     expect(mocks.approveConfirmation).toHaveBeenCalledWith(expect.anything(), {
       approvalNonce: 'ANONCE',
       id: CONF_ID,
+      ip: null,
+      userAgent: null,
       userId: 'u1',
     });
+  });
+
+  it('passes the client ip (x-real-ip; XFF ignored without trusted proxies) and user agent on approve and deny', async () => {
+    const headers = {
+      origin: APP,
+      'user-agent': 'Mozilla/5.0 test',
+      'x-forwarded-for': '6.6.6.6',
+      'x-real-ip': '203.0.113.9',
+    };
+    await approvePost(post('/oauth/approve/decision', fields(), headers));
+    expect(mocks.approveConfirmation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ ip: '203.0.113.9', userAgent: 'Mozilla/5.0 test' }),
+    );
+    await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' }), headers));
+    expect(mocks.denyConfirmation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ ip: '203.0.113.9', userAgent: 'Mozilla/5.0 test' }),
+    );
   });
 
   it.each([

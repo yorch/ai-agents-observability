@@ -223,17 +223,21 @@ These are the gaps we know about today. Each is also an acceptance item in
   these schemes and cannot use another. The mitigation is the consent screen: every non-https
   redirect needs an explicit, always-visible approval and remembered consent never skips it.
   The set is closed; adding a scheme is a code change in `packages/oauth/src/redirect.ts`.
-- **Step-up approve and deny rows carry no IP or user agent.** The `MCP_STEPUP_*` audit rows
-  record the tool, the client and the time. No alert rule reads `MCP_STEPUP_DENIED` yet, so a
-  burst of denials raises no alarm by itself.
+- **Step-up approve and deny rows record the IP and user agent** of the approving browser
+  (IP honours `TRUSTED_PROXY_COUNT`; the user agent is length-bounded and stripped of control
+  characters, and is untrusted data). A burst of denials by one user raises the
+  `mcp_stepup_denied_burst` alert (default 3 in 15 minutes, enabled).
 - **Alert delivery is pinned to the checked address.** At send time ingest resolves the host
   once, refuses the delivery if any answer is non-public, and connects to the resolved IP
   literal (original `Host` header, TLS name verified against the hostname), so there is no
   second lookup to rebind. See `docs/deploy/mcp.md`, "Alert webhook delivery". An `HTTPS_PROXY`
   in the ingest environment moves the connect to the proxy, which receives the literal.
-- **No durable delivery or drop counter for telemetry capture.** This is the capture hook,
+- **Telemetry capture can still lose events, but now counts them.** This is the capture hook,
   not the MCP server. When its retry budget runs out during a write-lock contention, an event
-  is dropped and logged (`hook.queue.enqueue_failed`); there is no spool or drop count yet.
+  is dropped and logged (`hook.queue.enqueue_failed`), and the drop is added to a small counter
+  file; the next successful run reports it as one `HookEventsDropped` event. There is no spool,
+  so the dropped events themselves are not recovered, and a hook killed at the wrong moment can
+  lose the count.
 - **Reversible writes can be steered.** A model holding `me:write` or `admin:write` can be
   led by injected content to make reversible changes (feedback, PR links, display name,
   non-security configuration). Tier-2 writes are not reachable this way.

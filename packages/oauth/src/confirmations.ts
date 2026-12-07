@@ -159,7 +159,15 @@ export async function getConfirmationForApproval(
  */
 export async function approveConfirmation(
   db: DbOrTx,
-  input: { id: string; userId: string; approvalNonce: string; now?: Date },
+  input: {
+    id: string;
+    userId: string;
+    approvalNonce: string;
+    now?: Date;
+    /** Resolved by the web route (trusted-proxy aware); bounded when written. */
+    ip?: string | null;
+    userAgent?: string | null;
+  },
 ): Promise<void> {
   const now = input.now ?? new Date();
   if (!isUuidLike(input.id)) {
@@ -198,7 +206,9 @@ export async function approveConfirmation(
     await writeAudit(tx, {
       action: 'MCP_STEPUP_APPROVED',
       clientId: row.clientId,
+      ip: input.ip,
       justification: row.tool,
+      userAgent: input.userAgent,
       userId: input.userId,
     });
   });

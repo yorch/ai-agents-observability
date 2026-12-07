@@ -156,6 +156,48 @@ describe('consumeConfirmation', () => {
   });
 });
 
+describe('approval audit metadata', () => {
+  it('records a bounded ip and user agent on the MCP_STEPUP_APPROVED row; absent when not supplied', async () => {
+    const w = await makeWorld();
+    const { created } = await make(w, { tier: 2 });
+    const page = await getConfirmationForApproval(w.db.asDb(), {
+      id: created.id,
+      now: w.clock.now,
+      userId: USER_ID,
+    });
+    await approveConfirmation(w.db.asDb(), {
+      approvalNonce: page?.approvalNonce ?? '',
+      id: created.id,
+      ip: '203.0.113.9',
+      now: w.clock.now,
+      userAgent: `Bad\nAgent\u0000${'B'.repeat(900)}`,
+      userId: USER_ID,
+    });
+    const [row] = w.db.audits('MCP_STEPUP_APPROVED');
+    expect(row?.ip).toBe('203.0.113.9');
+    const ua = row?.userAgent as string;
+    expect(ua).toHaveLength(256);
+    expect([...ua].every((c) => c.charCodeAt(0) > 31)).toBe(true);
+    expect(ua.startsWith('Bad Agent B')).toBe(true);
+
+    const w2 = await makeWorld();
+    const c2 = await make(w2, { tier: 2 });
+    const p2 = await getConfirmationForApproval(w2.db.asDb(), {
+      id: c2.created.id,
+      now: w2.clock.now,
+      userId: USER_ID,
+    });
+    await approveConfirmation(w2.db.asDb(), {
+      approvalNonce: p2?.approvalNonce ?? '',
+      id: c2.created.id,
+      now: w2.clock.now,
+      userId: USER_ID,
+    });
+    const [r2] = w2.db.audits('MCP_STEPUP_APPROVED');
+    expect(r2 && 'ip' in r2).toBe(false);
+  });
+});
+
 describe('web approval', () => {
   it('only the owning user sees the page; wrong user, tier 1, expired, consumed and approved all read as absent', async () => {
     const w = await makeWorld();

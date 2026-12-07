@@ -11,6 +11,7 @@ import {
 } from '@/lib/oauth-consent';
 import { publicAppOrigin } from '@/lib/oauth-origin';
 import { getPrisma } from '@/lib/prisma';
+import { clientIp } from '@/lib/request-meta';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,10 +71,14 @@ export async function POST(req: Request): Promise<Response> {
   if (approvalNonce === '') {
     return failed;
   }
+  // Request metadata for the audit row. `clientIp` honours TRUSTED_PROXY_COUNT (a
+  // spoofable X-Forwarded-For is ignored unless that is configured); the user agent
+  // is untrusted and is bounded where the row is written.
+  const meta = { ip: clientIp(req.headers), userAgent: req.headers.get('user-agent') };
   const db = getPrisma();
   try {
     if (decision === 'approve') {
-      await approveConfirmation(db, { approvalNonce, id, userId: user.id });
+      await approveConfirmation(db, { approvalNonce, id, ...meta, userId: user.id });
       return see(page);
     }
     if (decision === 'deny') {
@@ -81,7 +86,7 @@ export async function POST(req: Request): Promise<Response> {
       // and the user sees the same generic error as any other refused decision.
       let denied = false;
       try {
-        denied = await denyConfirmation(db, { approvalNonce, id, userId: user.id });
+        denied = await denyConfirmation(db, { approvalNonce, id, ...meta, userId: user.id });
       } catch {
         denied = false;
       }
