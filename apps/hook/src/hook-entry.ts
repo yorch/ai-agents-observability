@@ -1,9 +1,17 @@
 import { existsSync } from 'node:fs';
 
-import { type HookAdapter, selectAdapter } from './adapters';
+import { type ConformantEvent, type HookAdapter, selectAdapter } from './adapters';
 import { createDeadline } from './lib/deadline';
 import { commitDeferred, discardDeferred, resetDeferred } from './lib/deferred-commit';
 import { maybeSpawnDrainer } from './lib/drainer-spawn';
+import {
+  dropReportEvent,
+  finishDrops,
+  hasPendingDrops,
+  recordDrop,
+  restoreDrops,
+  takeDrops,
+} from './lib/drop-counter';
 import { getGitContext } from './lib/git';
 import { log } from './lib/log';
 import { pausedPath } from './lib/paths';
@@ -110,6 +118,27 @@ function queueTail(
     }
   } catch (err) {
     log('error', 'hook.tail.failed', { kind, message: (err as Error).message, queued });
+  }
+}
+
+/** Queue ONE event for the drops recorded so far; on failure put them back. Never throws. */
+function reportDrops(queue: Queue, base: ConformantEvent | undefined): void {
+  if (!base) {
+    return;
+  }
+  const report = takeDrops();
+  if (!report) {
+    return;
+  }
+  try {
+    const event = dropReportEvent(base, report);
+    queue.enqueueBatch([
+      { event_id: event.event_id, payload_json: JSON.stringify(event), ts: event.ts },
+    ]);
+    finishDrops(report);
+  } catch (err) {
+    log('warn', 'hook.drops.report_failed', { message: (err as Error).message });
+    restoreDrops(report);
   }
 }
 
@@ -239,6 +268,8 @@ export async function runHook(
         );
         enqueued = events.length;
       } catch (err) {
+        // A drop must leave a trace that does not depend on the locked queue.
+        recordDrop(events[0]?.agent_type ?? adapter.agentType, events.length);
         log('error', 'hook.queue.enqueue_failed', {
           code: (err as { code?: unknown }).code,
           events: events.length,
@@ -263,6 +294,12 @@ export async function runHook(
       commitDeferred();
     } else if (events.length > 0) {
       discardDeferred('enqueue_failed');
+    }
+
+    // Report earlier drops, once, now that a write has just got through. The happy path pays
+    // one stat; the report is one synthetic event queued like any other.
+    if (enqueued > 0 && hasPendingDrops()) {
+      reportDrops(queue, events[0]);
     }
 
     // For terminal events, the adapter tells us where the transcript lives; write

@@ -259,10 +259,24 @@ not module import time, so daemon restarts and tests observe config changes.
   queued row survives until delivery. Later hooks prune oldest-ts first once the queue is over its
   cap, and power loss can drop the last commits (`synchronous = NORMAL`).
   A tool event that still cannot get the lock after the budget is dropped and logged
-  (`hook.queue.enqueue_failed`); there is no spool or drop counter yet. The pause after a chunk is capped at 20 ms and at the time left before the deadline:
+  (`hook.queue.enqueue_failed`) and counted in the drop counter (next paragraph); there is no spool. The pause after a chunk is capped at 20 ms and at the time left before the deadline:
   the chunk's elapsed time also contains waiting for ANOTHER process's lock and the
   post-commit checkpoint, and an uncapped 3x pause after a 351 ms wait slept past Claude Code's
   kill, after the marker but before the drainer spawn.
+
+  **Drop counter (`lib/drop-counter.ts`).** A drop also appends one line (`ts<TAB>agent_type<TAB>events`)
+  to `<AIOT_HOME>/drops.log`, outside the SQLite queue that was locked: one `O_APPEND` write, so concurrent
+  hooks need no lock, and it never throws. After the next hook run whose enqueue SUCCEEDS (and after the
+  cursor commit), `hasPendingDrops()` (the only happy-path cost: one `stat`) triggers `takeDrops()`, an atomic
+  `rename` that hands the file to exactly one hook, and that hook queues ONE `HookEventsDropped` event
+  (`packages/schemas`; session, client and identity copied from the run's first event; `metadata`:
+  `dropped_events`, `first_dropped_at`, `last_dropped_at`, `dropped_by_agent`). The event id is derived from
+  the taken lines. If queueing the report fails the lines are appended back. Accepted losses: a hook killed
+  between the rename and the enqueue loses the taken counts; a line written by a hook that opened the file
+  just before the rename can land in the taken file after it was read; the file stops growing at 1 MiB.
+  Only the tool-event path (`enqueue_failed`) counts: an unopenable queue (`queue.open_failed`) and tail
+  chunks (cursor-protected) do not. Ingest accepts the type through `EventSchema`; an older ingest rejects it
+  as invalid and drops it (202, counted `rejected_invalid`). It is not an agent event: do not count it.
 
   A turn minted at SessionEnd is the turn a Stop mints, except for what the SessionEnd
   payload does not carry (Claude Code 2.1.287 builds it as the base keys plus `reason`, with no
@@ -410,6 +424,13 @@ Each one is here because the obvious version of it is wrong.
   user_version` read in the steady state, and every CREATE/ALTER inside one IMMEDIATE
   transaction on first contact. A hook meeting a legacy queue.db during that one-time upgrade
   waits on the lock instead of failing on a half-built schema.
+- **Contention e2e is a separate suite.** `session-end.e2e.test.ts` keeps the correctness case
+  (two SessionEnds at once). The cases that depend on CPU/lock contention or wall-clock bounds (tool-hook
+  flood during a tail, a 400 ms foreign lock, kill after the marker) live in
+  `session-end.contention.e2e.ts`, which the default `bun test` does not discover (no `.test.` in the name).
+  Run it with `bun run --cwd apps/hook test:contention` on a quiet machine; it is not in CI (it builds the
+  binary and runs minutes of 10,000-turn transcripts). Assertions are unchanged; shared helpers are in
+  `lib/session-end-e2e-fixture.ts`. Run it when you touch the tail, the retry budget or the queue lock.
 - **Test it as real processes against the compiled binary** (`lib/e2e-harness.ts`,
   `on-demand.e2e.test.ts`). Under `bun test`, `process.execPath` is `bun`, where
   `bun drain` silently does nothing and a spawn test passes while spawning nothing
