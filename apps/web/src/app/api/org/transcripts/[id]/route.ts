@@ -1,8 +1,9 @@
+import { decideOrgTranscriptContent } from '@ai-agents-observability/access';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { withRouteLogging } from '@/lib/api-logging';
-import { AuditAction, normalizeJustification, writeAuditLog } from '@/lib/audit';
+import { writeAuditLog } from '@/lib/audit';
 import { currentUser } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { getRequestId } from '@/lib/request-context';
@@ -40,9 +41,16 @@ export const GET = withRouteLogging(
     // Admin path: content requires the owner's opt-in OR a §8.4 justification. Grant
     // path: the approved, time-boxed grant is itself the authorization, so no extra
     // per-view justification is needed. This route is the single audit point for
-    // transcript content, so a direct hit cannot bypass the log.
-    const justification = normalizeJustification(req.nextUrl.searchParams.get('justification'));
-    if (access === 'admin' && !ctx.shareTranscriptsWithOrg && !justification) {
+    // transcript content, so a direct hit cannot bypass the log. The rule and the
+    // audit row it implies come from the shared decision.
+    const content = decideOrgTranscriptContent(access, {
+      actorUserId: user.id,
+      ownerSharesTranscriptsWithOrg: ctx.shareTranscriptsWithOrg,
+      ownerUserId: ctx.ownerUserId,
+      rawJustification: req.nextUrl.searchParams.get('justification'),
+      sessionId: id,
+    });
+    if (!content.ok) {
       return new NextResponse('Not found', { status: 404 });
     }
 
@@ -55,15 +63,10 @@ export const GET = withRouteLogging(
     // the row (§8.4); grant-based reads are tied to the approved grant instead.
     // Privileged transcript access must fail-closed: if the audit row cannot be
     // persisted, deny the read rather than serving content with no audit trail.
-    const auditOk = await writeAuditLog({
-      action: AuditAction.VIEW_TRANSCRIPT,
-      actorUserId: user.id,
-      justification: access === 'admin' && !ctx.shareTranscriptsWithOrg ? justification : null,
-      targetSessionId: id,
-      targetUserId: ctx.ownerUserId,
-    });
-    if (!auditOk) {
-      return new NextResponse('Audit log unavailable — access denied', { status: 503 });
+    for (const intent of content.audit) {
+      if (!(await writeAuditLog(intent))) {
+        return new NextResponse('Audit log unavailable — access denied', { status: 503 });
+      }
     }
 
     try {
