@@ -49,7 +49,7 @@ jobs:
         include:
           - app: ingest
             target: darwin-arm64
-            runner: macos-14
+            runner: macos-15
             bun_target: bun-darwin-arm64
           - app: ingest
             target: darwin-x64
@@ -65,7 +65,7 @@ jobs:
             bun_target: bun-linux-arm64
           - app: github-app
             target: darwin-arm64
-            runner: macos-14
+            runner: macos-15
             bun_target: bun-darwin-arm64
           - app: github-app
             target: darwin-x64
@@ -113,7 +113,7 @@ jobs:
 
       - name: Smoke test
         # Run on native targets only (where the binary can execute):
-        # darwin-arm64 on macos-14, darwin-x64 on macos-15-intel, linux-* on ubuntu.
+        # darwin-arm64 on macos-15, darwin-x64 on macos-15-intel, linux-* on ubuntu.
         if: |
           (runner.os == 'Linux') ||
           (runner.os == 'macOS' && matrix.target == 'darwin-arm64') ||
