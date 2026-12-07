@@ -496,6 +496,19 @@ describe.skipIf(!RUN_DB_TESTS)('mcp_oauth migration', () => {
     expect(before).toEqual(Object.keys(AuditAction));
   });
 
+  it('(h) profile_updated_audit: PROFILE_UPDATED exists once, and re-applying is a no-op', async () => {
+    const { url, db } = await newDb('profile');
+    await applyAllLayers(url, db);
+    const dir = readdirSync(MIGRATIONS_DIR).find((d) => d.endsWith('_profile_updated_audit'));
+    const sql = readFileSync(join(MIGRATIONS_DIR, dir ?? '', 'migration.sql'), 'utf8');
+    const before = await enumLabels(db);
+    expect(before.filter((l) => l === 'PROFILE_UPDATED')).toHaveLength(1);
+    await db.$executeRawUnsafe(sql);
+    await db.$executeRawUnsafe(sql);
+    expect(await enumLabels(db)).toEqual(before);
+    expect(before).toEqual(Object.keys(AuditAction));
+  });
+
   it('(d) prisma migrate diff from the migrations to schema.prisma is empty', async () => {
     const { url } = await newDb('diff');
     const { url: shadow } = await newDb('shadow');

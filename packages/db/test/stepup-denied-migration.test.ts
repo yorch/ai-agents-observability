@@ -34,8 +34,9 @@ describe('stepup_denied_audit migration text', () => {
     ]);
   });
 
-  it('matches schema.prisma, appended last in the enum', () => {
-    expect(Object.keys(AuditAction).at(-1)).toBe('MCP_STEPUP_DENIED');
-    expect(schema).toMatch(/GRANT_DENIED\n {2}MCP_STEPUP_DENIED\n\}/);
+  it('matches schema.prisma, appended right after GRANT_DENIED', () => {
+    const keys = Object.keys(AuditAction);
+    expect(keys[keys.indexOf('GRANT_DENIED') + 1]).toBe('MCP_STEPUP_DENIED');
+    expect(schema).toMatch(/GRANT_DENIED\n {2}MCP_STEPUP_DENIED\n/);
   });
 });

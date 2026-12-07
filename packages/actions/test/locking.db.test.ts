@@ -69,6 +69,72 @@ describe.skipIf(!RUN_DB_TESTS)('actor lock ordering (real Postgres)', () => {
     }
   }, 60_000);
 
+  describe('PROFILE_UPDATED durable display-name limit', () => {
+    const mcpCtx = (userId: string): ActionCtx => ({
+      ...ctxFor(userId),
+      actor: { channel: { clientId: 'c-limit', jti: 'j-limit', kind: 'mcp' } as never, userId },
+    });
+    const mcpRows = (userId: string) =>
+      db.auditLog.count({
+        where: {
+          action: 'PROFILE_UPDATED',
+          actorUserId: userId,
+          context: { is: { channel: 'MCP' } },
+        },
+      });
+
+    it('two real connections cannot both pass at 4/5, and web edits do not consume the budget', async () => {
+      const me = await mkUser('limit', 'MEMBER');
+      // A web edit (no context row) and four MCP edits.
+      expect((await updateProfile(ctxFor(me), { displayName: 'web-edit' })).ok).toBe(true);
+      for (let i = 0; i < 4; i++) {
+        expect((await updateProfile(mcpCtx(me), { displayName: `m-${i}` })).ok).toBe(true);
+      }
+      expect(await mcpRows(me)).toBe(4);
+      // Two concurrent MCP calls at 4/5: exactly one wins.
+      const [a, b] = await Promise.all([
+        updateProfile(mcpCtx(me), { displayName: 'race-a' }),
+        updateProfile(mcpCtx(me), { displayName: 'race-b' }),
+      ]);
+      expect([a.ok, b.ok].sort()).toEqual([false, true]);
+      const loser = a.ok ? b : a;
+      expect(loser).toMatchObject({ code: 'rate_limited', ok: false });
+      expect(await mcpRows(me)).toBe(5);
+      // The refused call wrote nothing; a web edit is still allowed at 5/5.
+      expect((await updateProfile(ctxFor(me), { displayName: 'web-again' })).ok).toBe(true);
+      expect((await updateProfile(mcpCtx(me), { displayName: 'sixth' })).ok).toBe(false);
+    }, 60_000);
+
+    it('a change older than 24 h is not counted', async () => {
+      const me = await mkUser('aged', 'MEMBER');
+      for (let i = 0; i < 5; i++) {
+        expect((await updateProfile(mcpCtx(me), { displayName: `a-${i}` })).ok).toBe(true);
+      }
+      expect((await updateProfile(mcpCtx(me), { displayName: 'over' })).ok).toBe(false);
+      await db.$executeRaw`UPDATE audit_log SET ts = now() - interval '25 hours'
+        WHERE actor_user_id = ${me}::uuid AND id = (
+          SELECT id FROM audit_log WHERE actor_user_id = ${me}::uuid ORDER BY id LIMIT 1)`;
+      expect((await updateProfile(mcpCtx(me), { displayName: 'back' })).ok).toBe(true);
+    }, 60_000);
+
+    it('records fields only, with the MCP context row in the same transaction', async () => {
+      const me = await mkUser('fields', 'MEMBER');
+      await updateProfile(mcpCtx(me), { displayName: 'Secret Name Value' });
+      const row = await db.auditLog.findFirst({
+        include: { context: true },
+        where: { action: 'PROFILE_UPDATED', actorUserId: me },
+      });
+      expect(row?.justification).toBe('Changed fields: display_name');
+      expect(row?.context?.channel).toBe('MCP');
+      expect(JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toContain(
+        'Secret Name Value',
+      );
+      // A no-op save writes no further row.
+      await updateProfile(mcpCtx(me), { displayName: 'Secret Name Value' });
+      expect(await mcpRows(me)).toBe(1);
+    }, 60_000);
+  });
+
   it('the SHARE-then-upgrade pattern is what deadlocks (documents the repro)', async () => {
     const me = await mkUser('repro', 'MEMBER');
     const run = (i: number) =>

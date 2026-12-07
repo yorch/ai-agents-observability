@@ -118,6 +118,13 @@ directory runs exactly once on every fresh and every upgraded database, and
   transaction as the deny, ids only). Enum-only, `ADD VALUE IF NOT EXISTS`, no table
   lock so no `lock_timeout`. `test/stepup-denied-migration.test.ts` is its text guard.
 
+- Sixth user: `20261203000000_profile_updated_audit` adds `AuditAction.PROFILE_UPDATED`
+  (an own-profile change, written in the same transaction as the change; justification
+  names the changed FIELDS only, never values). Its MCP-channel rows are the durable count
+  behind `me_update_profile`'s 5-per-day limit, scanned via `audit_log_actor_user_id_ts_idx`.
+  Enum-only, `ADD VALUE IF NOT EXISTS`. `test/profile-updated-migration.test.ts` is its text
+  guard; `oauth-migration.test.ts` (h) is the DB-gated apply-twice case.
+
 ### Applied migrations are pinned (REVIEW-db M4)
 
 `test/migration-checksums.test.ts` compares the sha256 of every
