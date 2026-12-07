@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
+import { CONFIGURABLE_JOBS } from '@ai-agents-observability/schemas';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
@@ -61,42 +62,6 @@ export type SchedulerDeps = {
   transcriptRetentionDays: number;
 };
 
-// Jobs whose hour+minute schedule is stored in job_config and editable from the UI.
-const CONFIGURABLE_JOBS = [
-  'sweep-retention',
-  'index-transcripts',
-  'compute-effectiveness',
-  // Deterministic trajectory scorers (P13-003) and skill/MCP subject scores
-  // (P13-004). Scheduled after compute-effectiveness so the shape labels the
-  // step-efficiency baseline is bucketed by are already written for the night's
-  // sessions — a session scored before its shape exists gets no baseline and
-  // (correctly) no step-efficiency row, but it would then wait a whole day.
-  'compute-trajectory-scores',
-  'compute-subject-scores',
-  // Live turn linkage (P14-006). MUST be scheduled before
-  // compute-cost-attribution: it writes the `turn_number` / `parent_event_id`
-  // that job selects on, so running it after would leave every live session's
-  // tool calls unattributed for a further day. Configurable rather than
-  // fixed-timer for the same reason the attribution job is — the two are one
-  // pipeline and an operator moving one should be able to move the other.
-  'link-turn-events',
-  // Turn-linked cost attribution (P14-004). Scheduled after the scorers so it
-  // runs on a quiet part of the night; it depends on nothing they write. It is
-  // configurable rather than fixed-timer because how far behind "yesterday's
-  // cost by tool" is allowed to be is an operator's call, not a constant.
-  'compute-cost-attribution',
-  'evaluate-alerts',
-  // Full-history continuous-aggregate refresh. Configurable rather than
-  // fixed-timer because it is the job an operator wants to re-time (or fire by
-  // hand) right after a bulk import — see refresh-caggs.ts for why the 32-day
-  // policy cannot cover imported history on its own.
-  'refresh-caggs',
-  // LLM-as-judge (P13-009). Seeded **disabled** — a fresh deployment never
-  // sends a transcript to a model because a container booted.
-  'judge-sessions',
-  'send-report-digest',
-] as const;
-
 // All job names accepted by the manual-trigger endpoint. sync-jira is included
 // so an operator can trigger a first sync right after configuring credentials —
 // it no-ops with a warning when Jira is not configured. backfill-redaction is
@@ -126,7 +91,7 @@ export function isKnownJob(name: string): boolean {
 
 // Membership lookup for the manual-trigger guard below. `enabled` means
 // "the operator left this cadence switched on" for exactly these names.
-const CONFIGURABLE_JOB_NAMES: ReadonlySet<string> = new Set(CONFIGURABLE_JOBS);
+export const CONFIGURABLE_JOB_NAMES: ReadonlySet<string> = new Set<string>(CONFIGURABLE_JOBS);
 
 // Returns "YYYY-MM-DDTHH:MM" — unique per minute, used as a dedup key to
 // prevent a 60-second poll from firing the same job twice in one minute.
