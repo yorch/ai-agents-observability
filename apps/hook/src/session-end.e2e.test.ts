@@ -79,6 +79,26 @@ async function finish(s: Setup, turns = TURNS): Promise<void> {
   expect(cursor(s)?.turns).toBe(turns);
 }
 
+/**
+ * Bound on the time from spawn to the SessionEnd row AND the ship marker being durable.
+ * Timing the kill from "row and marker exist" makes asserting that they exist
+ * tautological, so this is what still fails if the hook stops writing them promptly
+ * (e.g. the tail or a retry loop moved in front of them). Deliberately far above what a
+ * healthy hook takes (compiled-binary start-up is 90-260 ms on a loaded box, then a
+ * retry budget of at most ~0.6 s under contention) and far below the tail's 700 ms x many.
+ */
+const DURABLE_WITHIN_MS = 5_000;
+
+/** Wait for the SessionEnd row and marker; return how long after `t0` they were both there. */
+async function durableAfter(s: Setup, t0: number): Promise<number> {
+  await until(
+    () => count(s.m, eventType('SessionEnd')) === 1 && existsSync(marker(s)),
+    20_000,
+    'SessionEnd row and marker',
+  );
+  return performance.now() - t0;
+}
+
 const count = (m: Machine, where: string): number => {
   try {
     return m.db(
@@ -185,11 +205,7 @@ maybe('SessionEnd with a large cold transcript, compiled binary', () => {
     const s = setup();
     const t0 = performance.now();
     const p = spawnHook(s, 'session-end', sessionEndPayload(s));
-    await until(
-      () => count(s.m, eventType('SessionEnd')) === 1 && existsSync(marker(s)),
-      20_000,
-      'SessionEnd row and marker',
-    );
+    expect(await durableAfter(s, t0)).toBeLessThan(DURABLE_WITHIN_MS);
     await Bun.sleep(Math.max(0, 150 - (performance.now() - t0)));
     const holder = new Database(join(s.m.aiotHome, 'queue.db'));
     try {
@@ -218,12 +234,10 @@ maybe('SessionEnd with a large cold transcript, compiled binary', () => {
   for (const killAfterMarkerMs of [50, 150]) {
     it(`a hook killed ${killAfterMarkerMs} ms after its SessionEnd row and marker leaves a cursor that never runs ahead; reruns finish with no duplicates`, async () => {
       const s = setup();
+      const t0 = performance.now();
       const p = spawnHook(s, 'session-end', sessionEndPayload(s));
-      await until(
-        () => count(s.m, eventType('SessionEnd')) === 1 && existsSync(marker(s)),
-        20_000,
-        'SessionEnd row and marker',
-      );
+      // The row and marker must be durable promptly, not merely eventually.
+      expect(await durableAfter(s, t0)).toBeLessThan(DURABLE_WITHIN_MS);
       await Bun.sleep(killAfterMarkerMs);
       p.kill('SIGKILL');
       await p.exited;
