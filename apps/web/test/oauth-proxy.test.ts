@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { describe, expect, it } from 'vitest';
-
+import { buildOAuthCsp } from '../src/lib/security-headers';
 import { config, proxy } from '../src/proxy';
 
 const BASE = 'https://app.example.com';
@@ -35,7 +35,9 @@ describe('proxy and the OAuth trees', () => {
     ]) {
       expect(res.headers.get('cache-control')).toBe('no-store');
       expect(res.headers.get('x-frame-options')).toBe('DENY');
-      expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+      expect(res.headers.get('content-security-policy')).toBe(buildOAuthCsp());
+      expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
+      expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
       expect(res.headers.get('referrer-policy')).toBe('no-referrer');
     }
   });

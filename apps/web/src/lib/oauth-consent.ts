@@ -9,10 +9,12 @@
 import { canRequestGrants, isOrgAdmin, LEAD_ROLES } from '@ai-agents-observability/access';
 import type { OrgRole, PrismaClient } from '@ai-agents-observability/db';
 import {
+  classifyRedirect,
   constantTimeEqual,
   evaluateRememberedConsent,
   getRememberedConsent,
   type PendingRequest,
+  redirectDisplayHost,
   sanitizeClientName,
 } from '@ai-agents-observability/oauth';
 import { isStepUpScope, SCOPES, type Scope } from '@ai-agents-observability/schemas';
@@ -340,6 +342,33 @@ export function displayClientName(raw: string | null | undefined): string {
   return quoteUntrusted(sanitizeClientName(raw ?? ''), 100).value || 'Unnamed application';
 }
 
+const REDIRECT_KIND_LABELS = {
+  custom: 'a custom-scheme app (the code goes to whichever local app handles this scheme)',
+  https: 'a web page',
+  loopback: 'an app on this device (loopback)',
+} as const;
+
+/**
+ * "Where you will be sent" for the consent page: the destination as registered
+ * (verbatim for a custom scheme, host for web and loopback), cleaned and truncated
+ * head+tail like every other untrusted value, plus which kind of destination it is.
+ */
+export function describeRedirect(uri: string): {
+  kind: 'https' | 'loopback' | 'custom' | null;
+  kindLabel: string;
+  value: string;
+  truncated: boolean;
+} {
+  const kind = classifyRedirect(uri);
+  const q = quoteUntrusted(redirectDisplayHost(uri), MAX_ROW_VALUE_CHARS);
+  return {
+    kind,
+    kindLabel: kind ? REDIRECT_KIND_LABELS[kind] : 'an unrecognised destination',
+    truncated: q.truncated,
+    value: q.value,
+  };
+}
+
 function safeLabel(path: string[]): string {
   return path
     .join('.')
@@ -441,22 +470,18 @@ export async function denyConfirmation(
       if (res.count !== 1) {
         return false;
       }
-      // Same shape as packages/access `auditInTx` for a web row, plus the
-      // `audit_log_context` side row (client, tool, confirmation id) that
-      // `auditInTx` only writes for an mcp-channel principal (a web denial has no jti).
+      // The SAME shape as the approve row (packages/oauth `approveConfirmation` via
+      // `writeAudit`): context channel `MCP`, the client id, and the tool name in
+      // `justification`. Neither row records ip/user agent (approve does not), no
+      // `toolName` and no `requestId` (the confirmation id is not an audit request
+      // id). Both are therefore found by the same filters: action prefix
+      // `MCP_STEPUP_`, channel `MCP`, client id, justification = tool.
       await tx.auditLog.create({
         data: {
           action: 'MCP_STEPUP_DENIED',
           actorUserId: input.userId,
-          context: {
-            create: {
-              channel: 'WEB',
-              clientId: row.clientId,
-              requestId: row.id,
-              toolName: row.tool,
-            },
-          },
-          justification: `tier=${row.tier}`,
+          context: { create: { channel: 'MCP', clientId: row.clientId } },
+          justification: row.tool,
           targetUserId: input.userId,
         },
       });

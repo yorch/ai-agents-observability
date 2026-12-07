@@ -51,6 +51,7 @@ import { OAuthError } from '@ai-agents-observability/oauth';
 
 import { POST as approvePost } from '../src/app/oauth/approve/decision/route';
 import { POST as consentPost } from '../src/app/oauth/consent/decision/route';
+import { buildOAuthCsp } from '../src/lib/security-headers';
 
 function post(
   path: string,
@@ -120,7 +121,9 @@ describe('POST /oauth/consent/decision', () => {
     );
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.get('x-frame-options')).toBe('DENY');
-    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+    expect(res.headers.get('content-security-policy')).toBe(buildOAuthCsp());
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(res.headers.get('content-security-policy')).not.toContain('form-action');
     expect(res.headers.get('referrer-policy')).toBe('no-referrer');
     expect(mocks.approveAuthorizationRequest).toHaveBeenCalledWith(

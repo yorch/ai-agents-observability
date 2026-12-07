@@ -244,13 +244,13 @@ export function clientIp(
 
 export type ProxyCountCondition = 'xff_shorter_than_proxy_count' | 'xff_present_with_zero_proxies';
 
-const PROXY_WARN_INTERVAL_MS = 60_000;
+const PROXY_WARN_INTERVAL_MS = 15 * 60_000;
 
 /**
  * Operational hint only; it never changes `clientIp`'s answer. When
  * TRUSTED_PROXY_COUNT is > 0 and a request carries fewer X-Forwarded-For entries than
  * that (header missing or short), or it is 0 and the header is present, the configured
- * proxy count probably does not match the deployment. Logs at most once per minute per
+ * proxy count probably does not match the deployment. Logs at most once per 15 minutes per
  * condition, with the count and condition only: never an address or header content.
  */
 export class ProxyCountWatch {

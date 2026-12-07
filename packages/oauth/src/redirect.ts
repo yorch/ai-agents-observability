@@ -197,13 +197,17 @@ export function classifyRedirect(uri: string): RedirectKind | null {
   return p.ok ? p.kind : null;
 }
 
-/** What the consent page shows as "where you will be sent": host, or the scheme. */
+/**
+ * What the consent page shows as "where you will be sent": the host for a web page or
+ * loopback app, and for a custom scheme the registered URI VERBATIM. An opaque URI such
+ * as `vscode:x/cb` must never be shown as a reconstructed `vscode://x/cb`.
+ */
 export function redirectDisplayHost(uri: string): string {
   const p = parseRedirectUri(uri);
   if (!p.ok) {
     return '';
   }
-  return p.kind === 'custom' ? `${p.url.protocol}//${p.url.host}${p.url.pathname}` : p.url.host;
+  return p.kind === 'custom' ? p.normalized : p.url.host;
 }
 
 /** Append response/error parameters to a (previously matched) redirect URI. */

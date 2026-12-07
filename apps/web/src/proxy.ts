@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { COOKIE_ACCESS } from './lib/cookie-names';
+import { buildOAuthCsp } from './lib/security-headers';
 
 /**
  * Request header carrying the requested path + query to server components.
@@ -20,7 +21,9 @@ export const PATHNAME_HEADER = 'x-pathname';
  */
 export const OAUTH_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "frame-ancestors 'none'",
+  // The FULL global policy plus frame-ancestors 'none': this header replaces the
+  // next.config one, so anything less would drop the global directives (M3).
+  'Content-Security-Policy': buildOAuthCsp(),
   Pragma: 'no-cache',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',

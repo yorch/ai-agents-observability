@@ -178,6 +178,20 @@ describe('helpers', () => {
     expect(redirectDisplayHost('cursor://x/y')).toBe('cursor://x/y');
   });
 
+  it.each([
+    [
+      'cursor://anysphere.cursor-retrieval/oauth/cb',
+      'cursor://anysphere.cursor-retrieval/oauth/cb',
+    ],
+    ['cursor://callback', 'cursor://callback'],
+    ['vscode:x/cb', 'vscode:x/cb'],
+    ['vscode:anthropic.claude-code/cb', 'vscode:anthropic.claude-code/cb'],
+    ['com.example.app:/oauth2/cb', 'com.example.app:/oauth2/cb'],
+    ['com.example.app://auth/cb', 'com.example.app://auth/cb'],
+  ])('shows a custom-scheme redirect verbatim: %s', (uri, shown) => {
+    expect(redirectDisplayHost(uri)).toBe(shown);
+  });
+
   it('builds response URLs, appending to an existing query', () => {
     const u = new URL(
       buildRedirectUrl('https://a.example.com/cb?keep=1', {

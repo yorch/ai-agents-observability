@@ -7,6 +7,7 @@ import {
   confirmationStatus,
   consentPath,
   denyConfirmation,
+  describeRedirect,
   displayClientName,
   grantableScopes,
   groupConnections,
@@ -326,16 +327,11 @@ describe('denyConfirmation', () => {
     expect(data).toMatchObject({
       action: 'MCP_STEPUP_DENIED',
       actorUserId: 'u1',
-      context: {
-        create: {
-          channel: 'WEB',
-          clientId: 'client-1',
-          requestId: ID,
-          toolName: 'admin_set_retention',
-        },
-      },
-      justification: 'tier=2',
+      // identical shape to the approve row: channel MCP, client id, tool in justification
+      context: { create: { channel: 'MCP', clientId: 'client-1' } },
+      justification: 'admin_set_retention',
     });
+    expect(JSON.stringify(data)).not.toMatch(/requestId|toolName/);
     // ids only: no arguments, summary or nonce anywhere in the row
     expect(JSON.stringify(data)).not.toMatch(/never-recorded|nonce-1/);
     const again = dbWith(row({ approvalNonce: null, consumedAt: now }));
@@ -558,5 +554,46 @@ describe('groupConnections', () => {
     expect(out.map((c) => c.clientName)).toEqual(['Alpha', 'Beta', 'Unknown client']);
     expect(out[0]?.scopes).toEqual(['me:read', 'me:privacy']);
     expect(out[0]?.lastUsedAt).toEqual(t('2026-03-01'));
+  });
+});
+
+describe('describeRedirect (consent page destination)', () => {
+  it.each([
+    [
+      'cursor://anysphere.cursor-retrieval/oauth/cb',
+      'cursor://anysphere.cursor-retrieval/oauth/cb',
+      'custom',
+    ],
+    ['cursor://callback', 'cursor://callback', 'custom'],
+    ['vscode:x/cb', 'vscode:x/cb', 'custom'],
+    ['com.example.app:/oauth2/cb', 'com.example.app:/oauth2/cb', 'custom'],
+    ['com.example.app://auth/cb', 'com.example.app://auth/cb', 'custom'],
+    ['https://app.example.com/cb', 'app.example.com', 'https'],
+    ['http://127.0.0.1:8123/cb', '127.0.0.1:8123', 'loopback'],
+  ])('%s is shown as %s (%s)', (uri, shown, kind) => {
+    const d = describeRedirect(uri);
+    expect(d.value).toBe(shown);
+    expect(d.kind).toBe(kind);
+    expect(d.truncated).toBe(false);
+    expect(d.kindLabel.length).toBeGreaterThan(0);
+  });
+
+  it('never invents an authority for an opaque custom URI', () => {
+    expect(describeRedirect('vscode:x/cb').value).not.toContain('//');
+  });
+
+  it('truncates a long custom redirect keeping head and tail', () => {
+    const uri = `com.example.app://host/${'a'.repeat(300)}END`;
+    const d = describeRedirect(uri);
+    expect(d.truncated).toBe(true);
+    expect(d.value.startsWith('com.example.app://host/')).toBe(true);
+    expect(d.value.endsWith('END')).toBe(true);
+    expect([...d.value].length).toBeLessThanOrEqual(120);
+  });
+
+  it('labels an unparseable value rather than echoing a guess', () => {
+    const d = describeRedirect('javascript:alert(1)');
+    expect(d.kind).toBeNull();
+    expect(d.value).toBe('');
   });
 });
