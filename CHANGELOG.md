@@ -6,6 +6,17 @@ The format is based on [Conventional Commits](https://conventionalcommits.org/)
 and generated automatically by `scripts/prepare-release.sh` as part of the
 release workflow (`.github/workflows/release.yml`).
 
+## v3.3.0 (2026-12-07)
+
+### Features
+
+- deploy: adopt the workspace env toolset for production env files (#295)
+
+### Bug Fixes
+
+- close the P16-005 follow-ups (hook drop counter, IPv6 limits, webhook pinning, step-up alerts) (#298)
+- harden the MCP follow-ups and stop the hook losing events under contention (#297)
+
 ## v3.2.0 (2026-11-29)
 
 ### Features
