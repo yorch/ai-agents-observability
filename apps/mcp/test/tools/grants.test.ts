@@ -93,7 +93,7 @@ describe('grants_request (tier 1, pending only)', () => {
     expect(r.h.db.rows('accessGrant')).toHaveLength(0);
   });
 
-  it('validates the scope/target pairing and that the target exists', async () => {
+  it('validates the scope/target pairing', async () => {
     const r = await ready({ role: 'ORG_ADMIN' });
     const mismatched = await callTool(r, 'grants_request', {
       confirm: false,
@@ -103,14 +103,6 @@ describe('grants_request (tier 1, pending only)', () => {
     });
     expect(code(mismatched)).toBe('invalid_input');
 
-    const missing = await callTool(r, 'grants_request', {
-      confirm: false,
-      justification: 'reason',
-      scope: 'SINGLE_SESSION',
-      target_session_id: SESSION_A,
-    });
-    expect(code(missing)).toBe('not_found');
-
     const malformed = await callTool(r, 'grants_request', {
       confirm: false,
       justification: 'reason',
@@ -118,6 +110,60 @@ describe('grants_request (tier 1, pending only)', () => {
       target_user_id: 'not-a-uuid',
     });
     expect(code(malformed)).toBe('invalid_input');
+  });
+
+  it('is not an existence oracle: existing and missing targets behave identically', async () => {
+    const r = await ready({ role: 'ORG_ADMIN' });
+    r.h.addUser(USER_B);
+    const MISSING_USER = '00000000-0000-4000-8000-0000000000ee';
+    const one = (target: string) => ({
+      justification: 'investigation',
+      scope: 'USER_SESSIONS',
+      target_user_id: target,
+    });
+    const shape = (p: Record<string, unknown>) => {
+      const {
+        confirm_token: _t,
+        expires_at: _e,
+        approval_url: _a,
+        ...rest
+      } = p as {
+        confirm_token?: unknown;
+        expires_at?: unknown;
+        approval_url?: unknown;
+      };
+      return JSON.stringify(rest).replaceAll(USER_B, 'T').replaceAll(MISSING_USER, 'T');
+    };
+    const pExisting = await preview(r, 'grants_request', one(USER_B));
+    const pMissing = await preview(r, 'grants_request', one(MISSING_USER));
+    expect(shape(pMissing)).toBe(shape(pExisting));
+
+    const done = await apply(r, 'grants_request', one(MISSING_USER), pMissing.confirm_token);
+    expect(done.isError).toBe(false);
+    const doneExisting = await apply(r, 'grants_request', one(USER_B), pExisting.confirm_token);
+    expect(doneExisting.isError).toBe(false);
+    expect(r.h.db.rows('accessGrant')).toHaveLength(2);
+  });
+
+  it('does not read the session or user tables for the target', async () => {
+    const r = await ready({ role: 'ORG_ADMIN' });
+    const reads: string[] = [];
+    for (const name of ['session']) {
+      Object.defineProperty(r.h.db, name, {
+        configurable: true,
+        get: () => {
+          reads.push(name);
+          return { findFirst: async () => null };
+        },
+      });
+    }
+    const p = await preview(r, 'grants_request', {
+      justification: 'investigation',
+      scope: 'SINGLE_SESSION',
+      target_session_id: SESSION_A,
+    });
+    expect(p.confirm_token).toBeTruthy();
+    expect(reads).toEqual([]);
   });
 });
 

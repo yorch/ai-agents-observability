@@ -8,6 +8,7 @@ import { ORG_TOOLS } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tools } from '../../src/tools/org';
+import { resetTranscriptSearchCaps } from '../../src/tools/org/sessions';
 import type { McpHarness } from '../server/harness';
 import {
   callAs,
@@ -268,6 +269,94 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
     });
     expect(code(res)).toBe('audit_unavailable');
     expect(res.raw).not.toContain('Ignore previous');
+  });
+
+  describe('durable daily cap (counted from the audit log, not process memory)', () => {
+    /** Seed `n` prior calls; `rowsPerCall` rows share one request id. */
+    const seedCalls = async (n: number, rowsPerCall = 1, ageMs = 60_000) => {
+      for (let i = 0; i < n; i += 1) {
+        for (let r = 0; r < rowsPerCall; r += 1) {
+          await h.db.auditLog.create({
+            data: {
+              action: 'VIEW_TRANSCRIPT',
+              actorUserId: IDS.adminUser,
+              context: {
+                create: {
+                  channel: 'MCP',
+                  clientId: 'c',
+                  requestId: `req-${i}`,
+                  tokenJti: 'j',
+                  toolName: 'org_search_transcripts',
+                },
+              },
+              ts: new Date(h.clock.now.getTime() - ageMs),
+            },
+          });
+        }
+      }
+    };
+    const search = () =>
+      callAs(h, IDS.adminUser, SCOPES, 'org_search_transcripts', { query: 'secret' });
+
+    beforeEach(() => {
+      O.searchTranscripts.mockResolvedValue([]);
+    });
+
+    it('refuses the 201st call in 24 h and allows the 200th', async () => {
+      await seedCalls(199);
+      expect((await search()).isError).toBe(false);
+      const res = await search();
+      expect(code(res)).toBe('rate_limited');
+    });
+
+    it('counts calls, not rows: many rows with one request id are one call', async () => {
+      await seedCalls(150, 3);
+      expect((await search()).isError).toBe(false);
+    });
+
+    it('ignores calls older than 24 h', async () => {
+      await seedCalls(250, 1, 25 * 3_600_000);
+      expect((await search()).isError).toBe(false);
+    });
+
+    it('survives a restart: nothing but the audit log carries the count', async () => {
+      await seedCalls(200);
+      resetTranscriptSearchCaps();
+      expect(code(await search())).toBe('rate_limited');
+    });
+
+    it('counts a repeat of already-audited sessions on one token (no dedupe for this tool)', async () => {
+      world.sessions.push(sessionRow({ sessionId: IDS.sessionA }));
+      O.searchTranscripts.mockResolvedValue([hit(IDS.sessionA)]);
+      const { sessionId, token } = await session(h, IDS.adminUser, SCOPES);
+      await h.call(token, sessionId, 'org_search_transcripts', { query: 'a' });
+      await h.call(token, sessionId, 'org_search_transcripts', { query: 'b' });
+      const ids = new Set(
+        h.db.auditContexts
+          .filter((c) => c.toolName === 'org_search_transcripts')
+          .map((c) => c.requestId),
+      );
+      expect(h.db.audits('VIEW_TRANSCRIPT')).toHaveLength(2);
+      expect(ids.size).toBe(2);
+    });
+
+    it('fails closed when the count cannot be read', async () => {
+      const raw = h.db as unknown as { $queryRaw: (...a: unknown[]) => Promise<unknown> };
+      const original = raw.$queryRaw;
+      raw.$queryRaw = async (strings: unknown, ...v: unknown[]) => {
+        if ((strings as string[]).join('?').includes('FROM audit_log a')) {
+          throw new Error('db down');
+        }
+        return original(strings, ...v);
+      };
+      try {
+        const res = await search();
+        expect(code(res)).toBe('audit_unavailable');
+        expect(O.searchTranscripts).not.toHaveBeenCalled();
+      } finally {
+        raw.$queryRaw = original;
+      }
+    });
   });
 
   it('needs org:sessions in the token (tier 2)', async () => {

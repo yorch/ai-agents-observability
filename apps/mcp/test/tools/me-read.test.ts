@@ -731,6 +731,23 @@ describe('me_get_audit_log', () => {
     fx.audit.push({ row: auditRow(99), targetUserId: USER_B });
   });
 
+  it('returns system-written rows (no actor) with actor null, still scoped to the caller', async () => {
+    fx.audit.push({
+      row: auditRow(6, { actorDisplayName: null, actorUserId: null, via: null }),
+      targetUserId: USER_A,
+    });
+    const a = await setup(USER_A);
+    const res = await a.h.call(a.token, a.sessionId, 'me_get_audit_log', { limit: 50 });
+    expect(res.isError, res.text).toBe(false);
+    const items = field<{ id: string; actor: { user_id: string } | null }[]>(res, 'items');
+    expect(items.map((i) => i.id)).toEqual(['1', '2', '3', '4', '5', '6']);
+    expect(items[5]?.actor).toBeNull();
+    expect(items[0]?.actor?.user_id).toBe(OTHER_ACTOR);
+    const b = await setup(USER_B);
+    const other = await b.h.call(b.token, b.sessionId, 'me_get_audit_log', {});
+    expect(field<{ id: string }[]>(other, 'items').map((i) => i.id)).toEqual(['99']);
+  });
+
   it("returns only rows about the caller, with the actor's id and the client as untrusted", async () => {
     const a = await setup(USER_A);
     const res = await a.h.call(a.token, a.sessionId, 'me_get_audit_log', { limit: 50 });

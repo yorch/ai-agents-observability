@@ -106,12 +106,21 @@ export const sessionFilterFields = {
 // ── Output fragments ─────────────────────────────────────────────────────────
 
 /**
- * A cell in a generic table panel. `labelString` stays because handlers put enum and
- * status values straight into cells; it is now content-checked (no control or bidi
- * characters), and `toCell` wraps every query string as untrusted (review F9; removing it
- * outright is deferred: it needs every handler's cells audited).
+ * A cell in a generic table panel. Strict (review F9, REVIEW-final m6): a string cell is
+ * an ISO date (`isoDateTime`), or an identifier-shaped value (`idString`: uuid, bigint id,
+ * enum member, `HH:MM`), or recorded text wrapped in `untrusted()`. There is no free-text
+ * `labelString` any more: a plain string with a space, quote, newline or non-ASCII fails
+ * the output parse instead of reaching the model unfenced. Handlers wrap anything else with
+ * `asUntrusted` (`toCell` in tools/org/shared.ts does so for every query string).
  */
-export const Cell = z.union([z.number(), z.boolean(), z.null(), labelString(), untrusted()]);
+export const Cell = z.union([
+  z.number(),
+  z.boolean(),
+  z.null(),
+  isoDateTime(),
+  idString(),
+  untrusted(),
+]);
 
 export const PanelColumn = z.object({
   key: labelString(),

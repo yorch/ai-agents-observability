@@ -202,7 +202,8 @@ export const meGetAuditLog = read({
   output: pageOf(
     z.object({
       action: labelString(),
-      actor: z.object({ display_name: untrustedOrNull(), user_id: idString() }),
+      // null for a system-written row (no actor recorded), as the web audit page shows it.
+      actor: z.object({ display_name: untrustedOrNull(), user_id: idString() }).nullable(),
       at: isoDateTime(),
       id: idString(),
       justification: untrustedOrNull(),
