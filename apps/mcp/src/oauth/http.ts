@@ -1,7 +1,7 @@
 import { OAuthError } from '@ai-agents-observability/oauth';
 import type { Context, MiddlewareHandler } from 'hono';
 
-import { clientIp, proxyCountWatch, type RateRule } from '../lib/rate-limit';
+import { clientIp, consumeIp, proxyCountWatch, type RateRule } from '../lib/rate-limit';
 import type { OAuthDeps } from './deps';
 
 /** Body caps. Registration JSON and token forms are tiny; anything bigger is hostile. */
@@ -126,6 +126,27 @@ export function limitOrResponse(
   rule: RateRule,
 ): Response | null {
   const d = deps.limiter.consume(key, rule);
+  return d.allowed ? null : tooManyRequests(c, d.retryAfterS);
+}
+
+/**
+ * Per-IP variant of `limitOrResponse`: charges the client's /64 (or IPv4) bucket and,
+ * for IPv6, the enclosing /48 ceiling. `ip` is the key from `requestIp`.
+ */
+export function limitIpOrResponse(
+  c: Context,
+  deps: OAuthDeps,
+  prefix: string,
+  ip: string,
+  rule: RateRule,
+): Response | null {
+  const d = consumeIp(
+    deps.limiter,
+    prefix,
+    ip,
+    rule,
+    deps.config.mcp_rate_ipv6_prefix_ceiling_multiplier,
+  );
   return d.allowed ? null : tooManyRequests(c, d.retryAfterS);
 }
 

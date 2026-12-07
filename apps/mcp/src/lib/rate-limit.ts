@@ -177,12 +177,13 @@ function expandIpv6(ip: string): number[] | null {
 }
 
 /**
- * Collapse an IP to the unit a limit should apply to: IPv4 as is, IPv4-mapped
- * IPv6 as the IPv4 address, other IPv6 as its /48. A single subscriber commonly
- * owns a /64, and a site commonly owns a /48 (65 536 /64s), so keying on anything
- * finer lets one party rotate addresses for fresh budgets. The cost is that
- * unrelated tenants of one /48 share a budget; that is the intended trade for the
- * unauthenticated surfaces (register, token, failed-auth), never per-user budgets.
+ * Collapse an IP to the unit a per-IP limit applies to: IPv4 as is, IPv4-mapped
+ * IPv6 as the IPv4 address, other IPv6 as its /64 (`2001:db8:1:2::/64`). A /64 is
+ * what one subscriber or host normally owns, so each gets its own normal budget.
+ *
+ * A /64 key alone is not enough: a site owns a /48 (65 536 /64s) and could rotate
+ * /64s for fresh budgets. `ipBudgets` therefore pairs a /64 key with its enclosing
+ * /48 as a second, larger bucket; see `consumeIp`.
  */
 export function ipRateKey(ip: string): string {
   if (isIP(ip) === 4) {
@@ -197,9 +198,107 @@ export function ipRateKey(ip: string): string {
     return `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`;
   }
   return `${h
-    .slice(0, 3)
+    .slice(0, 4)
     .map((n) => n.toString(16))
-    .join(':')}::/48`;
+    .join(':')}::/64`;
+}
+
+const V6_64_KEY = /^([0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/;
+
+/** The enclosing /48 key of a /64 key from `ipRateKey`; null for IPv4 and anything else. */
+export function ipCeilingKey(ipKey: string): string | null {
+  const m = V6_64_KEY.exec(ipKey);
+  return m ? `${m[1]}::/48` : null;
+}
+
+/** Default size of a /48 ceiling relative to the per-/64 limit (config can override). */
+export const DEFAULT_IPV6_CEILING_MULTIPLIER = 8;
+
+type IpBudget = { key: string; rule: RateRule };
+
+/**
+ * The buckets one request from `ipKey` must fit in: its own (/64 or IPv4) bucket
+ * under `rule`, and for IPv6 also the enclosing /48 bucket under `rule.limit *
+ * multiplier`. Same window, so both refill on the same clock.
+ */
+function ipBudgets(prefix: string, ipKey: string, rule: RateRule, multiplier: number): IpBudget[] {
+  const budgets: IpBudget[] = [{ key: `${prefix}${ipKey}`, rule }];
+  const ceiling = ipCeilingKey(ipKey);
+  if (ceiling) {
+    const limit = Math.max(rule.limit, Math.ceil(rule.limit * multiplier));
+    budgets.push({ key: `${prefix}${ceiling}`, rule: { limit, windowMs: rule.windowMs } });
+  }
+  return budgets;
+}
+
+function firstDenied(limiter: RateLimiter, budgets: IpBudget[]): RateDecision | null {
+  let denied: RateDecision | null = null;
+  for (const b of budgets) {
+    const d = limiter.peek(b.key, b.rule);
+    if (!d.allowed && (!denied || d.retryAfterS > denied.retryAfterS)) {
+      denied = d;
+    }
+  }
+  return denied;
+}
+
+/**
+ * Would a request from `ipKey` fit its /64 and /48 budgets? Spends nothing. The
+ * decision carries the longer retry-after when both are exhausted.
+ */
+export function peekIp(
+  limiter: RateLimiter,
+  prefix: string,
+  ipKey: string,
+  rule: RateRule,
+  multiplier: number,
+): RateDecision {
+  return (
+    firstDenied(limiter, ipBudgets(prefix, ipKey, rule, multiplier)) ?? {
+      allowed: true,
+      retryAfterS: 0,
+    }
+  );
+}
+
+/**
+ * Charge both the per-/64 (or IPv4) bucket and the /48 ceiling, or neither. Either
+ * being exhausted denies the request. Checking both BEFORE spending either is what
+ * keeps the ceiling honest: a /64 that is over its own budget is refused without
+ * touching the /48, so a single /64 can take at most its own `limit` per window
+ * out of the ceiling (1/multiplier of it) and cannot starve its neighbours faster
+ * than its own budget allows. An attacker rotating /64s inside one /48 gets a fresh
+ * /64 budget each time but is still capped by the ceiling.
+ */
+export function consumeIp(
+  limiter: RateLimiter,
+  prefix: string,
+  ipKey: string,
+  rule: RateRule,
+  multiplier: number,
+): RateDecision {
+  const budgets = ipBudgets(prefix, ipKey, rule, multiplier);
+  const denied = firstDenied(limiter, budgets);
+  if (denied) {
+    return denied;
+  }
+  for (const b of budgets) {
+    limiter.consume(b.key, b.rule);
+  }
+  return { allowed: true, retryAfterS: 0 };
+}
+
+/** Spend both buckets unconditionally (a failure that was admitted by `peekIp`). */
+export function chargeIp(
+  limiter: RateLimiter,
+  prefix: string,
+  ipKey: string,
+  rule: RateRule,
+  multiplier: number,
+): void {
+  for (const b of ipBudgets(prefix, ipKey, rule, multiplier)) {
+    limiter.consume(b.key, b.rule);
+  }
 }
 
 export const UNKNOWN_IP = 'unknown';

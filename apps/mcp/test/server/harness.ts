@@ -27,6 +27,7 @@ export function baseConfig(over: Partial<McpConfig> = {}): McpConfig {
     mcp_hmac_key: 'k'.repeat(40),
     mcp_public_url: ISSUER,
     mcp_rate_initialize_per_min_user: 20,
+    mcp_rate_ipv6_prefix_ceiling_multiplier: 8,
     mcp_rate_protocol_per_min_user: 600,
     mcp_rate_tool_calls_per_min_user: 120,
     mcp_rate_tool_expensive_per_min_user: 20,

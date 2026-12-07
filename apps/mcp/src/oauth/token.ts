@@ -7,9 +7,12 @@ import {
 } from '@ai-agents-observability/oauth';
 import { Hono } from 'hono';
 
+import { chargeIp, peekIp } from '../lib/rate-limit';
+
 import { issuerOf, type OAuthDeps, resourceOf } from './deps';
 import {
   allowListCors,
+  limitIpOrResponse,
   limitOrResponse,
   MINUTE_MS,
   NO_STORE_HEADERS,
@@ -48,7 +51,7 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     const deps = await getDeps();
     const ip = requestIp(c, deps);
 
-    const ipLimited = limitOrResponse(c, deps, `token:ip:${ip}`, {
+    const ipLimited = limitIpOrResponse(c, deps, 'token:ip:', ip, {
       limit: deps.config.mcp_rate_token_per_min_ip,
       windowMs: MINUTE_MS,
     });
@@ -78,7 +81,6 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
       limit: deps.config.mcp_rate_token_failures_per_15min,
       windowMs: FAILURE_WINDOW_MS,
     };
-    const failIpKey = `token:fail-ip:${ip}`;
     const failIpRule = {
       limit: deps.config.mcp_rate_token_failures_per_15min_ip,
       windowMs: FAILURE_WINDOW_MS,
@@ -97,7 +99,8 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
       deps.logger.warn({ client_id: clientKey, ip }, 'mcp.oauth.token_failures_limited');
       return tooManyRequests(c, failPeek.retryAfterS);
     }
-    const failIpPeek = deps.limiter.peek(failIpKey, failIpRule);
+    const ceilingMultiplier = deps.config.mcp_rate_ipv6_prefix_ceiling_multiplier;
+    const failIpPeek = peekIp(deps.limiter, 'token:fail-ip:', ip, failIpRule, ceilingMultiplier);
     if (!failIpPeek.allowed) {
       deps.logger.warn({ ip }, 'mcp.oauth.token_failures_limited_ip');
       return tooManyRequests(c, failIpPeek.retryAfterS);
@@ -105,7 +108,7 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
 
     const fail = (err: OAuthError): Response => {
       deps.limiter.consume(failKey, failRule);
-      deps.limiter.consume(failIpKey, failIpRule);
+      chargeIp(deps.limiter, 'token:fail-ip:', ip, failIpRule, ceilingMultiplier);
       deps.logger.info(
         { client_id: clientKey, error: err.code, grant_type: p.get('grant_type') ?? null },
         'mcp.oauth.token_error',

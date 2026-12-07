@@ -232,7 +232,7 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 ## Limits and performance
 
 - Rate limiter: in-process token bucket (`src/lib/rate-limit.ts`), bounded map, keyed so
-  one party cannot spend another's budget. Per-process only, so it resets on restart; a
+  one party cannot spend another's budget. Per-process only, so it resets on restart (accepted for the single replica; reasoning and revisit triggers in `docs/deploy/mcp.md`); a
   Postgres-backed implementation can slot in behind the `RateLimiter` interface.
 - **Durable caps are the exception, and they count audit rows, not memory.** Two limits
   survive a restart and hold exactly under concurrency:
@@ -248,7 +248,7 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 - **Request ids are server-minted** for every request (`src/lib/request-meta.ts`). A caller's
   `X-Request-Id` is never stored in audit rows, used for dedupe or counted. It is kept only as
   `client_request_id` in logs, and only when it matches `[A-Za-z0-9._-]{8,64}`.
-- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /48 (IPv4-mapped addresses by their IPv4), so one /48 shares one unauthenticated budget. A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; at most once every 15 minutes per condition, no addresses); derivation is unchanged.
+- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /64 (IPv4-mapped addresses by their IPv4), and the enclosing /48 has a ceiling of `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` (default 8) times the per-/64 budget. Use `consumeIp`/`peekIp`/`chargeIp` for per-IP limits, never a bare `limiter.consume` on the IP key: they check both buckets before spending either, so a /64 over its own budget never drains the ceiling. Per-user and (client, IP) keys stay single-bucket. A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; at most once every 15 minutes per condition, no addresses); derivation is unchanged.
 - Defaults (all env-overridable, see `src/config.ts`): OAuth register 10/h/IP; authorize
   60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min per (IP, client_id) plus a
   200/15 min per-IP ceiling (`MCP_RATE_TOKEN_FAILURES_PER_15MIN[_IP]`; NAT friendly); unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls

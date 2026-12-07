@@ -37,11 +37,11 @@ in [`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md) section 11.
 - [ ] **Step-up audit context.** Decide whether approve and deny rows should carry the IP and
       user agent (`denyConfirmation` and the approve path in `apps/web/src/lib/oauth-consent.ts`
       currently record neither). If yes, add them and cover with a test; if no, record why.
-- [ ] **Durable general rate limits (or a documented decision not to).** The per-IP and
+- [x] **Durable general rate limits (or a documented decision not to).** The per-IP and
       per-user limiters in `apps/mcp/src/lib/rate-limit.ts` reset on restart and are per
       process. Either move them behind a durable `RateLimiter` implementation, or record in
       `docs/deploy/mcp.md` that the single replica and its restart behaviour are accepted.
-- [ ] **IPv6 /48 shared budgets.** Decide whether the /48 key for unauthenticated surfaces
+- [x] **IPv6 /48 shared budgets.** Decide whether the /48 key for unauthenticated surfaces
       (`ipRateKey` in `apps/mcp/src/lib/rate-limit.ts`) should change, for example to /56 or
       per-address with a /48 ceiling, and measure the lockout risk. Update the README limitation
       to match the decision.
@@ -55,7 +55,7 @@ in [`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md) section 11.
 - [ ] **Hook end-to-end suite stability.** `apps/hook/src/session-end.e2e.test.ts` is slow and
       can be flaky on small shared machines. Either stabilise it (CPU-starved runs in CI) or
       split the contention cases into a documented, separately run suite.
-- [ ] **Consent screen wording.** The consent screen shows only the host for `https` and
+- [x] **Consent screen wording.** The consent screen shows only the host for `https` and
       loopback redirects (`redirectDisplayHost` in `packages/oauth/src/redirect.ts`). Decide
       whether the path should be shown, and update `docs/mcp/README.md` and DESIGN section 11
       to match.

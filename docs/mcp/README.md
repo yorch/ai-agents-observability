@@ -203,9 +203,26 @@ These are the gaps we know about today. Each is also an acceptance item in
   clients reconnect and start a new session. Pending approvals and the durable caps (the
   transcript-search daily cap and the display-name limit) survive a restart, because they are
   counted from the database.
-- **IPv6 limits are shared across a /48.** Unauthenticated limits (registration, token
-  requests, failed sign-ins) count an IPv6 client by its /48. Unrelated users of one /48 can
-  therefore share a budget and lock each other out of those endpoints.
+- **IPv6 limits are per /64 with a /48 ceiling.** Unauthenticated limits (registration,
+  authorize, token requests, failed sign-ins) give each IPv6 /64 its own normal budget. The
+  enclosing /48 also has a ceiling of 8 times that budget (`MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER`).
+  A client rotating /64s inside one /48 is stopped at the ceiling, and a single /64 can take at
+  most its own budget from it. The residual risk: eight or more abusive /64s in one /48 can
+  exhaust the ceiling and lock the rest of that /48 out of those endpoints until it refills.
+  IPv4-mapped IPv6 clients are keyed by their IPv4 address.
+- **Consent screen shows the host, not the full URL (decision: keep).** For `https` and
+  loopback redirects the screen shows only the host (`redirectDisplayHost`). The path is
+  attacker-chosen text that adds little a person can judge, while the host is what identifies
+  the app; the redirect still has to match a registered URI exactly. Custom schemes show the
+  full URI.
+- **Dotless editor schemes stay allowed (decision: keep).** `cursor`, `vscode` and
+  `vscode-insiders` are accepted as redirect schemes although they are not reverse-DNS. Any
+  local app can register one of these schemes on a device, and registration is dynamic and
+  unauthenticated, so a malicious local app could register a client that redirects to
+  `cursor://` and ask you to approve it. We accept this because the supported editors use
+  these schemes and cannot use another. The mitigation is the consent screen: every non-https
+  redirect needs an explicit, always-visible approval and remembered consent never skips it.
+  The set is closed; adding a scheme is a code change in `packages/oauth/src/redirect.ts`.
 - **Step-up approve and deny rows carry no IP or user agent.** The `MCP_STEPUP_*` audit rows
   record the tool, the client and the time. No alert rule reads `MCP_STEPUP_DENIED` yet, so a
   burst of denials raises no alarm by itself.

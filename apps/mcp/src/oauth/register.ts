@@ -6,7 +6,7 @@ import {
   allowListCors,
   BodyTooLargeError,
   HOUR_MS,
-  limitOrResponse,
+  limitIpOrResponse,
   MAX_JSON_BYTES,
   mediaType,
   oauthJsonError,
@@ -31,7 +31,7 @@ export function registerRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     const deps = await getDeps();
     const ip = requestIp(c, deps);
 
-    const limited = limitOrResponse(c, deps, `register:ip:${ip}`, {
+    const limited = limitIpOrResponse(c, deps, 'register:ip:', ip, {
       limit: deps.config.mcp_rate_register_per_hour_ip,
       windowMs: HOUR_MS,
     });

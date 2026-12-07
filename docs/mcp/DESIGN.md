@@ -844,7 +844,7 @@ difference is listed in 11.3, and the code is the authority. The original text i
   actor is null where the actor is gone.
 - **OAuth limits.** A (user, client) pair may hold at most 10 live refresh families. A mint
   that would exceed this revokes the least recently rotated families (`family_cap`), in the
-  mint transaction. IPv6 rate-limit keys use the /48. `ProxyCountWatch` logs at most once per
+  mint transaction. IPv6 rate-limit keys use the /64, with a /48 ceiling. `ProxyCountWatch` logs at most once per
   15 minutes per condition.
 - **Redirect rules.** Custom schemes must be reverse-DNS private-use schemes or one of three
   closed editor schemes (`cursor`, `vscode`, `vscode-insiders`). `localhost` stays rejected.
@@ -900,7 +900,15 @@ and as acceptance items in [`tasks/P16-005-mcp-followups-and-known-gaps.md`](../
 In short:
 
 - One replica; general limits and sessions are in memory and reset on restart.
-- IPv6 unauthenticated limits are shared per /48.
+- IPv6 unauthenticated limits are per /64 with a larger /48 ceiling (default 8x,
+  `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER`); both buckets are charged and either one exhausted
+  returns 429. Eight or more abusive /64s in one /48 can still lock the rest of it out.
+- The consent screen shows only the host for `https` and loopback redirects. Decision: keep.
+  The path is client-chosen and the redirect must match a registered URI exactly.
+- Dotless `cursor`, `vscode` and `vscode-insiders` redirect schemes stay allowed. Decision:
+  keep. Registration is dynamic, so a local app that claims one of these schemes can register
+  a client and ask for approval; the always-visible consent for non-https redirects is the
+  only mitigation, and it relies on the user reading the client name.
 - Step-up approval and denial rows record no IP or user agent, and no alert rule reads
   `MCP_STEPUP_DENIED`.
 - DNS rebinding window on alert webhook delivery (Bun cannot pin the connection).

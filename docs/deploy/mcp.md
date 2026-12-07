@@ -75,6 +75,37 @@ two durable exceptions are not knobs here: the transcript-search daily cap (200 
 per 24 h) and the display-name limit (5 changes per user per 24 h, MCP only) count audit rows
 in the database and survive restarts.
 
+**Decision: the general limiters stay per-process and reset on restart.** The per-IP limits
+(register, authorize, token, revoke, failed `/mcp` authentications) and the per-user limits
+(protocol, initialize, tool-call classes, transcript bytes) live in `InMemoryRateLimiter`. This is
+accepted, not an oversight:
+
+- The server is a single replica (helm `Recreate`), so there is no second process whose
+  counters could disagree. A durable store would buy nothing across replicas, because there
+  are none.
+- A restart only gives a key a fresh bucket; it can never lock anyone out. The worst case is
+  that an abuser's spent budget is forgotten once per deploy or crash, which is bounded by how
+  often the pod restarts, not by anything the abuser controls.
+- The limits that must hold exactly (transcript search per day, display-name changes) are
+  already durable, counted from audit rows. Everything left is abuse throttling on endpoints
+  that are also protected by authentication, PKCE, single-use codes and strict refresh rotation.
+- A Postgres-backed limiter would put a write on every unauthenticated request, which is the
+  traffic the limiter exists to absorb.
+
+Revisit if any of these change: the server runs more than one replica; restarts become frequent
+enough that an abuser can reliably outlast a budget (watch the `mcp.oauth.*_rate_limited` and
+`mcp.protocol_rate_limited` log lines for bursts that straddle restarts); or a limit becomes a
+billing or compliance control rather than abuse throttling. The `RateLimiter` interface
+(`apps/mcp/src/lib/rate-limit.ts`) is the seam for a durable implementation.
+
+**IPv6 clients.** Unauthenticated per-IP limits key an IPv6 client by its /64, so each /64 gets
+the normal budget above. The enclosing /48 additionally gets a ceiling of
+`MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` times that budget (default 8), which bounds a client
+that rotates /64s inside one site allocation. A request must fit both buckets, and either being
+exhausted returns 429. IPv4 and IPv4-mapped IPv6 clients are keyed by their IPv4 address with
+no ceiling. Raise the multiplier if a carrier or campus /48 with many legitimate users hits the
+ceiling; lowering it to `1` makes the whole /48 share one /64-sized budget.
+
 | Variable | Default |
 |---|---|
 | `MCP_RATE_REGISTER_PER_HOUR_IP` | 10 |
@@ -84,6 +115,7 @@ in the database and survive restarts.
 | `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (failed token requests, keyed on IP and client) |
 | `MCP_RATE_TOKEN_FAILURES_PER_15MIN_IP` | 200 (failed token requests, per IP ceiling across all clients) |
 | `MCP_RATE_UNAUTH_MCP_PER_MIN_IP` | 60 (failed authentications only) |
+| `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` | 8 (see below) |
 | `MCP_RATE_PROTOCOL_PER_MIN_USER` | 600 |
 | `MCP_RATE_INITIALIZE_PER_MIN_USER` | 20 |
 | `MCP_RATE_TOOL_CALLS_PER_MIN_USER` | 120 |

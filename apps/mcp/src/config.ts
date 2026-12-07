@@ -73,9 +73,11 @@ const ConfigSchema = z.object({
   // Clients compare these byte-for-byte, so no trailing slash is allowed.
   mcp_public_url: z.url().refine(noTrailingSlash, 'MCP_PUBLIC_URL must not end with a slash'),
   mcp_rate_authorize_per_min_ip: z.coerce.number().int().min(1).default(60),
+  mcp_rate_initialize_per_min_user: z.coerce.number().int().min(1).default(20),
 
   // ── Rate limits (per process; see docs/mcp/DESIGN.md section 1.8) ──────────
-  mcp_rate_initialize_per_min_user: z.coerce.number().int().min(1).default(20),
+  // An IPv6 /48 may spend this many times one /64's budget before everyone in it is limited.
+  mcp_rate_ipv6_prefix_ceiling_multiplier: z.coerce.number().int().min(1).max(1024).default(8),
   mcp_rate_protocol_per_min_user: z.coerce.number().int().min(1).default(600),
   mcp_rate_register_per_hour_ip: z.coerce.number().int().min(1).default(10),
   mcp_rate_token_failures_per_15min: z.coerce.number().int().min(1).default(20),
@@ -141,6 +143,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mcp_public_url: env.MCP_PUBLIC_URL,
     mcp_rate_authorize_per_min_ip: env.MCP_RATE_AUTHORIZE_PER_MIN_IP,
     mcp_rate_initialize_per_min_user: env.MCP_RATE_INITIALIZE_PER_MIN_USER,
+    mcp_rate_ipv6_prefix_ceiling_multiplier: env.MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER,
     mcp_rate_protocol_per_min_user: env.MCP_RATE_PROTOCOL_PER_MIN_USER,
     mcp_rate_register_per_hour_ip: env.MCP_RATE_REGISTER_PER_HOUR_IP,
     mcp_rate_token_failures_per_15min: env.MCP_RATE_TOKEN_FAILURES_PER_15MIN,
