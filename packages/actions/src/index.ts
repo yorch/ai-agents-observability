@@ -1,3 +1,4 @@
+export * from './alert-pin';
 export * from './alert-target';
 export * from './alerts';
 export * from './cli-token';

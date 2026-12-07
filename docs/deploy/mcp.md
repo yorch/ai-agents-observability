@@ -291,6 +291,29 @@ Token reuse also raises the `mcp_token_reuse` alert (enabled by default, thresho
 The service exposes no `/metrics` endpoint. Monitor through the logs above and the
 `/health`/`/readyz` probes.
 
+## Alert webhook delivery (DNS rebinding)
+
+Delivery lives in `apps/ingest/src/lib/notify/guard.ts` (`guardedPost`), the only code path
+that POSTs to an alert target; web and MCP only validate and store. At send time it:
+
+1. re-runs `validateAlertTarget` (scheme, port 443, Slack host pin, every resolved address public);
+2. connects to the resolved IP literal via `pinAlertTargets` (`packages/actions/src/alert-pin.ts`),
+   sending the original `Host` header and `tls.serverName`, so the runtime performs no second
+   lookup and the certificate is still verified against the configured hostname;
+3. refuses the whole delivery if any address in the answer is non-public (a mixed answer is the
+   rebinding signature), tries at most 3 validated addresses, and only on connection errors;
+4. never follows redirects (a 3xx is a failure).
+
+Verified on Bun 1.4: fetch to an IP literal with `headers.Host` and `tls.serverName` connects to
+the literal, sends the original Host, and fails certificate verification when the certificate
+does not match the name.
+
+Residual risk: with `HTTPS_PROXY` set, the proxy makes the connection (it gets the literal, so
+DNS cannot rebind it, but its egress rules are what applies). A DNS owner can still choose which
+public address is pinned, which is not an SSRF. The blind fixed-body POST with a status code in
+the delivery log is the worst case if the policy itself is wrong. `allowInsecureDev` disables
+the address checks and must not be set in production.
+
 ## Troubleshooting
 
 - **`mcp` restart loop on boot**: read the log; it lists every missing or invalid variable.

@@ -29,7 +29,7 @@ function is `(ctx, input) -> ActionOutcome`.
 - **`live-admin.ts`**: the last-admin count and its locking helper.
 - **`alert-target.ts`**: `validateAlertTarget(type, value)`. Requires https, no
   userinfo, and resolves the host and refuses non-public addresses. Used by web and by
-  the MCP `admin_add_alert_channel` path. Ingest re-validates at send time.
+  the MCP `admin_add_alert_channel` path. Ingest re-validates at send time and pins the connect (`alert-pin.ts`).
 - **`grants.ts`, `privacy.ts`, `share.ts`, `retention.ts`, `alerts.ts`, `jobs.ts`,
   `model-policy.ts`, `feedback.ts`, `pr-link.ts`, `cli-token.ts`,
   `deletion.ts`**: one module per domain area.
@@ -85,10 +85,11 @@ re-verification for the token and family on the MCP side before the action runs.
   transaction and that a demotion between preview and write is refused.
 - `validateAlertTarget` is security code. Changes need the corpus tests (metadata IPs,
   decimal/hex/octal IPs, IPv4-mapped IPv6, `localhost`, credentials in URLs).
-- **Known residual risk.** `validateAlertTarget` resolves the host and checks the
-  addresses, then the caller fetches the URL, which resolves the host again. The
-  fetched address is not pinned to the checked one, so a DNS rebinding answer between
-  the two lookups is not covered at this layer. See `docs/mcp/README.md` (limitations).
+- **Rebinding.** `alert-pin.ts` (`pinAlertTargets`) turns the validated URL and its
+  addresses into IP-literal requests (original `Host`, `tls.serverName`). Every delivery
+  must go through it (today only `apps/ingest/src/lib/notify/guard.ts`); a new sender that
+  calls `fetch(verdict.value)` reintroduces the second lookup. Residual risk (HTTPS_PROXY)
+  is in `docs/deploy/mcp.md`.
 
 ## Tests
 
