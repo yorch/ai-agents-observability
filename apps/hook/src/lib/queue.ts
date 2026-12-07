@@ -7,6 +7,38 @@ import { queuePath } from './paths';
 import { ensureSchema } from './queue-schema';
 
 const HOOK_BUSY_TIMEOUT_MS = 100;
+/**
+ * Extra attempts after an enqueue that ran out its busy timeout. The 100 ms wait is
+ * generous for a lock holder that is running, but on a loaded machine (dozens of hooks
+ * starting at once) the holder itself can be descheduled for longer while it holds the
+ * lock, and every waiter then gave up and the hook dropped its event (measured: 1-43
+ * lost PreToolUse events per run of the session-end e2e under load). A retry happens
+ * only after a failure, so the uncontended path is unchanged; the worst case is bounded
+ * at (1 + this) x the busy timeout.
+ */
+const ENQUEUE_BUSY_RETRIES = 5;
+
+function isBusy(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown };
+  return (
+    e?.code === 'SQLITE_BUSY' ||
+    (typeof e?.message === 'string' && /database is locked|SQLITE_BUSY/i.test(e.message))
+  );
+}
+
+/** Run a rolled-back-on-failure write again if it only lost the race for the write lock. */
+function retryBusy(write: () => void): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      write();
+      return;
+    } catch (err) {
+      if (attempt >= ENQUEUE_BUSY_RETRIES || !isBusy(err)) {
+        throw err;
+      }
+    }
+  }
+}
 const DEFAULT_MAX_EVENTS = 50_000;
 const DEFAULT_MAX_BYTES = 100 * 1024 * 1024; // 100 MB
 
@@ -125,7 +157,9 @@ export function openQueue(path = queuePath()): Queue {
       // between the count and the prune, making the count stale. The
       // transaction is short (one INSERT + at most two queries) so the lock
       // overhead is negligible on the hot path.
-      db.transaction(() => {
+      // A failed attempt rolled back, and the insert is INSERT OR IGNORE on a
+      // deterministic id, so a retry cannot double-count.
+      const write = db.transaction(() => {
         insert.run(event.event_id, event.ts, event.payload_json);
 
         // ── Queue caps ──────────────────────────────────────────────────────
@@ -173,7 +207,8 @@ export function openQueue(path = queuePath()): Queue {
           pruneOldestStmt.run(toPrune);
           log('warn', 'queue.pruned_bytes', { count: toPrune, fileSize, max: maxBytes });
         }
-      })();
+      });
+      retryBusy(write);
     },
     enqueueMany(events) {
       if (events.length === 0) {

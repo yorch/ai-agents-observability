@@ -222,7 +222,11 @@ not module import time, so daemon restarts and tests observe config changes.
   chunks and the pause, in 0 of 10 on a quiet machine). `enqueueMany` never prunes: pruning deletes the oldest rows by ts, which for a
   transcript tail are the rows just inserted, while the cursor moves past them. A tail that
   does not fit under the cap waits (nothing queued, cursor unmoved) for a later Stop to find
-  room. The pause after a chunk is capped at 20 ms and at the time left before the deadline:
+  room. A hook's single-row `enqueue` also retries (up to 5 more times, each a fresh 100 ms busy
+  wait, only after a SQLITE_BUSY failure, so the uncontended path is untouched): on a CPU-starved
+  box the lock HOLDER is descheduled for longer than one timeout, and without the retry every
+  waiter dropped its event (the session-end e2e lost 1-43 PreToolUse events in about half its
+  runs). The pause after a chunk is capped at 20 ms and at the time left before the deadline:
   the chunk's elapsed time also contains waiting for ANOTHER process's lock and the
   post-commit checkpoint, and an uncapped 3x pause after a 351 ms wait slept past Claude Code's
   kill, after the marker but before the drainer spawn.
