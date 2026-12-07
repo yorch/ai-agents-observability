@@ -21,8 +21,9 @@ const RetiredPublicKeysSchema = z.array(
 
 const ConfigSchema = z.object({
   // ── Database ───────────────────────────────────────────────────────────────
-  // Postgres connection string. Operators put the statement_timeout connection
-  // option in the URL itself (`options=-c statement_timeout=...`).
+  // Postgres connection string. The per-connection statement timeout is applied as a
+  // pool option from `MCP_DB_STATEMENT_TIMEOUT_MS` below; it does not need to be (and
+  // should not be) repeated as an `options=-c statement_timeout=...` URL parameter.
   database_url: z.string().min(1),
   // ── Service ────────────────────────────────────────────────────────────────
   git_sha: z.string().default('dev'),
