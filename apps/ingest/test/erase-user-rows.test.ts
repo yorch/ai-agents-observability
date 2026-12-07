@@ -7,8 +7,10 @@ const USER = '00000000-0000-4000-8000-000000000001';
 
 function fakeDb(failOn?: string) {
   const calls: string[] = [];
-  const step = (name: string) => async () => {
+  const args: Record<string, unknown> = {};
+  const step = (name: string) => async (a?: unknown) => {
     calls.push(name);
+    args[name] = a;
     if (name === failOn) {
       throw new Error(`boom ${name}`);
     }
@@ -27,7 +29,7 @@ function fakeDb(failOn?: string) {
   const db = {
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   };
-  return { calls, db: db as unknown as PrismaClient, raw: db };
+  return { args, calls, db: db as unknown as PrismaClient, raw: db };
 }
 
 describe('eraseUserRows (REVIEW-db m7)', () => {
@@ -43,6 +45,20 @@ describe('eraseUserRows (REVIEW-db m7)', () => {
       'auditLog.deleteMany',
       'user.delete',
     ]);
+  });
+
+  it('delegates the revoke to revokeAllForUser (reason user_deleted, one shared timestamp)', async () => {
+    const { args, db } = fakeDb();
+    await eraseUserRows(db, USER);
+    const deact = args['user.deactivate'] as { data: { deactivatedAt: Date } };
+    expect(args['consent.revoke']).toEqual({
+      data: { revokedAt: deact.data.deactivatedAt },
+      where: { revokedAt: null, userId: USER },
+    });
+    expect(args['token.revoke']).toEqual({
+      data: { revokedAt: deact.data.deactivatedAt, revokedReason: 'user_deleted' },
+      where: { revokedAt: null, userId: USER },
+    });
   });
 
   it('propagates a failure so the transaction rolls back', async () => {

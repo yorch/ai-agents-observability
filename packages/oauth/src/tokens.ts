@@ -24,6 +24,10 @@ import { revokeFamilyRows } from './revocation';
 export const REFRESH_TOKEN_PREFIX = 'mcr_';
 /** `revokedReason` for a single revoked access token (does NOT revoke the family). */
 export const ACCESS_REVOKED_REASON = 'access_revoked';
+/** Live refresh families one user may hold for one client; the oldest are revoked beyond it. */
+export const MAX_LIVE_FAMILIES_PER_USER_CLIENT = 10;
+/** `revokedReason` for a family evicted by `MAX_LIVE_FAMILIES_PER_USER_CLIENT`. */
+export const FAMILY_CAP_REVOKED_REASON = 'family_cap';
 
 export type TokenDeps = {
   keyPair: McpKeyPair;
@@ -169,14 +173,16 @@ async function assertUserAndConsentActive(
   if (!user || user.deactivatedAt) {
     return 'user is not active';
   }
-  // M1: take the consent row FOR SHARE BEFORE reading it and keep it until this
+  // M1: take the consent row FOR NO KEY UPDATE (it was FOR SHARE; the stronger lock also
+  // serialises concurrent mints for one (user, client), which the family cap below needs
+  // so that two racing exchanges cannot both count N families and both mint) BEFORE reading it and keep it until this
   // transaction commits. A concurrent `revokeConsent` (UPDATE oauth_consents) then
   // either committed first (the read below sees it) or waits for this mint to commit,
   // after which its token revocation statement sees, and kills, the tokens minted here.
   await tx.$queryRaw`
     SELECT 1 FROM oauth_consents
      WHERE user_id = ${userId}::uuid AND client_id = ${clientId}::uuid
-       FOR SHARE`;
+       FOR NO KEY UPDATE`;
   const consent = await tx.oAuthConsent.findUnique({
     select: { revokedAt: true },
     where: { userId_clientId: { clientId, userId } },
@@ -185,6 +191,39 @@ async function assertUserAndConsentActive(
     return 'consent has been revoked';
   }
   return null;
+}
+
+/**
+ * Keep a (user, client) pair at or below `MAX_LIVE_FAMILIES_PER_USER_CLIENT` live
+ * families INCLUDING the one about to be minted: revoke the least recently rotated
+ * families first, each with an `MCP_TOKEN_REVOKED` audit row. Runs inside the mint
+ * transaction while the consent row lock from `assertUserAndConsentActive` is held, so
+ * concurrent mints for the pair are serialised and cannot overshoot.
+ */
+async function enforceFamilyCap(tx: Tx, userId: string, clientId: string, now: Date) {
+  const live = await tx.oAuthToken.findMany({
+    orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }],
+    select: { familyId: true },
+    where: {
+      clientId,
+      expiresAt: { gt: now },
+      kind: 'REFRESH',
+      revokedAt: null,
+      usedAt: null,
+      userId,
+    },
+  });
+  const families = [...new Set(live.map((r) => r.familyId))];
+  const excess = families.length - (MAX_LIVE_FAMILIES_PER_USER_CLIENT - 1);
+  for (const familyId of families.slice(0, Math.max(0, excess))) {
+    await revokeFamilyRows(tx, familyId, FAMILY_CAP_REVOKED_REASON, now);
+    await writeAudit(tx, {
+      action: 'MCP_TOKEN_REVOKED',
+      clientId,
+      justification: FAMILY_CAP_REVOKED_REASON,
+      userId,
+    });
+  }
 }
 
 /** `authorization_code` grant: redeem, then mint the first access + refresh pair. */
@@ -237,6 +276,7 @@ export async function exchangeAuthorizationCode(
         // The code stays consumed (as before); nothing is minted.
         return { kind: 'invalid', reason: problem };
       }
+      await enforceFamilyCap(tx, redeemed.userId, redeemed.clientId, now);
       const scopes = parseScopeString(redeemed.scope);
       const deadline = new Date(
         now.getTime() +

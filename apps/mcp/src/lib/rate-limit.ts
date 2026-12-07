@@ -178,9 +178,11 @@ function expandIpv6(ip: string): number[] | null {
 
 /**
  * Collapse an IP to the unit a limit should apply to: IPv4 as is, IPv4-mapped
- * IPv6 as the IPv4 address, other IPv6 as its /64 (a single subscriber commonly
- * owns a whole /64, so per-address keys would let one host rotate through 2^64
- * buckets).
+ * IPv6 as the IPv4 address, other IPv6 as its /48. A single subscriber commonly
+ * owns a /64, and a site commonly owns a /48 (65 536 /64s), so keying on anything
+ * finer lets one party rotate addresses for fresh budgets. The cost is that
+ * unrelated tenants of one /48 share a budget; that is the intended trade for the
+ * unauthenticated surfaces (register, token, failed-auth), never per-user budgets.
  */
 export function ipRateKey(ip: string): string {
   if (isIP(ip) === 4) {
@@ -195,9 +197,9 @@ export function ipRateKey(ip: string): string {
     return `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`;
   }
   return `${h
-    .slice(0, 4)
+    .slice(0, 3)
     .map((n) => n.toString(16))
-    .join(':')}::/64`;
+    .join(':')}::/48`;
 }
 
 export const UNKNOWN_IP = 'unknown';
@@ -237,3 +239,54 @@ export function clientIp(
   const ip = stripPort(chosen);
   return isIP(ip) ? ipRateKey(ip) : peerKey;
 }
+
+// ── Proxy-count misconfiguration warning ────────────────────────────────────
+
+export type ProxyCountCondition = 'xff_shorter_than_proxy_count' | 'xff_present_with_zero_proxies';
+
+const PROXY_WARN_INTERVAL_MS = 60_000;
+
+/**
+ * Operational hint only; it never changes `clientIp`'s answer. When
+ * TRUSTED_PROXY_COUNT is > 0 and a request carries fewer X-Forwarded-For entries than
+ * that (header missing or short), or it is 0 and the header is present, the configured
+ * proxy count probably does not match the deployment. Logs at most once per minute per
+ * condition, with the count and condition only: never an address or header content.
+ */
+export class ProxyCountWatch {
+  private readonly lastWarn = new Map<ProxyCountCondition, number>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  check(
+    headers: Headers,
+    trustedProxyCount: number,
+    warn: (obj: Record<string, unknown>, msg: string) => void,
+  ): void {
+    const raw = headers.get('x-forwarded-for');
+    let condition: ProxyCountCondition | null = null;
+    if (trustedProxyCount > 0) {
+      const entries = (raw ?? '').split(',').filter((e) => e.trim() !== '').length;
+      if (entries < trustedProxyCount) {
+        condition = 'xff_shorter_than_proxy_count';
+      }
+    } else if (raw !== null) {
+      condition = 'xff_present_with_zero_proxies';
+    }
+    if (!condition) {
+      return;
+    }
+    const now = this.now();
+    const last = this.lastWarn.get(condition);
+    if (last !== undefined && now - last < PROXY_WARN_INTERVAL_MS) {
+      return;
+    }
+    this.lastWarn.set(condition, now);
+    warn(
+      { condition, trusted_proxy_count: trustedProxyCount },
+      'TRUSTED_PROXY_COUNT may be misconfigured: X-Forwarded-For does not match the configured proxy count',
+    );
+  }
+}
+
+export const proxyCountWatch = new ProxyCountWatch();

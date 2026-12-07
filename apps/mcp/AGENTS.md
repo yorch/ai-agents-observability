@@ -219,7 +219,7 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 - Rate limiter: in-process token bucket (`src/lib/rate-limit.ts`), bounded map, keyed so
   one party cannot spend another's budget. Per-process only; a Postgres-backed
   implementation can slot in behind the `RateLimiter` interface.
-- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read.
+- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /48 (IPv4-mapped addresses by their IPv4). A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; once a minute per condition, no addresses); derivation is unchanged.
 - Defaults (all env-overridable, see `src/config.ts`): OAuth register 10/h/IP; authorize
   60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min per (IP, client_id) plus a
   200/15 min per-IP ceiling (`MCP_RATE_TOKEN_FAILURES_PER_15MIN[_IP]`; NAT friendly); unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls
