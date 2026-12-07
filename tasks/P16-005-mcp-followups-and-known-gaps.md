@@ -30,7 +30,7 @@ in [`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md) section 11.
 
 - [x] **Alert coverage for the new audit actions.** An alert rule (or an explicit decision
       recorded in `docs/deploy/mcp.md` that none is wanted) covers `MCP_STEPUP_DENIED` and
-      `PROFILE_UPDATED`. Done: `mcp_stepup_denied_burst` (migration `0006`) covers denials; no rule for
+      `PROFILE_UPDATED`. Done: `mcp_stepup_denied_burst` (migration `0006`, evaluated from the last successful `evaluate-alerts` run with a 7-day cap, DB-tested) covers denials; no rule for
       `PROFILE_UPDATED` (already rate-limited), recorded in `docs/deploy/mcp.md`.
 - [x] **Audit labels for OAuth actions.** `apps/web/src/components/me/AuditTable.tsx` gives
       `MCP_STEPUP_APPROVED`, `MCP_TOKEN_REVOKED`, `MCP_CONSENT_GRANTED` and

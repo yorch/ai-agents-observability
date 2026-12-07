@@ -228,7 +228,7 @@ These are the gaps we know about today. Each is also an acceptance item in
 - **Step-up approve and deny rows record the IP and user agent** of the approving browser
   (the IP is the Nth `X-Forwarded-For` entry from the right for `TRUSTED_PROXY_COUNT` = N, the same derivation in web and mcp; it is null when the count is 0 and never comes from `X-Real-IP`; the user agent is length-bounded and stripped of control
   characters, and is untrusted data). A burst of denials by one user raises the
-  `mcp_stepup_denied_burst` alert (default 3 in 15 minutes, enabled).
+  `mcp_stepup_denied_burst` alert (default 3 in 15 minutes, enabled; evaluated from the last successful daily run).
 - **Alert delivery is pinned to the checked address.** At send time ingest resolves the host
   once, refuses the delivery if any answer is non-public, and connects to the resolved IP
   literal (original `Host` header, TLS name verified against the hostname), so there is no

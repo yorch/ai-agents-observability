@@ -134,9 +134,12 @@ export const MCP_TOKEN_REUSE_SUBJECTS_IN_ALERT = 5;
 // cannot be hidden by, or blamed on, others. Reads audit_log only. PROFILE_UPDATED
 // deliberately has no rule: me_update_profile is already rate-limited (5 per day).
 export const MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD = 3;
-// evaluate-alerts is a daily job, so the evaluator scans this far back and applies the
-// sliding window to every row (params.lookbackHours overrides).
+// evaluate-alerts is a daily job, so the evaluator looks back from the last SUCCESSFUL
+// evaluate-alerts run (a cursor) and applies the sliding window to every row. This is
+// the fallback lookback when no run has succeeded yet (params.lookbackHours overrides)...
 export const MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS = 24;
+// ...and the ceiling on how far back a stale cursor may reach after skipped runs.
+export const MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS = 168;
 export const MCP_STEPUP_DENIED_BURST_DEFAULT_WINDOW_MINUTES = 15;
 // Cap on the per-user entries included in the alert details.
 export const MCP_STEPUP_DENIED_BURST_USERS_IN_ALERT = 5;

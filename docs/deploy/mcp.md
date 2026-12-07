@@ -323,7 +323,7 @@ control-character-stripped user agent on the `audit_log` row.
 
 Token reuse also raises the `mcp_token_reuse` alert (enabled by default, threshold 1 over 24 h, critical). It is evaluated by `ingest`'s `evaluate-alerts` job, so configure an alert channel in `/admin/alerts` to be notified; tune `threshold` / `windowHours` there (raising either is a tier-2 change over MCP).
 
-The `mcp_stepup_denied_burst` alert (enabled by default, warn) fires when the same user has at least `threshold` (default 3) `MCP_STEPUP_DENIED` rows inside any `windowMinutes` (default 15) window. `evaluate-alerts` is a daily job, so the evaluator scans a `lookbackHours` (default 24) lookback and applies the window as a sliding window, otherwise a 15-minute burst would almost never be seen. It resolves when the burst leaves the lookback. Seeded by `packages/db/sql/migrations/0006_mcp_stepup_denied_burst_rule.sql`; it is in `SECURITY_RULE_TYPES`, so disabling, silencing or raising it is a tier-2 change over MCP.
+The `mcp_stepup_denied_burst` alert (enabled by default, warn) fires when the same user has at least `threshold` (default 3) `MCP_STEPUP_DENIED` rows inside any `windowMinutes` (default 15) window. `evaluate-alerts` is a daily job, so the evaluator applies the window as a sliding window over everything since the **last successful `evaluate-alerts` run** (`job_runs`), reading from one `windowMinutes` earlier so a burst straddling two runs is counted whole. Each burst is judged exactly once: a window only counts when its newest denial is newer than that cursor, so overlapping reads never re-fire it. After skipped runs the cursor reaches back at most 7 days; with no prior success it falls back to `lookbackHours` (default 24). One open alert per rule (as for `mcp_token_reuse`); it resolves on the first run that finds no new burst. A rule evaluation that throws is logged and swallowed while the run still counts as successful, so that day is not re-read. The seed's `cadence_minutes` is 1440 and nothing reads it. Seeded by `packages/db/sql/migrations/0006_mcp_stepup_denied_burst_rule.sql`; it is in `SECURITY_RULE_TYPES`, so disabling, silencing or raising it is a tier-2 change over MCP.
 
 The service exposes no `/metrics` endpoint. Monitor through the logs above and the
 `/health`/`/readyz` probes.
@@ -338,7 +338,7 @@ that POSTs to an alert target; web and MCP only validate and store. At send time
    sending the original `Host` header and `tls.serverName`, so the runtime performs no second
    lookup and the certificate is still verified against the configured hostname;
 3. refuses the whole delivery if any address in the answer is non-public (a mixed answer is the
-   rebinding signature), tries at most 3 validated addresses, and only on connection errors;
+   rebinding signature) and refuses a delivery if an address cannot be placed into the URL (for example a zone-id literal); it tries at most 3 validated addresses, falling back to the next one **only** when the failure provably happened before any request bytes were sent (TCP connect refused/unreachable, or a TLS handshake or certificate failure). A reset, closed socket, timeout or abort after connect is never retried, because the receiver may already have processed the POST;
 4. never follows redirects (a 3xx is a failure).
 
 Verified on Bun 1.4: fetch to an IP literal with `headers.Host` and `tls.serverName` connects to

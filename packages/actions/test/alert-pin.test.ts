@@ -45,6 +45,27 @@ describe('pinAlertTargets', () => {
     expect(pinAlertTargets('https://127.0.0.1/a', [])).toEqual([]);
   });
 
+  it('refuses (does not fall back to the hostname) when the URL cannot carry the address', () => {
+    for (const bad of ['fe80::1%eth0', 'not an address', '']) {
+      expect(pinAlertTargets('https://h.example.com/', [bad], { allowInsecureDev: true })).toEqual(
+        [],
+      );
+    }
+    expect(
+      pinAlertTargets('https://h.example.com/', ['93.184.216.34', 'fe80::1%eth0'], {
+        allowInsecureDev: true,
+      }),
+    ).toEqual([]);
+  });
+
+  it('classifies addresses beyond the attempt cap before capping', () => {
+    const answer = [
+      ...Array.from({ length: MAX_PIN_ATTEMPTS }, (_, i) => `93.184.216.${i + 1}`),
+      '10.0.0.1',
+    ];
+    expect(pinAlertTargets('https://h.example.com/', answer)).toEqual([]);
+  });
+
   it('caps the number of attempts', () => {
     const many = Array.from({ length: 10 }, (_, i) => `93.184.216.${i + 1}`);
     expect(pinAlertTargets('https://h.example.com/', many)).toHaveLength(MAX_PIN_ATTEMPTS);

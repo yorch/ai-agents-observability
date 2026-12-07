@@ -89,7 +89,11 @@ re-verification for the token and family on the MCP side before the action runs.
   addresses into IP-literal requests (original `Host`, `tls.serverName`). Every delivery
   must go through it (today only `apps/ingest/src/lib/notify/guard.ts`); a new sender that
   calls `fetch(verdict.value)` reintroduces the second lookup. Residual risk (HTTPS_PROXY)
-  is in `docs/deploy/mcp.md`.
+  is in `docs/deploy/mcp.md`. The pin fails closed: all addresses are classified before the
+  3-attempt cap, and an address the URL cannot carry (the `hostname` setter silently ignores
+  zone-id literals) refuses the delivery instead of leaving the unpinned hostname. The sender
+  may fall back to the next pinned address only on pre-send failures (connect/TLS), never
+  after the body may have been written (`failedBeforeSend` in `guard.ts`).
 
 ## Tests
 

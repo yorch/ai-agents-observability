@@ -18,6 +18,11 @@
  * Every address is re-classified here (defence in depth: the pin must not trust
  * its caller), unless `allowInsecureDev` is set. A URL whose host is already an
  * IP literal needs no pin and is returned unchanged.
+ *
+ * Fail closed: every answer is classified BEFORE the attempt cap is applied (a bad
+ * 4th address still refuses the delivery), and an address the URL cannot carry (the
+ * WHATWG `hostname` setter silently ignores invalid input, e.g. a zone-id literal)
+ * refuses the delivery rather than leaving the unpinned hostname in the URL.
  */
 import { disallowedAddressReason } from './alert-target';
 
@@ -51,18 +56,25 @@ export function pinAlertTargets(
     }
     return [{ address: host, url: url.toString() }];
   }
-  const out: PinnedAlertTarget[] = [];
-  for (const address of addresses) {
-    if (out.length >= MAX_PIN_ATTEMPTS) {
-      break;
+  if (opts.allowInsecureDev !== true) {
+    for (const address of addresses) {
+      if (disallowedAddressReason(address) !== null) {
+        // Refuse the whole delivery rather than silently skipping: a mixed
+        // public/private answer is the rebinding signature. Checked over ALL
+        // addresses, before the attempt cap.
+        return [];
+      }
     }
-    if (opts.allowInsecureDev !== true && disallowedAddressReason(address) !== null) {
-      // Refuse the whole delivery rather than silently skipping: a mixed
-      // public/private answer is the rebinding signature.
+  }
+  const out: PinnedAlertTarget[] = [];
+  for (const address of addresses.slice(0, MAX_PIN_ATTEMPTS)) {
+    const pinned = new URL(value);
+    const literal = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address;
+    pinned.hostname = literal;
+    // The setter ignores values it cannot parse; verify it took effect.
+    if (pinned.hostname === host) {
       return [];
     }
-    const pinned = new URL(value);
-    pinned.hostname = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address;
     out.push({
       address,
       hostHeader: url.host,
