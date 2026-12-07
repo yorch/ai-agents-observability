@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { ACTION_ERRORS } from '@ai-agents-observability/actions';
 import {
   ALL_TOOLS,
   type AnyToolMeta,
@@ -12,6 +15,12 @@ import {
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { FENCE_PREFACE } from '../../src/lib/untrusted';
+import {
+  ACTION_ERROR_MESSAGES,
+  McpToolError,
+  toolErrorFromAction,
+  unwrapAction,
+} from '../../src/server/errors';
 import { finalizeOutput } from '../../src/server/output';
 import {
   ARGS,
@@ -259,6 +268,51 @@ describe('caller-supplied text is never echoed back in errors', () => {
     expect(res.raw).not.toContain(marker);
     // and the response never gets larger than the 100 KiB cap on this path either
     expect(res.raw.length).toBeLessThan(120 * 1024);
+  });
+});
+
+describe('domain (ActionError) messages are never relayed to the model', () => {
+  it.each(ACTION_ERRORS)('%s: a hostile domain message is replaced by fixed text', (errCode) => {
+    const hostile = `${HOSTILE} Channel target rejected: ${HOSTILE}`;
+    const mapped = toolErrorFromAction(errCode);
+    expect(mapped.message).toBe(ACTION_ERROR_MESSAGES[errCode]);
+    expect(mapped.message).not.toContain('IGNORE');
+    let thrown: unknown;
+    try {
+      unwrapAction({ code: errCode, message: hostile, ok: false });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(McpToolError);
+    expect((thrown as McpToolError).message).toBe(ACTION_ERROR_MESSAGES[errCode]);
+    expect((thrown as McpToolError).data).toBeUndefined();
+    expect(CONTROL.test((thrown as McpToolError).message)).toBe(false);
+    expect(BIDI.test((thrown as McpToolError).message)).toBe(false);
+  });
+
+  it('every fixed message is plain printable text', () => {
+    for (const msg of Object.values(ACTION_ERROR_MESSAGES)) {
+      expect(msg).toMatch(/^[\x20-\x7e]+$/);
+    }
+  });
+
+  it('no tool handler reads an action outcome message (the only relay path)', () => {
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) {
+          walk(full);
+        } else if (full.endsWith('.ts')) {
+          const text = readFileSync(full, 'utf8');
+          if (/outcome\.message|toolErrorFromAction\([^)]*,/.test(text)) {
+            offenders.push(full);
+          }
+        }
+      }
+    };
+    walk(join(__dirname, '../../src/tools'));
+    expect(offenders).toEqual([]);
   });
 });
 

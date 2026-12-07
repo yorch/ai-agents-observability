@@ -46,20 +46,41 @@ export const ACTION_ERROR_TO_TOOL_ERROR: Readonly<Record<ActionError, McpToolErr
   unauthenticated: 'forbidden',
 };
 
-/** Map an action failure code to the tool error it should surface as. */
-export function toolErrorFromAction(code: ActionError, message: string): McpToolError {
-  return new McpToolError(ACTION_ERROR_TO_TOOL_ERROR[code], message);
+/**
+ * FIXED text per action error code (REVIEW-tools F13). A domain function's own message may
+ * echo caller-supplied text ("No account found for <email>", "Channel target rejected:
+ * <reason>", an agent name, a PR number), and an error message reaches the model unfenced.
+ * So the message is never relayed: it is chosen here from the code alone. The human-readable
+ * domain message still reaches web users; MCP callers get the code and this text.
+ */
+export const ACTION_ERROR_MESSAGES: Readonly<Record<ActionError, string>> = {
+  audit_unavailable: 'The audit log is unavailable; nothing was changed.',
+  conflict: 'The request conflicts with the current state. Re-run the preview and try again.',
+  forbidden: 'You are not allowed to do this.',
+  insufficient_scope: 'You are not allowed to do this.',
+  invalid_input:
+    'The request was rejected as invalid. Check the arguments against the input schema.',
+  last_admin: 'Refused: this would leave the organisation without an active admin.',
+  not_found: 'The target was not found.',
+  policy_denied: 'The server policy does not allow this change over MCP.',
+  self_action_refused: 'You cannot perform this action on yourself or on your own request.',
+  unauthenticated: 'You are not allowed to do this.',
+};
+
+/** Map an action failure code to the tool error it should surface as (fixed message). */
+export function toolErrorFromAction(code: ActionError): McpToolError {
+  return new McpToolError(ACTION_ERROR_TO_TOOL_ERROR[code], ACTION_ERROR_MESSAGES[code]);
 }
 
 /**
  * Unwrap an `ActionOutcome`: returns the value or throws the mapped `McpToolError`.
- * The action's message is written by our domain code, never by recorded content.
+ * The action's own message is deliberately dropped (see {@link ACTION_ERROR_MESSAGES}).
  */
 export function unwrapAction<T>(outcome: ActionOutcome<T>): T {
   if (outcome.ok) {
     return outcome.value;
   }
-  throw toolErrorFromAction(outcome.code, outcome.message);
+  throw toolErrorFromAction(outcome.code);
 }
 
 /** The maximum message length surfaced to the model. */

@@ -276,6 +276,22 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     expect(r.h.db.rows('accessGrant')).toHaveLength(1);
   });
 
+  it('a domain refusal that echoes the recipient email never relays it (fixed message per code)', async () => {
+    const r = await ready();
+    seedSession(r.h, SESSION_A, USER_A);
+    const args = {
+      days: 7,
+      recipient_email: 'canary-echo-91c3@example.com',
+      session_id: SESSION_A,
+    };
+    const p = await preview(r, 'me_share_session', args);
+    await approve(r, 'me_share_session');
+    const res = await apply(r, 'me_share_session', args, p.confirm_token);
+    expect(code(res)).toBe('not_found');
+    expect(res.errorBody?.error.message).toBe('The target was not found.');
+    expect(res.raw).not.toContain('canary-echo-91c3');
+  });
+
   it('revokes by grantee user id; refuses another user session and ambiguous input', async () => {
     const r = await ready();
     r.h.addUser(USER_B);

@@ -52,7 +52,8 @@ export async function getOwnProfile(userId: string): Promise<OwnProfile | null> 
 export type OwnAuditEntry = {
   action: string;
   actorDisplayName: string | null;
-  actorUserId: string;
+  /** Null for a system-written row (no actor recorded). */
+  actorUserId: string | null;
   id: string;
   justification: string | null;
   targetSessionId: string | null;
@@ -63,8 +64,8 @@ export type OwnAuditEntry = {
 
 /**
  * Audit rows where the caller is the SUBJECT (`target_user_id`), newest first: the same rows
- * the web `/me/settings/audit` page shows. Rows without an actor are skipped (no actor id to
- * report). `offset`/`limit` are the paging; one extra row is read to say whether more follow.
+ * the web `/me/settings/audit` page shows, including system-written rows with no actor (null
+ * `actorUserId`). `offset`/`limit` are the paging; one extra row is read to say whether more follow.
  */
 export async function listOwnAuditLog(
   userId: string,
@@ -80,7 +81,7 @@ export async function listOwnAuditLog(
     orderBy: [{ ts: 'desc' }, { id: 'desc' }],
     skip: offset,
     take: limit + 1,
-    where: { actorUserId: { not: null }, targetUserId: userId },
+    where: { targetUserId: userId },
   });
   const page = rows.slice(0, limit);
   const clientIds = [
@@ -103,7 +104,7 @@ export async function listOwnAuditLog(
     rows: page.map((r) => ({
       action: r.action,
       actorDisplayName: r.actor?.displayName ?? r.actor?.githubLogin ?? null,
-      actorUserId: r.actorUserId as string,
+      actorUserId: r.actorUserId,
       id: r.id.toString(),
       justification: r.justification,
       targetSessionId: r.targetSessionId,

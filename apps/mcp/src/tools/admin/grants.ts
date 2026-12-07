@@ -98,9 +98,9 @@ const approve = defineTool(
         skipped.push({ id, reason: 'not_pending' });
       } else {
         // forbidden / audit_unavailable / anything unexpected: abort and roll back.
-        throw toolErrorFromAction(outcome.code, outcome.message);
+        throw toolErrorFromAction(outcome.code);
       }
-      firstRefusal ??= toolErrorFromAction(outcome.code, outcome.message);
+      firstRefusal ??= toolErrorFromAction(outcome.code);
     }
     if (approved.length === 0 && firstRefusal) {
       throw firstRefusal;

@@ -360,9 +360,9 @@ describe('action error mapping', () => {
     expect(ACTION_ERROR_TO_TOOL_ERROR.policy_denied).toBe('forbidden');
     expect(ACTION_ERROR_TO_TOOL_ERROR.self_action_refused).toBe('forbidden');
     expect(ACTION_ERROR_TO_TOOL_ERROR.audit_unavailable).toBe('audit_unavailable');
-    expect(toolErrorFromAction('not_found', 'nope')).toMatchObject({
+    expect(toolErrorFromAction('not_found')).toMatchObject({
       code: 'not_found',
-      message: 'nope',
+      message: 'The target was not found.',
     });
   });
 

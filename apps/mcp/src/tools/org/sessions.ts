@@ -8,6 +8,7 @@ import {
   deny,
   resolveOrgAccess,
 } from '@ai-agents-observability/access';
+import { countDistinctToolCalls } from '@ai-agents-observability/queries/audit-queries';
 import {
   type SessionSearchFilters,
   searchSessions,
@@ -341,17 +342,19 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
 // ── org_search_transcripts ───────────────────────────────────────────────────
 
 /**
- * Daily transcript-search cap. SINGLE-REPLICA ASSUMPTION (review F12): this counter is
- * per process and resets on restart; apps/mcp runs one replica. Persisting it needs a table
- * and is deferred; the per-10-minute transcript byte budget is the other bound.
+ * Daily transcript-search cap, DURABLE: the number of distinct calls (request ids, not audit
+ * rows) this actor made to this tool in the last 24 h, counted from `audit_log` through
+ * `countDistinctToolCalls`. Every call leaves at least one VIEW_TRANSCRIPT row (the audit
+ * dedupe is disabled for this tool in `auditDedupeKey`, so a repeat of already-seen sessions
+ * still counts), so a restart cannot reset it. If the count cannot be read the call is
+ * refused (fail closed). Concurrent calls can overshoot by the in-flight count; the
+ * `expensive` rate class (20/min) bounds that.
  */
 const DAILY_CAP = 200;
-const dailyCalls = new Map<string, number>();
+const DAY_MS = 86_400_000;
 
-/** Test seam. */
-export function resetTranscriptSearchCaps(): void {
-  dailyCalls.clear();
-}
+/** Test seam kept for callers that reset between cases; the cap itself holds no process state. */
+export function resetTranscriptSearchCaps(): void {}
 
 export const orgSearchTranscriptsTool = defineTool(
   orgSearchTranscripts,
@@ -415,21 +418,24 @@ export const orgSearchTranscriptsTool = defineTool(
       if (!d.ok) {
         return deny('not_found');
       }
-      const day = ctx.now().toISOString().slice(0, 10);
-      const key = `${ctx.principal.userId}|${day}`;
-      const used = dailyCalls.get(key) ?? 0;
+      let used: number;
+      try {
+        used = await countDistinctToolCalls(ctx.db, {
+          action: 'VIEW_TRANSCRIPT',
+          actorUserId: ctx.principal.userId,
+          since: new Date(ctx.now().getTime() - DAY_MS),
+          toolName: orgSearchTranscripts.name,
+        });
+      } catch {
+        throw new McpToolError(
+          'audit_unavailable',
+          'The audit log is unavailable; no data returned.',
+        );
+      }
       if (used >= DAILY_CAP) {
         throw new McpToolError('rate_limited', 'Daily transcript search limit reached.', {
           retry_after_s: 3600,
         });
-      }
-      dailyCalls.set(key, used + 1);
-      if (dailyCalls.size > 5000) {
-        for (const k of dailyCalls.keys()) {
-          if (!k.endsWith(`|${day}`)) {
-            dailyCalls.delete(k);
-          }
-        }
       }
       return allow({}, 'self');
     },

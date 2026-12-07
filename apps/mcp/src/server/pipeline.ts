@@ -151,6 +151,12 @@ export function auditDedupeKey(
   if (row.justification) {
     return null;
   }
+  // The durable daily cap of org_search_transcripts counts distinct request ids in the audit
+  // log, so EVERY call of that tool must leave a row, including a repeat of sessions already
+  // seen on this token. Never collapse its rows.
+  if (via.tool === 'org_search_transcripts') {
+    return null;
+  }
   const who = [
     principal.userId,
     principal.channel.jti,

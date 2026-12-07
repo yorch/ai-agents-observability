@@ -47,9 +47,11 @@ export function idString(): z.ZodString {
   return trusted('id', z.string().min(1).max(512).regex(ID_RE));
 }
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
 /** An ISO-8601 timestamp or date (`YYYY-MM-DD`) produced by our code. */
 export function isoDateTime(): z.ZodString {
-  return trusted('date', z.string().min(8).max(40));
+  return trusted('date', z.string().min(8).max(40).regex(DATE_RE));
 }
 
 /** Control, zero-width and bidi-override characters: never valid in a label (review F9). */
