@@ -27,7 +27,12 @@ const ACTION_LABELS: Record<string, string> = {
   // P13-009: the LLM-as-judge runner read this transcript. Phrased as an
   // action taken *on* the subject, like every other row in this feed.
   JUDGE_READ_TRANSCRIPT: 'automated evaluation read transcript',
+  MCP_CONSENT_GRANTED: 'agent connection approved',
+  MCP_STEPUP_APPROVED: 'agent approval request approved',
   MCP_STEPUP_DENIED: 'agent approval request denied',
+  MCP_TOKEN_REFRESH_RACE: 'agent token refresh retried',
+  MCP_TOKEN_REUSE_DETECTED: 'agent token reuse detected',
+  MCP_TOKEN_REVOKED: 'agent connection revoked',
   PROFILE_UPDATED: 'profile updated',
   VIEW_SESSION: 'viewed session',
   VIEW_TRANSCRIPT: 'viewed transcript',
