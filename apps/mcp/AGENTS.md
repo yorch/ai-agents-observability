@@ -81,7 +81,8 @@ with an opaque RFC 6749 `server_error`. The consent and approval pages are serve
   it; a retry of a lost refresh response with the same token revokes the family.
   Detection now alerts admins: the `mcp_token_reuse` alert rule (seeded enabled by
   `packages/db/sql/migrations/0005_mcp_token_reuse_rule.sql`, evaluated by ingest from
-  `audit_log` only) is in `SECURITY_RULE_TYPES`, so weakening it is tier 2.
+  `audit_log` only) is in `SECURITY_RULE_TYPES`, so weakening it is tier 2. Likewise `mcp_stepup_denied_burst`
+  (`0006_mcp_stepup_denied_burst_rule.sql`, per-user bursts of `MCP_STEPUP_DENIED`).
 - **Live families are capped per (user, client) at 10** (`MAX_LIVE_FAMILIES_PER_USER_CLIENT`,
   `packages/oauth/src/tokens.ts`). A mint that would exceed it revokes the least recently
   rotated families first (`family_cap`, one `MCP_TOKEN_REVOKED` row each) in the same

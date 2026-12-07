@@ -24,7 +24,11 @@ import { adminWrite, auditAdmin, precheckLiveOrgAdmin, type Tx } from './live-ad
 // ---------------------------------------------------------------------------
 
 /** Rule types that are security controls. Disabling/silencing/loosening them is tier 2. */
-export const SECURITY_RULE_TYPES = ['secret_exposure', 'mcp_token_reuse'] as const;
+export const SECURITY_RULE_TYPES = [
+  'secret_exposure',
+  'mcp_token_reuse',
+  'mcp_stepup_denied_burst',
+] as const;
 
 export function isSecurityRuleType(ruleType: string): boolean {
   return (SECURITY_RULE_TYPES as readonly string[]).includes(ruleType);

@@ -281,12 +281,15 @@ The service logs JSON with pino. The main events:
 Audit rows for OAuth events are written to the same `audit_log` as web's: consent granted,
 token revoked, token reuse detected (alert-grade: a rotated refresh token was replayed and its family was revoked), and step-up approved.
 
-**Alert-rule gap.** Two of the new audit actions have no alert rule. `MCP_STEPUP_DENIED` (a denied
-tier-2 approval) and `PROFILE_UPDATED` are recorded and visible in the audit log, but no
-`evaluate-alerts` rule reads them, so a burst of denials does not page anyone. Only token reuse
-has an alert today.
+**Alert rules for the new audit actions.** `MCP_STEPUP_DENIED` (a denied tier-2 approval) is read by the
+`mcp_stepup_denied_burst` rule (see below). `PROFILE_UPDATED` deliberately has **no** rule: it is already
+rate-limited (5 changes per rolling 24 h on the MCP channel), so a burst cannot happen. Step-up approve and
+deny rows also record the browser's client IP (honouring `TRUSTED_PROXY_COUNT`) and a length-bounded,
+control-character-stripped user agent on the `audit_log` row.
 
 Token reuse also raises the `mcp_token_reuse` alert (enabled by default, threshold 1 over 24 h, critical). It is evaluated by `ingest`'s `evaluate-alerts` job, so configure an alert channel in `/admin/alerts` to be notified; tune `threshold` / `windowHours` there (raising either is a tier-2 change over MCP).
+
+The `mcp_stepup_denied_burst` alert (enabled by default, warn) fires when the same user has at least `threshold` (default 3) `MCP_STEPUP_DENIED` rows inside any `windowMinutes` (default 15) window. `evaluate-alerts` is a daily job, so the evaluator scans a `lookbackHours` (default 24) lookback and applies the window as a sliding window, otherwise a 15-minute burst would almost never be seen. It resolves when the burst leaves the lookback. Seeded by `packages/db/sql/migrations/0006_mcp_stepup_denied_burst_rule.sql`; it is in `SECURITY_RULE_TYPES`, so disabling, silencing or raising it is a tier-2 change over MCP.
 
 The service exposes no `/metrics` endpoint. Monitor through the logs above and the
 `/health`/`/readyz` probes.

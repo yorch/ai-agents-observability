@@ -345,6 +345,32 @@ describe('denyConfirmation', () => {
     ).toBe(false);
   });
 
+  it('records the request ip and a bounded, control-free user agent on the deny row', async () => {
+    const db = dbWith(row());
+    await denyConfirmation(db as never, {
+      approvalNonce: 'nonce-1',
+      id: ID,
+      ip: '203.0.113.9',
+      now,
+      userAgent: `Evil\r\nInjected: 1\u0000${'A'.repeat(1000)}`,
+      userId: 'u1',
+    });
+    const call = db.auditCreate.mock.calls[0] as unknown as [{ data: Record<string, unknown> }];
+    const data = call[0].data;
+    expect(data.ip).toBe('203.0.113.9');
+    const ua = data.userAgent as string;
+    expect(ua.length).toBe(256);
+    expect([...ua].every((c) => c.charCodeAt(0) > 31)).toBe(true);
+    expect(ua.startsWith('Evil  Injected: 1 AAA')).toBe(true);
+  });
+
+  it('stores null ip and user agent when the request carried none', async () => {
+    const db = dbWith(row());
+    await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' });
+    const call = db.auditCreate.mock.calls[0] as unknown as [{ data: Record<string, unknown> }];
+    expect(call[0].data).toMatchObject({ ip: null, userAgent: null });
+  });
+
   it.each([
     ['another user', { userId: 'u2' }],
     ['tier 1', { tier: 1 }],

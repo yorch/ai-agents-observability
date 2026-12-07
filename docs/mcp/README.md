@@ -206,9 +206,10 @@ These are the gaps we know about today. Each is also an acceptance item in
 - **IPv6 limits are shared across a /48.** Unauthenticated limits (registration, token
   requests, failed sign-ins) count an IPv6 client by its /48. Unrelated users of one /48 can
   therefore share a budget and lock each other out of those endpoints.
-- **Step-up approve and deny rows carry no IP or user agent.** The `MCP_STEPUP_*` audit rows
-  record the tool, the client and the time. No alert rule reads `MCP_STEPUP_DENIED` yet, so a
-  burst of denials raises no alarm by itself.
+- **Step-up approve and deny rows record the IP and user agent** of the approving browser
+  (IP honours `TRUSTED_PROXY_COUNT`; the user agent is length-bounded and stripped of control
+  characters, and is untrusted data). A burst of denials by one user raises the
+  `mcp_stepup_denied_burst` alert (default 3 in 15 minutes, enabled).
 - **Residual DNS risk for alert channels.** When an admin adds a Slack or email channel, the
   host is resolved and checked for public addresses, and then the request is made, which
   resolves the host again. A DNS answer that changes between the two lookups could point a

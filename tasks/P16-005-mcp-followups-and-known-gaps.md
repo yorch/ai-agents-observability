@@ -28,13 +28,14 @@ in [`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md) section 11.
 
 ## Acceptance criteria
 
-- [ ] **Alert coverage for the new audit actions.** An alert rule (or an explicit decision
+- [x] **Alert coverage for the new audit actions.** An alert rule (or an explicit decision
       recorded in `docs/deploy/mcp.md` that none is wanted) covers `MCP_STEPUP_DENIED` and
-      `PROFILE_UPDATED`. Today no `evaluate-alerts` rule reads either.
+      `PROFILE_UPDATED`. Done: `mcp_stepup_denied_burst` (migration `0006`) covers denials; no rule for
+      `PROFILE_UPDATED` (already rate-limited), recorded in `docs/deploy/mcp.md`.
 - [ ] **Audit labels for OAuth actions.** `apps/web/src/components/me/AuditTable.tsx` gives
       `MCP_STEPUP_APPROVED`, `MCP_TOKEN_REVOKED`, `MCP_CONSENT_GRANTED` and
       `MCP_TOKEN_REUSE_DETECTED` friendly labels. Today they show internal names.
-- [ ] **Step-up audit context.** Decide whether approve and deny rows should carry the IP and
+- [x] **Step-up audit context.** Done: both rows record bounded IP and user agent on `audit_log`. Decide whether approve and deny rows should carry the IP and
       user agent (`denyConfirmation` and the approve path in `apps/web/src/lib/oauth-consent.ts`
       currently record neither). If yes, add them and cover with a test; if no, record why.
 - [ ] **Durable general rate limits (or a documented decision not to).** The per-IP and

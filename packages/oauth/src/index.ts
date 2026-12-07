@@ -11,6 +11,7 @@ export * from './confirmations';
 export * from './consent';
 export * from './crypto';
 export type { DbClient, DbOrTx, McpAuditAction, Tx } from './db';
+export { boundIp, boundUserAgent, MAX_AUDIT_IP_LENGTH, MAX_AUDIT_USER_AGENT_LENGTH } from './db';
 export * from './errors';
 export * from './gc';
 export * from './redirect';

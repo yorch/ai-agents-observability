@@ -119,6 +119,9 @@ function describe(ruleType: string, details: Record<string, unknown>): string {
       // Counts only: the user and client identifiers live in the stored details
       // for an admin, never in a channel message.
       return `${num(details, 'count')} OAuth token reuse events (a replayed refresh token or authorization code; the token family was revoked) in the last ${num(details, 'windowHours')} hours across ${num(details, 'distinctUsers')} users and ${num(details, 'distinctClients')} MCP clients — review the audit log.`;
+    case 'mcp_stepup_denied_burst':
+      // Counts only: who was denied lives in the stored details for an admin.
+      return `${num(details, 'count')} MCP step-up approvals were denied within a ${num(details, 'windowMinutes')}-minute window in the last ${num(details, 'lookbackHours')} hours by ${num(details, 'distinctUsers')} users (at least ${num(details, 'threshold')} from one user) — an agent may be repeatedly requesting a sensitive write; review the audit log.`;
     default:
       return 'An alert rule fired.';
   }
