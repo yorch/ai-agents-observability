@@ -226,11 +226,11 @@ These are the gaps we know about today. Each is also an acceptance item in
 - **Step-up approve and deny rows carry no IP or user agent.** The `MCP_STEPUP_*` audit rows
   record the tool, the client and the time. No alert rule reads `MCP_STEPUP_DENIED` yet, so a
   burst of denials raises no alarm by itself.
-- **Residual DNS risk for alert channels.** When an admin adds a Slack or email channel, the
-  host is resolved and checked for public addresses, and then the request is made, which
-  resolves the host again. A DNS answer that changes between the two lookups could point a
-  channel at an internal address. Admin-only alert channels are tier 2 and are restricted to
-  specific sinks; this is a residual risk, not a closed one.
+- **Alert delivery is pinned to the checked address.** At send time ingest resolves the host
+  once, refuses the delivery if any answer is non-public, and connects to the resolved IP
+  literal (original `Host` header, TLS name verified against the hostname), so there is no
+  second lookup to rebind. See `docs/deploy/mcp.md`, "Alert webhook delivery". An `HTTPS_PROXY`
+  in the ingest environment moves the connect to the proxy, which receives the literal.
 - **No durable delivery or drop counter for telemetry capture.** This is the capture hook,
   not the MCP server. When its retry budget runs out during a write-lock contention, an event
   is dropped and logged (`hook.queue.enqueue_failed`); there is no spool or drop count yet.

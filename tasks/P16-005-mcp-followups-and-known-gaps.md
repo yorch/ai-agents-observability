@@ -45,10 +45,12 @@ in [`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md) section 11.
       (`ipRateKey` in `apps/mcp/src/lib/rate-limit.ts`) should change, for example to /56 or
       per-address with a /48 ceiling, and measure the lockout risk. Update the README limitation
       to match the decision.
-- [ ] **DNS rebinding on alert webhook delivery.** `validateAlertTarget`
+- [x] **DNS rebinding on alert webhook delivery.** `validateAlertTarget`
       (`packages/actions/src/alert-target.ts`) resolves the host, then the caller fetches it,
       which resolves it again. Pin the checked address for the request, or document a Bun
       limitation that prevents it and keep the residual risk listed.
+      Done: `pinAlertTargets` + `guardedPost` connect to the IP literal with Host and
+      `tls.serverName`; residual HTTPS_PROXY note in `docs/deploy/mcp.md`.
 - [ ] **Hook drop visibility.** The hook logs `hook.queue.enqueue_failed` when an event is
       dropped after its retry budget and keeps no count. Add a durable drop counter or a spool,
       or record the decision. (Hook item, tracked here because it was found in the same review.)

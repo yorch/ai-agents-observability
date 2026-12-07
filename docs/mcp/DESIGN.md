@@ -911,6 +911,6 @@ In short:
   only mitigation, and it relies on the user reading the client name.
 - Step-up approval and denial rows record no IP or user agent, and no alert rule reads
   `MCP_STEPUP_DENIED`.
-- DNS rebinding window on alert webhook delivery (Bun cannot pin the connection).
+- Alert webhook delivery pins the connect to the validated IP literal (closed; see `docs/deploy/mcp.md`).
 - Telemetry hook: no durable spool or drop counter after its retry budget.
 - The hook end-to-end suite is slow and can be flaky on small shared machines.

@@ -1,23 +1,29 @@
-import { type AlertTargetType, validateAlertTarget } from '@ai-agents-observability/actions';
+import {
+  type AlertTargetType,
+  type PinnedAlertTarget,
+  pinAlertTargets,
+  validateAlertTarget,
+} from '@ai-agents-observability/actions';
 
 // Send-time SSRF recheck for alert sinks (M11). The target was validated when the
 // channel was saved, but a hostname can be re-pointed at an internal address
 // afterwards (DNS rebinding) and legacy rows predate the validator, so every
 // delivery re-resolves and re-validates immediately before the POST.
 //
-// RESIDUAL RISK (F5, documented, not fixed): fetch() resolves the name again
-// itself, so a TTL-0 rebinding resolver that answers differently between our
-// check and its connect can still win a race. Pinning the connect to
-// `verdict.addresses` needs a custom undici dispatcher / `lookup`, and Bun's
-// fetch (the runtime here, `Bun.serve`) does not honour `dispatcher`, and
-// offers no per-request `lookup`; the alternative (a hand-rolled node:tls
-// HTTP/1.1 client with SNI = hostname) was judged riskier than the race.
-// Mitigations in place: https on port 443 only, Slack pinned to hooks.slack.com,
-// every resolved address must be public at send time, redirects are never
-// followed (a 3xx is a failure), the body is fixed JSON, and no response body is
-// ever returned to the caller. What remains is a blind fixed-body POST to an
-// internal :443 whose status code lands in the delivery log. Revisit if Bun
-// ships a connect-time lookup hook.
+// CONNECT-TIME PINNING (P16-005). validateAlertTarget resolves the host; we then
+// connect to one of THOSE addresses as an IP literal (`pinAlertTargets`), with
+// the original `Host` header and `tls.serverName`, so the runtime never does a
+// second lookup that a TTL-0 resolver could answer differently. Bun's fetch
+// honours both (verified empirically; see docs/deploy/alert-webhooks.md).
+// Certificate verification still runs against the hostname via serverName.
+//
+// RESIDUAL RISK: (1) an HTTPS_PROXY in the environment makes the proxy, not us,
+// the connecting party (it receives the literal, so it cannot be rebound by DNS,
+// but its own egress rules apply); (2) an attacker who controls a name's DNS can
+// still choose WHICH public address is pinned, which is not an SSRF; (3) the
+// first lookup and the pin are the same answer, so no race remains inside this
+// process. Redirects are never followed (a 3xx is a failure), the body is fixed
+// JSON and no response body is returned to the caller.
 //
 // Failure text is deliberately generic: resolved internal addresses are logged
 // (`detail`), never thrown, because the thrown message reaches the admin-readable
@@ -55,17 +61,56 @@ export async function guardedPost(
     throw new Error(`${label} channel: refusing to send, target not allowed`);
   }
   const doFetch = opts.fetchImpl ?? fetch;
-  const res = await doFetch(verdict.value, {
-    body: JSON.stringify(body),
-    headers: { 'content-type': 'application/json' },
+  const targets = pinAlertTargets(verdict.value, verdict.addresses, {
+    ...(opts.allowInsecureDev !== undefined ? { allowInsecureDev: opts.allowInsecureDev } : {}),
+  });
+  if (targets.length === 0) {
+    throw new Error(`${label} channel: refusing to send, target not allowed`);
+  }
+  const payload = JSON.stringify(body);
+  let lastErr: unknown;
+  for (const target of targets) {
+    let res: Response;
+    try {
+      res = await postPinned(doFetch, target, payload, opts.timeoutMs ?? ALERT_POST_TIMEOUT_MS);
+    } catch (err) {
+      // Try the next resolved address only for connection-level failures; a
+      // timeout may mean the POST was delivered, so it is not retried.
+      lastErr = err;
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw err;
+      }
+      continue;
+    }
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`${label} POST was redirected (${res.status}); redirects are not followed`);
+    }
+    if (!res.ok) {
+      throw new Error(`${label} POST failed: ${res.status}`);
+    }
+    return;
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`${label} POST failed to connect`);
+}
+
+function postPinned(
+  doFetch: typeof fetch,
+  target: PinnedAlertTarget,
+  payload: string,
+  timeoutMs: number,
+): Promise<Response> {
+  const init: RequestInit & { tls?: { serverName: string } } = {
+    body: payload,
+    headers: {
+      'content-type': 'application/json',
+      ...(target.hostHeader ? { host: target.hostHeader } : {}),
+    },
     method: 'POST',
     redirect: 'manual',
-    signal: AbortSignal.timeout(opts.timeoutMs ?? ALERT_POST_TIMEOUT_MS),
-  });
-  if (res.status >= 300 && res.status < 400) {
-    throw new Error(`${label} POST was redirected (${res.status}); redirects are not followed`);
+    signal: AbortSignal.timeout(timeoutMs),
+  };
+  if (target.serverName) {
+    init.tls = { serverName: target.serverName };
   }
-  if (!res.ok) {
-    throw new Error(`${label} POST failed: ${res.status}`);
-  }
+  return doFetch(target.url, init);
 }
