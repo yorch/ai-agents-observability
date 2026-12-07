@@ -1,22 +1,12 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
+import { CONFIGURABLE_JOBS as SHARED_CONFIGURABLE_JOBS } from '@ai-agents-observability/schemas';
 import { describe, expect, it } from 'vitest';
 
 import { CONFIGURABLE_JOBS, classifyJobMutation, triggerJob, updateJobConfig } from '../src/jobs';
 import { audits, makeCtx, makeDb } from './admin-fixtures';
 
 describe('CONFIGURABLE_JOBS', () => {
-  it('matches the ingest scheduler list', () => {
-    const src = readFileSync(
-      join(import.meta.dirname, '../../../apps/ingest/src/jobs/scheduler.ts'),
-      'utf8',
-    );
-    const m = src.match(/const CONFIGURABLE_JOBS = \[([\s\S]*?)\] as const;/);
-    expect(m?.[1]).toBeTruthy();
-    const ingest = new Set([...(m?.[1] ?? '').matchAll(/'([a-z-]+)'/g)].map((x) => x[1]));
-    expect(ingest.size).toBeGreaterThan(5);
-    expect([...CONFIGURABLE_JOBS].sort()).toEqual([...ingest].sort());
+  it('is the shared definition in @ai-agents-observability/schemas', () => {
+    expect([...CONFIGURABLE_JOBS].sort()).toEqual([...SHARED_CONFIGURABLE_JOBS].sort());
   });
 });
 
