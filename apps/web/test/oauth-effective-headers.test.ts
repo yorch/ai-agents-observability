@@ -35,6 +35,19 @@ function effective(fromConfig: Kv[], res: Response): Map<string, string> {
   return out;
 }
 
+const isCsp = (h: Kv) => h.key.toLowerCase() === 'content-security-policy';
+
+function parseCsp(csp: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const part of csp.split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name) {
+      out.set(name, sources.sort());
+    }
+  }
+  return out;
+}
+
 const BASE = 'https://app.example.com';
 const get = (path: string, cookie = true) =>
   new NextRequest(`${BASE}${path}`, { headers: cookie ? { cookie: 'cc_access=tok' } : {} });
@@ -53,7 +66,18 @@ describe('effective response headers on the OAuth consent and approval routes', 
     '%s: frame-ancestors none, no-store and DENY survive the global config',
     async (_name, make) => {
       const eff = effective(await configHeaders(), make());
-      expect(eff.get('content-security-policy')).toBe("frame-ancestors 'none'");
+      // The FULL global policy survives (parsed directive sets, not substrings),
+      // with frame-ancestors 'none' and no form-action.
+      const global = parseCsp((await configHeaders()).find(isCsp)?.value ?? '');
+      const onRoute = parseCsp(eff.get('content-security-policy') ?? '');
+      expect(global.get('default-src')).toEqual(["'self'"]);
+      expect(global.get('script-src')).toContain("'self'");
+      for (const [directive, sources] of global) {
+        expect(onRoute.get(directive), directive).toEqual(sources);
+      }
+      expect([...onRoute.keys()].sort()).toEqual([...global.keys()].sort());
+      expect(onRoute.get('frame-ancestors')).toEqual(["'none'"]);
+      expect(onRoute.has('form-action')).toBe(false);
       expect(eff.get('x-frame-options')).toBe('DENY');
       expect(eff.get('cache-control')).toBe('no-store');
       expect(eff.get('pragma')).toBe('no-cache');
@@ -72,12 +96,12 @@ describe('effective response headers on the OAuth consent and approval routes', 
     expect(eff.get('content-security-policy')).not.toMatch(/form-action/);
   });
 
-  it('names the headers that rely on the proxy overriding the global config', async () => {
+  it('names the headers that rely on the proxy overriding the global config (not the CSP)', async () => {
     const cfg = new Map((await configHeaders()).map((h) => [h.key.toLowerCase(), h.value]));
     const overridden = Object.entries(OAUTH_SECURITY_HEADERS)
       .filter(([k, v]) => cfg.has(k.toLowerCase()) && cfg.get(k.toLowerCase()) !== v)
       .map(([k]) => k.toLowerCase())
       .sort();
-    expect(overridden).toEqual(['content-security-policy', 'referrer-policy']);
+    expect(overridden).toEqual(['referrer-policy']);
   });
 });

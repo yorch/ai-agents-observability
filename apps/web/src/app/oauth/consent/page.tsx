@@ -1,4 +1,4 @@
-import { getPendingRequest, redirectDisplayHost } from '@ai-agents-observability/oauth';
+import { getPendingRequest } from '@ai-agents-observability/oauth';
 import { notFound } from 'next/navigation';
 
 import { Badge } from '@/components/ui/Badge';
@@ -9,6 +9,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import {
   CONSENT_ERRORS,
+  describeRedirect,
   displayClientName,
   isRequestId,
   parseConsentError,
@@ -52,6 +53,7 @@ export default async function ConsentPage({ searchParams }: Props) {
   }
 
   const { request, offered, prechecked, remembered, withheld } = view;
+  const destination = describeRedirect(request.redirectUri);
   const identity = user.displayName ?? user.githubLogin ?? user.email ?? 'your account';
 
   return (
@@ -72,10 +74,8 @@ export default async function ConsentPage({ searchParams }: Props) {
         </p>
         <p className="text-text-2">
           After you decide, your browser is sent to{' '}
-          <span className="break-all font-mono text-text">
-            {redirectDisplayHost(request.redirectUri)}
-          </span>
-          .
+          <span className="break-all font-mono text-text">{destination.value}</span>, which is{' '}
+          {destination.kindLabel}.
         </p>
         <p className="text-text-3">
           Client id <span className="font-mono">{request.clientId.slice(0, 8)}</span>

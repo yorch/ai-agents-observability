@@ -143,7 +143,7 @@ describe('ProxyCountWatch', () => {
       trusted_proxy_count: 1,
     });
     watch.check(headers('203.0.113.9'), 2, warn);
-    expect(warns).toHaveLength(1); // throttled: same condition within a minute
+    expect(warns).toHaveLength(1); // throttled: same condition within 15 minutes
   });
 
   it('warns when the header is present but the count is zero', () => {
@@ -163,12 +163,12 @@ describe('ProxyCountWatch', () => {
     expect(warns).toHaveLength(0);
   });
 
-  it('throttles to once per minute per condition, independently', () => {
+  it('throttles to once per 15 minutes per condition, independently', () => {
     const { advance, warn, warns, watch } = mk();
     watch.check(headers(undefined), 1, warn);
     watch.check(headers('203.0.113.9'), 0, warn); // other condition: its own slot
     expect(warns).toHaveLength(2);
-    advance(59_000);
+    advance(15 * 60_000 - 1_000);
     watch.check(headers(undefined), 1, warn);
     expect(warns).toHaveLength(2);
     advance(1_000);
