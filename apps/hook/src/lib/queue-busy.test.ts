@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { createDeadline, HOOK_DEADLINE_MS } from './deadline';
 import { claimWithRetry } from './drainer-spawn';
 import { ENQUEUE_BUDGET_MS, isBusy, openQueue, retryBusy } from './queue';
 import { openQueueReader } from './queue-reader';
@@ -136,14 +137,18 @@ describe('write contention', () => {
   it('gives up after the budget, not when the holder lets go, and queues nothing', async () => {
     const q = openQueue();
     const held = await holdWriteLock(`${tmpHome}/queue.db`, 'signal');
-    const t0 = performance.now();
-    expect(() => q.enqueue(row(EVENT.event_id))).toThrow(/locked/);
-    const elapsed = performance.now() - t0;
+    let elapsed = 0;
+    try {
+      const t0 = performance.now();
+      expect(() => q.enqueue(row(EVENT.event_id))).toThrow(/locked/);
+      elapsed = performance.now() - t0;
+    } finally {
+      held.release();
+      await held.released;
+    }
     // It really retried (one attempt alone gives up after ~100 ms) and it stopped.
     expect(elapsed).toBeGreaterThanOrEqual(ENQUEUE_BUDGET_MS - 50);
     expect(elapsed).toBeLessThan(MAX_HOOK_WAIT_MS);
-    held.release();
-    await held.released;
     q.close();
     expect(count(tmpHome)).toBe(0);
   });
@@ -152,9 +157,12 @@ describe('write contention', () => {
     const q = openQueue();
     const batch = ids(4).map(row);
     const held = await holdWriteLock(`${tmpHome}/queue.db`, 'signal');
-    expect(() => q.enqueueBatch(batch)).toThrow(/locked/);
-    held.release();
-    await held.released;
+    try {
+      expect(() => q.enqueueBatch(batch)).toThrow(/locked/);
+    } finally {
+      held.release();
+      await held.released;
+    }
     expect(count(tmpHome)).toBe(0);
 
     q.enqueueBatch(batch);
@@ -177,11 +185,15 @@ describe('write contention', () => {
   it('a batch of 10 under a held lock costs about one budget, not ten', async () => {
     const q = openQueue();
     const held = await holdWriteLock(`${tmpHome}/queue.db`, 'signal');
-    const t0 = performance.now();
-    expect(() => q.enqueueBatch(ids(10).map(row))).toThrow(/locked/);
-    const elapsed = performance.now() - t0;
-    held.release();
-    await held.released;
+    let elapsed = 0;
+    try {
+      const t0 = performance.now();
+      expect(() => q.enqueueBatch(ids(10).map(row))).toThrow(/locked/);
+      elapsed = performance.now() - t0;
+    } finally {
+      held.release();
+      await held.released;
+    }
     q.close();
     // One event alone costs ~ENQUEUE_BUDGET_MS here; per-event budgets would make this ~10x.
     expect(elapsed).toBeLessThan(MAX_HOOK_WAIT_MS);
@@ -299,6 +311,14 @@ describe('what counts as busy', () => {
     }
   });
 
+  it('classifies by the message for extended codes: an extended code with an unrelated message is NOT busy (pinned, Bun never produces it)', () => {
+    expect(isBusy({ code: 'SQLITE_BUSY', message: 'anything' })).toBe(true); // the exact code
+    expect(isBusy({ code: 'SQLITE_BUSY_TIMEOUT', message: 'database is locked' })).toBe(true);
+    expect(isBusy({ code: 'SQLITE_BUSY_TIMEOUT', message: 'x' })).toBe(false); // the documented gap
+    expect(isBusy({ code: 'SQLITE_LOCKED', message: 'database table is locked' })).toBe(false);
+    expect(isBusy(undefined)).toBe(false);
+  });
+
   it('stops retrying at the budget and rethrows the busy error', () => {
     let calls = 0;
     const t0 = performance.now();
@@ -310,5 +330,78 @@ describe('what counts as busy', () => {
     ).toThrow(/locked/);
     expect(calls).toBeGreaterThan(1);
     expect(performance.now() - t0).toBeLessThan(60 + SLACK_MS);
+  });
+});
+
+describe('one retry deadline per hook', () => {
+  const busyErr = () => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+
+  it('sites sharing a deadline spend it once, however many of them retry', () => {
+    const deadline = createDeadline(120);
+    const t0 = performance.now();
+    for (let site = 0; site < 3; site++) {
+      expect(() =>
+        retryBusy(
+          () => {
+            throw busyErr();
+          },
+          500, // each site alone would retry for 500 ms
+          deadline,
+        ),
+      ).toThrow(/locked/);
+    }
+    // 3 x 500 ms standalone; sharing: about the deadline, and later sites do not retry at all.
+    expect(performance.now() - t0).toBeLessThan(120 + SLACK_MS / 4);
+    expect(deadline.remaining()).toBe(0);
+  });
+
+  it('a site still makes its first attempt when the deadline is already spent', () => {
+    let calls = 0;
+    expect(
+      retryBusy(
+        () => {
+          calls += 1;
+          return 'ok';
+        },
+        500,
+        createDeadline(0),
+      ),
+    ).toBe('ok');
+    expect(calls).toBe(1);
+  });
+
+  it('the schema upgrade and the enqueue draw on the queue deadline, not their own 500 ms', async () => {
+    const db = new Database(`${tmpHome}/queue.db`, { create: true });
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.close(); // user_version 0: the upgrade needs the lock
+    const held = await holdWriteLock(`${tmpHome}/queue.db`, 'signal');
+    const t0 = performance.now();
+    try {
+      expect(() => openQueue(undefined, { deadline: createDeadline(150) })).toThrow(/locked/);
+    } finally {
+      held.release();
+      await held.released;
+    }
+    const elapsed = performance.now() - t0;
+    expect(elapsed).toBeGreaterThanOrEqual(100);
+    expect(elapsed).toBeLessThan(ENQUEUE_BUDGET_MS - 50); // standalone it retries ~500 ms
+
+    // claim: same deadline mechanics, on a queue that is open
+    const q = openQueue();
+    q.db.exec("UPDATE drain_state SET mode = 'on-demand' WHERE id = 1");
+    const held2 = await holdWriteLock(`${tmpHome}/queue.db`, 'signal');
+    const t1 = performance.now();
+    try {
+      expect(() => claimWithRetry(q.db, {}, 300, createDeadline(100))).toThrow(/locked/);
+    } finally {
+      held2.release();
+      await held2.released;
+      q.close();
+    }
+    expect(performance.now() - t1).toBeLessThan(300 - 20);
+  });
+
+  it('the hook deadline stays under Claude Code’s ~1.5 s kill with room for start-up', () => {
+    expect(HOOK_DEADLINE_MS).toBeLessThanOrEqual(1_000);
   });
 });
