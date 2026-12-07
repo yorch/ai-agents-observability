@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   denyConfirmation: vi.fn(),
   getPendingRequest: vi.fn(),
   loadGrantableScopes: vi.fn(),
+  proxyCount: { value: undefined as number | undefined },
 }));
 
 vi.mock('@ai-agents-observability/oauth', async () => {
@@ -32,6 +33,7 @@ vi.mock('@/lib/config', () => ({
     appBaseUrl: APP,
     isProduction: true,
     mcpPublicUrl: 'https://mcp.example.com',
+    trustedProxyCount: mocks.proxyCount.value,
   }),
 }));
 vi.mock('@/lib/oauth-origin', async () => await import('../src/lib/oauth-origin'));
@@ -98,6 +100,7 @@ const consentFields = (over: Record<string, string | string[]> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.proxyCount.value = undefined;
   mocks.currentUser.mockResolvedValue({ id: 'u1', orgRole: 'MEMBER' });
   mocks.loadGrantableScopes.mockResolvedValue(['me:read', 'me:write', 'me:privacy']);
   mocks.getPendingRequest.mockResolvedValue(pendingFor('https://client.example/cb'));
@@ -356,7 +359,7 @@ describe('POST /oauth/approve/decision', () => {
     });
   });
 
-  it('passes the client ip (x-real-ip; XFF ignored without trusted proxies) and user agent on approve and deny', async () => {
+  it('records NO ip on approve and deny when TRUSTED_PROXY_COUNT is unset (X-Real-IP and XFF are client-chosen)', async () => {
     const headers = {
       origin: APP,
       'user-agent': 'Mozilla/5.0 test',
@@ -366,12 +369,31 @@ describe('POST /oauth/approve/decision', () => {
     await approvePost(post('/oauth/approve/decision', fields(), headers));
     expect(mocks.approveConfirmation).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ ip: '203.0.113.9', userAgent: 'Mozilla/5.0 test' }),
+      expect.objectContaining({ ip: null, userAgent: 'Mozilla/5.0 test' }),
     );
     await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' }), headers));
     expect(mocks.denyConfirmation).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ ip: '203.0.113.9', userAgent: 'Mozilla/5.0 test' }),
+      expect.objectContaining({ ip: null, userAgent: 'Mozilla/5.0 test' }),
+    );
+  });
+
+  it('records the Nth-from-right X-Forwarded-For entry, not the client-written one (review example)', async () => {
+    mocks.proxyCount.value = 1;
+    const headers = {
+      origin: APP,
+      'x-forwarded-for': '6.6.6.6, 1.2.3.4',
+      'x-real-ip': '9.9.9.9',
+    };
+    await approvePost(post('/oauth/approve/decision', fields(), headers));
+    expect(mocks.approveConfirmation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ ip: '1.2.3.4' }),
+    );
+    await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' }), headers));
+    expect(mocks.denyConfirmation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ ip: '1.2.3.4' }),
     );
   });
 

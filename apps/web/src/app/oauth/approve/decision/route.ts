@@ -11,7 +11,7 @@ import {
 } from '@/lib/oauth-consent';
 import { publicAppOrigin } from '@/lib/oauth-origin';
 import { getPrisma } from '@/lib/prisma';
-import { clientIp } from '@/lib/request-meta';
+import { trustedClientIp } from '@/lib/request-meta';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,10 +71,12 @@ export async function POST(req: Request): Promise<Response> {
   if (approvalNonce === '') {
     return failed;
   }
-  // Request metadata for the audit row. `clientIp` honours TRUSTED_PROXY_COUNT (a
-  // spoofable X-Forwarded-For is ignored unless that is configured); the user agent
-  // is untrusted and is bounded where the row is written.
-  const meta = { ip: clientIp(req.headers), userAgent: req.headers.get('user-agent') };
+  // Request metadata for the audit row. `trustedClientIp` is the shared Nth-from-right
+  // derivation (same as apps/mcp): X-Forwarded-For entries the client could have written
+  // and X-Real-IP are never used, so the approver cannot choose the recorded address
+  // (null when TRUSTED_PROXY_COUNT is 0). The user agent is untrusted and is bounded
+  // where the row is written.
+  const meta = { ip: trustedClientIp(req.headers), userAgent: req.headers.get('user-agent') };
   const db = getPrisma();
   try {
     if (decision === 'approve') {

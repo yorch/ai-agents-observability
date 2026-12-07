@@ -96,6 +96,10 @@ describe('clientIp', () => {
     expect(clientIp(headers('1.2.3.4'), 0)).toBe(UNKNOWN_IP);
   });
 
+  it('picks the Nth entry from the right, not the client-written one (review example)', () => {
+    expect(clientIp(headers('6.6.6.6, 1.2.3.4'), 1)).toBe('1.2.3.4');
+  });
+
   it('never trusts X-Real-IP', () => {
     expect(clientIp(headers(undefined, { 'x-real-ip': '9.9.9.9' }), 1, '198.51.100.5')).toBe(
       '198.51.100.5',
@@ -125,6 +129,37 @@ describe('clientIp', () => {
     expect(ipRateKey('::ffff:cb00:7109')).toBe('203.0.113.9');
     expect(ipRateKey('203.0.113.9')).toBe('203.0.113.9');
     expect(ipRateKey('::1')).toBe('0:0:0:0::/64');
+    expect(ipRateKey('::')).toBe('0:0:0:0::/64');
+  });
+
+  it('keys every embedded-IPv4 form by the embedded IPv4 address (review finding 13)', () => {
+    for (const form of [
+      '::ffff:203.0.113.9',
+      '::ffff:cb00:7109',
+      '::203.0.113.9', // IPv4-compatible
+      '::cb00:7109',
+      '::ffff:0:203.0.113.9', // SIIT
+      '::ffff:0:cb00:7109',
+      '64:ff9b::203.0.113.9', // NAT64 well-known prefix
+      '64:ff9b::cb00:7109',
+      '2001:0:4136:e378:8000:63bf:34ff:8ef6', // Teredo (client = complement of last 32 bits)
+    ]) {
+      // (Teredo: 34ff:8ef6 complemented is cb00:7109.)
+      expect(ipRateKey(form)).toBe('203.0.113.9');
+      expect(ipCeilingKey(ipRateKey(form))).toBeNull();
+    }
+    // Distinct embedded addresses do not collide.
+    expect(ipRateKey('64:ff9b::1.2.3.4')).not.toBe(ipRateKey('64:ff9b::5.6.7.8'));
+    expect(ipRateKey('::1.2.3.4')).not.toBe(ipRateKey('::5.6.7.8'));
+    // Plain 64:ff9b:1::/48 style or ordinary addresses still key by /64.
+    expect(ipRateKey('64:ff9b:1::1')).toBe('64:ff9b:1:0::/64');
+  });
+
+  it('keys anything that is not an IP to the one shared UNKNOWN_IP bucket (no attacker-minted keys)', () => {
+    expect(ipRateKey('not-an-ip')).toBe(UNKNOWN_IP);
+    expect(ipRateKey('<script>')).toBe(UNKNOWN_IP);
+    expect(ipRateKey('1.2.3')).toBe(UNKNOWN_IP);
+    expect(ipRateKey('')).toBe(UNKNOWN_IP);
   });
 
   it('derives the /48 ceiling key from a /64 key only', () => {

@@ -25,8 +25,9 @@ const WebConfigSchema = z.object({
   s3Region: z.string().default('us-east-1'),
   s3SecretAccessKey: z.string().min(1),
   // Number of trusted reverse proxies in front of the web app. When set,
-  // clientIp() takes the Nth-from-right entry from X-Forwarded-For. When
-  // unset, XFF is ignored and the first hop is not trusted.
+  // clientIp() takes the Nth-from-right entry from X-Forwarded-For (the same
+  // derivation as apps/mcp). When unset or 0, XFF is ignored; clientIp() then
+  // falls back to X-Real-IP, trustedClientIp() (approval audit rows) to null.
   trustedProxyCount: z.coerce.number().int().min(0).optional(),
   // Org-wide business value of one delivered Jira story point, in USD. When set
   // (> 0), /org/roi shows value-delivered vs agent-spend. Optional: the whole
