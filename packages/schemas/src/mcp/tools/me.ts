@@ -257,8 +257,7 @@ export const meListCliTokens = read({
 
 export const meUpdateProfile = write({
   access: 'any',
-  auditAction: null,
-  auditDeferred: 'web saveProfile writes no audit row; parity, deferred (design section 10, F22)',
+  auditAction: 'PROFILE_UPDATED',
   description:
     'Change your display name (at most 5 changes per day). The email address cannot be changed over MCP.',
   idempotent: true,

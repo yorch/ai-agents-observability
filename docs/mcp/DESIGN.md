@@ -445,7 +445,7 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 
 | Tool | Input | Scope | Tier | Role | Flags | Audit |
 |---|---|---|---|---|---|---|
-| `me_update_profile` | `{display_name<=120, confirm, confirm_token?}` (**display name only; the email is not editable over MCP**) | `me:write` | 1 | any | idempotent; max 5 changes/day/user; output treated as untrusted | - (parity); deferred audit, section 10 |
+| `me_update_profile` | `{display_name<=120, confirm, confirm_token?}` (**display name only; the email is not editable over MCP**) | `me:write` | 1 | any | idempotent; max 5 MCP changes/24 h/user, counted durably from `PROFILE_UPDATED` audit rows; output treated as untrusted | `PROFILE_UPDATED` (in_tx; fields only, never values) |
 | `me_submit_session_feedback` | `{session_id, sentiment?: 'up'\|'down', note<=2000?, rubric_shape?, task_outcome?, confirm...}` (all-empty clears) | `me:write` | 1 | owner of session | idempotent | - |
 | `me_link_session_pull_request` | `{session_id, repo, number, confirm...}` | `me:write` | 1 | owner | idempotent, alters PR cost attribution; owner check uses `ctx.allRunsDb(reason)` | - |
 | `me_unlink_session_pull_request` | same | `me:write` | 1 | owner | **destructive** | - (audit deferred, section 10) |

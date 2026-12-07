@@ -90,8 +90,26 @@ describe('updatePrivacySettings', () => {
 });
 
 describe('updateProfile', () => {
+  const profileTx = (
+    over: { current?: { displayName: string | null; email: string | null }; count?: number } = {},
+  ) => ({
+    auditLog: {
+      count: vi.fn().mockResolvedValue(over.count ?? 0),
+      create: vi.fn(),
+    },
+    user: {
+      findUnique: vi
+        .fn()
+        .mockResolvedValue(over.current ?? { displayName: 'Old', email: 'old@b.co' }),
+      update: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        displayName: 'displayName' in data ? data.displayName : 'Old',
+        email: 'email' in data ? data.email : 'old@b.co',
+      })),
+    },
+  });
+
   it('rejects a long display name and bad email', async () => {
-    const tx = { user: { update: vi.fn() } };
+    const tx = profileTx();
     const a = await updateProfile(ctxWith(tx), { displayName: 'x'.repeat(121) });
     expect(!a.ok && a.message).toBe('Display name must be 120 characters or fewer.');
     const b = await updateProfile(ctxWith(tx), { displayName: 'a', email: 'nope' });
@@ -100,9 +118,7 @@ describe('updateProfile', () => {
   });
 
   it('refuses email on mcp but accepts display name alone', async () => {
-    const tx = {
-      user: { update: vi.fn().mockResolvedValue({ displayName: 'A', email: 'a@b.co' }) },
-    };
+    const tx = profileTx();
     const refused = await updateProfile(ctxWith(tx, mcp), { displayName: 'A', email: 'a@b.co' });
     expect(!refused.ok && refused.code).toBe('policy_denied');
     const ok = await updateProfile(ctxWith(tx, mcp), { displayName: 'A' });
@@ -111,9 +127,86 @@ describe('updateProfile', () => {
   });
 
   it('maps a unique violation to the existing message', async () => {
-    const tx = { user: { update: vi.fn().mockRejectedValue({ code: 'P2002' }) } };
+    const tx = profileTx();
+    tx.user.update.mockRejectedValue({ code: 'P2002' });
     const out = await updateProfile(ctxWith(tx), { displayName: 'A', email: 'a@b.co' });
     expect(!out.ok && out.message).toBe('That email is already used by another account.');
+  });
+
+  it('audits the changed fields in the same transaction, never the values', async () => {
+    const tx = profileTx();
+    const out = await updateProfile(ctxWith(tx), {
+      displayName: 'Brand New Name',
+      email: 'new@b.co',
+    });
+    expect(out.ok && out.value.changed).toEqual(['display_name', 'email']);
+    expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
+    const data = tx.auditLog.create.mock.calls[0]?.[0].data;
+    expect(data).toMatchObject({
+      action: 'PROFILE_UPDATED',
+      actorUserId: ME,
+      justification: 'Changed fields: display_name, email',
+      targetUserId: ME,
+    });
+    const text = JSON.stringify(data);
+    for (const v of ['Brand New Name', 'new@b.co', 'old@b.co', 'Old']) {
+      expect(text).not.toContain(v);
+    }
+    expect(data.context).toBeUndefined();
+  });
+
+  it('writes only the changed field and its audit row on an email-only change', async () => {
+    const tx = profileTx({ current: { displayName: 'Old', email: 'old@b.co' } });
+    const out = await updateProfile(ctxWith(tx), { displayName: 'Old', email: 'new@b.co' });
+    expect(out.ok && out.value.changed).toEqual(['email']);
+    expect(tx.user.update.mock.calls[0]?.[0].data).toEqual({ email: 'new@b.co' });
+    expect(tx.auditLog.create.mock.calls[0]?.[0].data.justification).toBe('Changed fields: email');
+    expect(tx.auditLog.count).not.toHaveBeenCalled();
+  });
+
+  it('gives the MCP channel its audit context row', async () => {
+    const tx = profileTx();
+    await updateProfile(ctxWith(tx, mcp), { displayName: 'New' });
+    expect(tx.auditLog.create.mock.calls[0]?.[0].data.context.create.channel).toBe('MCP');
+  });
+
+  it('writes nothing on a no-op save', async () => {
+    const tx = profileTx({ current: { displayName: 'Same', email: 'a@b.co' } });
+    const out = await updateProfile(ctxWith(tx), { displayName: ' Same ', email: 'a@b.co' });
+    expect(out.ok && out.value).toEqual({ changed: [], displayName: 'Same', email: 'a@b.co' });
+    expect(tx.user.update).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('counts the last 24 h of MCP-channel rows only, after the actor lock', async () => {
+    const tx = profileTx({ count: 4 });
+    const ctx = ctxWith(tx, mcp);
+    lockSql.length = 0;
+    const out = await updateProfile(ctx, { displayName: 'Fifth' });
+    expect(out.ok).toBe(true);
+    const where = tx.auditLog.count.mock.calls[0]?.[0].where;
+    expect(where).toMatchObject({
+      action: 'PROFILE_UPDATED',
+      actorUserId: ME,
+      context: { is: { channel: 'MCP' } },
+      ts: { gte: new Date(NOW.getTime() - 86_400_000) },
+    });
+    expect(lockSql[0]).toContain('FOR NO KEY UPDATE');
+  });
+
+  it('refuses the sixth MCP display-name change within 24 h and writes nothing', async () => {
+    const tx = profileTx({ count: 5 });
+    const out = await updateProfile(ctxWith(tx, mcp), { displayName: 'Sixth' });
+    expect(out).toMatchObject({ code: 'rate_limited', ok: false });
+    expect(tx.user.update).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("does not rate-limit a web edit (the budget is the agent channel's)", async () => {
+    const tx = profileTx({ count: 99 });
+    const out = await updateProfile(ctxWith(tx), { displayName: 'Web edit' });
+    expect(out.ok).toBe(true);
+    expect(tx.auditLog.count).not.toHaveBeenCalled();
   });
 });
 

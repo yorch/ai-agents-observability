@@ -162,6 +162,7 @@ export async function makeMcpHarness(
   const db = new FakeDb();
   const keyPair = await makeKeyPair();
   const clock = { now: new Date(START) };
+  db.now = () => new Date(clock.now);
   const limiter = new InMemoryRateLimiter({ now: () => clock.now.getTime() });
   const registry = opts.registry ?? new ToolRegistry({ allowUncatalogued: true });
   const logs: LogLine[] = [];

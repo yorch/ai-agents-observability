@@ -28,6 +28,7 @@ const ACTION_LABELS: Record<string, string> = {
   // action taken *on* the subject, like every other row in this feed.
   JUDGE_READ_TRANSCRIPT: 'automated evaluation read transcript',
   MCP_STEPUP_DENIED: 'agent approval request denied',
+  PROFILE_UPDATED: 'profile updated',
   VIEW_SESSION: 'viewed session',
   VIEW_TRANSCRIPT: 'viewed transcript',
 };

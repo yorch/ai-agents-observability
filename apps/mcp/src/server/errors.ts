@@ -42,6 +42,7 @@ export const ACTION_ERROR_TO_TOOL_ERROR: Readonly<Record<ActionError, McpToolErr
   last_admin: 'conflict',
   not_found: 'not_found',
   policy_denied: 'forbidden',
+  rate_limited: 'rate_limited',
   self_action_refused: 'forbidden',
   unauthenticated: 'forbidden',
 };
@@ -63,6 +64,7 @@ export const ACTION_ERROR_MESSAGES: Readonly<Record<ActionError, string>> = {
   last_admin: 'Refused: this would leave the organisation without an active admin.',
   not_found: 'The target was not found.',
   policy_denied: 'The server policy does not allow this change over MCP.',
+  rate_limited: 'Rate limit reached for this action; retry later.',
   self_action_refused: 'You cannot perform this action on yourself or on your own request.',
   unauthenticated: 'You are not allowed to do this.',
 };
