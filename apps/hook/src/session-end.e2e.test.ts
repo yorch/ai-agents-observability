@@ -209,31 +209,29 @@ maybe('SessionEnd with a large cold transcript, compiled binary', () => {
     expect(elapsed).toBeLessThan(1_300);
   }, 60_000);
 
-  // Claude Code kills a SessionEnd hook at its deadline (1.5 s by default). Killed 150 ms
-  // and 250 ms after it started, with ~5,000 rows of a cold transcript still to go, the
-  // hook must already have left its SessionEnd row and its ship marker.
-  for (const killAtMs of [150, 250]) {
-    it(`a hook killed ${killAtMs} ms in leaves the SessionEnd row and the marker; reruns finish with no duplicates`, async () => {
-      const attempt = async () => {
-        const s = setup();
-        const p = spawnHook(s, 'session-end', sessionEndPayload(s));
-        await Bun.sleep(killAtMs);
-        p.kill('SIGKILL');
-        await p.exited;
-        return {
-          marker: existsSync(marker(s)),
-          s,
-          sessionEnd: count(s.m, eventType('SessionEnd')),
-        };
-      };
-      // A busy box can delay the process start past the kill; try once more before judging.
-      let run = await attempt();
-      if (run.sessionEnd !== 1 || !run.marker) {
-        run = await attempt();
-      }
-      const { s } = run;
-      expect(run.sessionEnd).toBe(1);
-      expect(run.marker).toBe(true);
+  // Claude Code kills a SessionEnd hook at its deadline (1.5 s by default). Killed mid-tail,
+  // with thousands of rows of a cold transcript still to go, the hook must already have left
+  // its SessionEnd row and its ship marker. The kill is timed from the moment the hook is
+  // PROVABLY past them (row and marker on disk), not from the spawn: a fixed offset from the
+  // spawn raced the compiled binary's own start-up, which took 140-260 ms on a loaded box
+  // (measured), so a 150 ms kill landed before the hook had queued anything.
+  for (const killAfterMarkerMs of [50, 150]) {
+    it(`a hook killed ${killAfterMarkerMs} ms after its SessionEnd row and marker leaves a cursor that never runs ahead; reruns finish with no duplicates`, async () => {
+      const s = setup();
+      const p = spawnHook(s, 'session-end', sessionEndPayload(s));
+      await until(
+        () => count(s.m, eventType('SessionEnd')) === 1 && existsSync(marker(s)),
+        20_000,
+        'SessionEnd row and marker',
+      );
+      await Bun.sleep(killAfterMarkerMs);
+      p.kill('SIGKILL');
+      await p.exited;
+
+      expect(count(s.m, eventType('SessionEnd'))).toBe(1);
+      expect(existsSync(marker(s))).toBe(true);
+      // Killed mid-tail, not after it: the rest is still to come.
+      expect(count(s.m, eventType('Stop'))).toBeLessThan(TURNS);
       // The cursor never runs ahead of what is queued.
       expect(cursor(s)?.turns ?? 0).toBeLessThanOrEqual(count(s.m, eventType('Stop')));
 

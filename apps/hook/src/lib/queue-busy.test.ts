@@ -74,6 +74,36 @@ describe('write contention', () => {
     db.close();
   });
 
+  it('hook enqueue survives a lock holder that outlasts one busy timeout, and still gives up in bounded time', async () => {
+    // A lock held longer than the 100 ms busy timeout (a holder descheduled on a loaded
+    // machine) used to make the first attempt throw and the hook drop its event.
+    const q = openQueue();
+    const row = (id: string) => ({
+      event_id: id,
+      payload_json: JSON.stringify({ ...EVENT, event_id: id }),
+      ts: new Date().toISOString(),
+    });
+    const held = await holdWriteLock(`${tmpHome}/queue.db`, 160);
+    const t0 = Date.now();
+    expect(() => q.enqueue(row(EVENT.event_id))).not.toThrow();
+    expect(Date.now()).toBeGreaterThanOrEqual(held.releaseAt - CLOCK_SLACK_MS);
+    expect(Date.now() - t0).toBeGreaterThan(100); // it really outlasted one timeout
+    await held.released;
+
+    // A holder far longer than every attempt: still an error (the hook logs it and exits 0),
+    // and after (1 + retries) x 100 ms, not after the holder lets go.
+    const long = await holdWriteLock(`${tmpHome}/queue.db`, 1_500);
+    const t1 = Date.now();
+    expect(() => q.enqueue(row('0192f3a0-7c1e-7b2a-9d4e-000000000003'))).toThrow(/locked/);
+    expect(Date.now() - t1).toBeLessThan(900);
+    q.close();
+    await long.released;
+
+    const db = new Database(`${tmpHome}/queue.db`);
+    expect(db.query<{ c: number }, []>('SELECT COUNT(*) AS c FROM events_queue').get()?.c).toBe(1);
+    db.close();
+  });
+
   it('flusher-side writes wait out a competing write instead of throwing', async () => {
     const q = openQueue();
     q.enqueue({
