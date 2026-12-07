@@ -239,7 +239,10 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
       query: 'secret',
     });
     expect(res.isError).toBe(false);
-    const rows = h.db.audits('VIEW_TRANSCRIPT');
+    // One call-start row (no target) plus one row per distinct session returned.
+    const all = h.db.audits('VIEW_TRANSCRIPT');
+    expect(all.filter((r) => !r.targetSessionId)).toHaveLength(1);
+    const rows = all.filter((r) => r.targetSessionId);
     expect(rows.map((r) => r.targetSessionId).sort()).toEqual([IDS.sessionA, IDS.sessionB]);
     expect(rows[0]).toMatchObject({ actorUserId: IDS.adminUser, targetUserId: IDS.owner });
     const items = (res.structured as { items: { excerpt: unknown }[] }).items;
@@ -309,6 +312,44 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
       expect(code(res)).toBe('rate_limited');
     });
 
+    it('counts every call even when the caller sends the same X-Request-Id each time', async () => {
+      await seedCalls(195);
+      const { sessionId, token } = await session(h, IDS.adminUser, SCOPES);
+      for (let i = 0; i < 5; i += 1) {
+        const res = await h.call(
+          token,
+          sessionId,
+          'org_search_transcripts',
+          { query: 'secret' },
+          { headers: { 'X-Request-Id': 'aaaaaaaa' } },
+        );
+        expect(res.isError).toBe(false);
+      }
+      const ids = h.db.auditContexts
+        .filter((c) => !String(c.requestId).startsWith('req-'))
+        .map((c) => c.requestId);
+      expect(new Set(ids).size).toBe(5);
+      expect(ids).not.toContain('aaaaaaaa');
+      const res = await h.call(
+        token,
+        sessionId,
+        'org_search_transcripts',
+        { query: 'secret' },
+        { headers: { 'X-Request-Id': 'aaaaaaaa' } },
+      );
+      expect(code(res)).toBe('rate_limited');
+    });
+
+    it('counts a call whose search throws (the call-start row is written first)', async () => {
+      O.searchTranscripts.mockRejectedValueOnce(new Error('statement timeout'));
+      const res = await search();
+      expect(res.isError).toBe(true);
+      expect(h.db.audits('VIEW_TRANSCRIPT')).toHaveLength(1);
+      await seedCalls(198);
+      expect((await search()).isError).toBe(false);
+      expect(code(await search())).toBe('rate_limited');
+    });
+
     it('counts calls, not rows: many rows with one request id are one call', async () => {
       await seedCalls(150, 3);
       expect((await search()).isError).toBe(false);
@@ -336,7 +377,8 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
           .filter((c) => c.toolName === 'org_search_transcripts')
           .map((c) => c.requestId),
       );
-      expect(h.db.audits('VIEW_TRANSCRIPT')).toHaveLength(2);
+      // Per call: one call-start row plus one row for the session.
+      expect(h.db.audits('VIEW_TRANSCRIPT')).toHaveLength(4);
       expect(ids.size).toBe(2);
     });
 

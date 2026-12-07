@@ -10,12 +10,13 @@ export function newRequestId(): string {
 }
 
 /**
- * Accept a caller-supplied `X-Request-Id` only when it is a short token of safe
- * characters (it lands in logs and the audit context row); otherwise mint one.
+ * A caller-supplied `X-Request-Id`, kept ONLY for log correlation: it is untrusted, bounded
+ * (short token of safe characters) and never reaches the audit context row, a dedupe key or
+ * a count. Anything else is dropped.
  */
-export function requestIdFrom(headers: Headers): string {
+export function clientRequestIdFrom(headers: Headers): string | undefined {
   const supplied = headers.get('x-request-id');
-  return supplied && REQUEST_ID_RE.test(supplied) ? supplied : newRequestId();
+  return supplied && REQUEST_ID_RE.test(supplied) ? supplied : undefined;
 }
 
 /** The socket peer address when running under Bun.serve (Hono passes `server` as env). */
@@ -29,11 +30,18 @@ export function peerAddress(c: Pick<Context, 'env' | 'req'>): string | undefined
   }
 }
 
-export type McpRequestMeta = RequestMeta & { requestId: string; ip: string };
+export type McpRequestMeta = RequestMeta & {
+  /** Server-minted for EVERY request. The only id the audit log, dedupe and counts use. */
+  requestId: string;
+  /** Untrusted caller header, bounded; logs only. */
+  clientRequestId?: string;
+  ip: string;
+};
 
 /**
  * Per-request metadata for audit rows and logs: the client IP (honouring
- * `TRUSTED_PROXY_COUNT`; X-Real-IP is never read), the user agent and a request id.
+ * `TRUSTED_PROXY_COUNT`; X-Real-IP is never read), the user agent and a SERVER-MINTED
+ * request id (a caller cannot choose it: durable per-call caps count distinct ids).
  */
 export function buildRequestMeta(
   c: Pick<Context, 'env' | 'req'>,
@@ -41,9 +49,11 @@ export function buildRequestMeta(
 ): McpRequestMeta {
   const headers = c.req.raw.headers;
   const ua = headers.get('user-agent');
+  const clientRequestId = clientRequestIdFrom(headers);
   return {
+    ...(clientRequestId ? { clientRequestId } : {}),
     ip: clientIp(headers, trustedProxyCount, peerAddress(c)),
-    requestId: requestIdFrom(headers),
+    requestId: newRequestId(),
     userAgent: ua ? ua.slice(0, 256) : null,
   };
 }
