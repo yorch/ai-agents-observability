@@ -26,6 +26,11 @@ the seed.
 - **Query modules** (`src/*-queries.ts`, `src/page-queries/`): sessions, search, me,
   org, team, reporting, PRs, routing, model policy, quality, security, knowledge,
   prompts, ROI, insights, trends, and cohort/scatter/oversight views.
+- **Audit reads** (`src/audit-queries.ts`): `countDistinctToolCalls` counts distinct tool
+  CALLS (by request id) an actor made in a window, from `audit_log` joined to
+  `audit_log_context`. It backs the durable `org_search_transcripts` daily cap. These tables
+  are not `run_kind`-scoped, so the module carries no guard, and it throws when the count
+  cannot be read (callers fail closed).
 - **Pure helpers**: `pagination.ts`, `time.ts`, `stats.ts`, `scores.ts`,
   `effectiveness.ts`, `visibility.ts`, `grant-policy.ts`, `attribution-coverage.ts`,
   `transcript-parser.ts`, `transcript-turns.ts`.

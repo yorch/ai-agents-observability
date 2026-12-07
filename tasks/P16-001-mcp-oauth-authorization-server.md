@@ -3,7 +3,7 @@ id: P16-001
 title: MCP OAuth 2.1 authorization server (apps/mcp oauth + packages/oauth)
 phase: 16
 workstream: MCP
-status: review
+status: done
 owner: claude
 depends_on: [P1-014, P1-016]
 blocks: [P16-002, P16-003, P16-004]
@@ -25,15 +25,17 @@ rotation, with consent and approval UI in `apps/web`.
 
 ## Acceptance criteria
 
-- [ ] Metadata, JWKS, register, authorize, token and revoke endpoints behave as in DESIGN 1.2.
-- [ ] `localhost` redirect URIs are rejected; loopback IP literals are accepted.
-- [ ] Refresh reuse outside the 30 s race window revokes the family; inside it issues a sibling.
-- [ ] Tier-2 scopes are never remembered and carry the 8 h refresh cap.
-- [ ] `apps/mcp/test/oauth` and `apps/mcp/test/security/oauth-flow.test.ts` pass.
+- [x] Metadata, JWKS, register, authorize, token and revoke endpoints behave as in DESIGN 1.2.
+- [x] `localhost` redirect URIs are rejected; loopback IP literals are accepted.
+- [x] Refresh reuse revokes the family at any time, with no grace window and no sibling (strict rotation; amended from the original 30 s race window, see DESIGN section 11.3).
+- [x] Tier-2 scopes are never remembered and carry the 8 h refresh cap.
+- [x] `apps/mcp/test/oauth` and `apps/mcp/test/security/oauth-flow.test.ts` pass.
 
 ## Implementation notes
 
-Built and reviewed in the MCP branch; this task tracks review of that work.
+Built in the MCP branch and hardened in the follow-up batch. `docs/mcp/DESIGN.md` section 11 lists what changed and every place the code differs from the original design.
+
+> **Caveat (status `done`):** the MCP surface has known gaps, listed in [`docs/mcp/README.md`](../docs/mcp/README.md#known-limitations) and tracked as acceptance items in [`P16-005`](./P16-005-mcp-followups-and-known-gaps.md).
 
 ## Files touched
 

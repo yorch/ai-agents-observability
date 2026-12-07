@@ -43,7 +43,9 @@ Mounted in `src/app.ts`; the two sub-apps own absolute paths, so they mount at t
 
 All `/oauth/*` responses are `Cache-Control: no-store`. Unhandled errors are logged
 without request bodies or query strings (they carry codes and verifiers) and answered
-with an opaque RFC 6749 `server_error`.
+with an opaque RFC 6749 `server_error`. The consent and approval pages are served by
+`apps/web`, which applies the full global CSP plus `frame-ancestors 'none'` to them
+(`apps/web/src/lib/security-headers.ts`).
 
 ## OAuth endpoints and metadata
 
@@ -61,8 +63,11 @@ with an opaque RFC 6749 `server_error`.
   are not supported in v1.
 - **Redirect URIs**: `https://` (no fragment, no userinfo); loopback IP literals
   `http://127.0.0.1:<port>/…` and `http://[::1]:<port>/…` (port ignored at authorize
-  time, path exact); reverse-DNS private-use schemes registered exactly. **`localhost` is
-  rejected** (RFC 8252 section 8.3). Matcher: `packages/oauth/src/redirect.ts`.
+  time, path exact); custom schemes registered exactly, either reverse-DNS private-use
+  schemes (lowercase, at least one dot) or one of three closed editor schemes (`cursor`,
+  `vscode`, `vscode-insiders`). **`localhost` is rejected** (RFC 8252 section 8.3). Matcher:
+  `packages/oauth/src/redirect.ts`. The consent screen shows the host for `https` and
+  loopback destinations and the full URI for custom schemes.
 - **Consent is never skipped.** There is no silent approval on GET. Remembered consent
   (90 days from the explicit grant, never for `https` IP literals) only pre-ticks the
   screen; every authorization needs the POST click (`packages/oauth/src/consent.ts`).
@@ -77,6 +82,10 @@ with an opaque RFC 6749 `server_error`.
   Detection now alerts admins: the `mcp_token_reuse` alert rule (seeded enabled by
   `packages/db/sql/migrations/0005_mcp_token_reuse_rule.sql`, evaluated by ingest from
   `audit_log` only) is in `SECURITY_RULE_TYPES`, so weakening it is tier 2.
+- **Live families are capped per (user, client) at 10** (`MAX_LIVE_FAMILIES_PER_USER_CLIENT`,
+  `packages/oauth/src/tokens.ts`). A mint that would exceed it revokes the least recently
+  rotated families first (`family_cap`, one `MCP_TOKEN_REVOKED` row each) in the same
+  transaction as the mint. The consent row lock serialises concurrent mints for one pair.
 
 ## Token and scope model
 
@@ -98,7 +107,8 @@ Scopes are defined in `packages/schemas/src/mcp/scopes.ts` (tiers in `SCOPE_TIER
   of `${WEB_PUBLIC_URL}/oauth/approve?c=<id>` (`src/lib/confirm.ts`). The web page
   requires the web session of the same user, renders a fixed template, and sets
   `approved_at`. It never performs the write. The client then calls again with
-  `confirm:true`.
+  `confirm:true`. A denial in the same page writes `MCP_STEPUP_DENIED` (ids only) in the
+  transaction that consumes the row; an approval writes `MCP_STEPUP_APPROVED`.
 - **Elicitation is not a control.** A client can answer `elicitation/create` itself.
   Nothing in the authorization path consults elicitation. (URL-mode elicitation as a
   courtesy notice is **not implemented**.)
@@ -136,7 +146,9 @@ The pipeline wraps every handler, so no tool can skip a step
 6. Admin-bypass scopes when the decision path is `admin_bypass` (for example, individual
    team reads through the ORG_ADMIN bypass also need `org:sessions`).
 7. Reads: `before_read` audit rows are awaited before any data is returned. Failure
-   returns `audit_unavailable`.
+   returns `audit_unavailable`. `org_search_transcripts` also reserves its call here: a
+   call-start `VIEW_TRANSCRIPT` row is written, under the daily-cap count and a per-actor
+   advisory lock, before the search runs (see Limits).
 8. Writes: one interactive transaction (`timeout 10 s`, `maxWait 5 s`). First
    `assertLiveInTx` (actor row `FOR NO KEY UPDATE`, taken first; for an org admin the admin rows are locked in id order via `lockActiveAdmins`, but only for tools in `ADMIN_SET_TOOLS` (those whose action takes that lock, i.e. `admin_set_org_role`); every other write locks just the actor row; then the token row `FOR SHARE` and its family re-checked; role re-checked). The whole transaction is retried ONCE on 40P01 / 40001 / Prisma P2034 (`withTxRetry`, by the pipeline only: a domain function running on the joined handle never retries, because the joined transaction is already aborted): the confirmation consume and the audit rows are inside it, so a rolled-back attempt leaves the token reusable and no audit row behind,
    then the confirmation consume (single use, bound to user, client, family, tool, args
@@ -150,7 +162,10 @@ The pipeline wraps every handler, so no tool can skip a step
 
 Error codes are `McpToolError` (`src/server/errors.ts`); the list is `MCP_TOOL_ERROR_CODES`
 in `packages/schemas/src/mcp/tool-def.ts`. Action failures map through
-`ACTION_ERROR_TO_TOOL_ERROR`. Messages are fixed text written by our code.
+`ACTION_ERROR_TO_TOOL_ERROR`, and the text the model sees comes from `ACTION_ERROR_MESSAGES`,
+chosen by the code alone. A domain function's own message is never relayed, because it can
+echo caller-supplied text (an email address, an agent name). Tool messages are fixed text
+written by our code.
 
 ### Groups
 
@@ -217,9 +232,23 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
 ## Limits and performance
 
 - Rate limiter: in-process token bucket (`src/lib/rate-limit.ts`), bounded map, keyed so
-  one party cannot spend another's budget. Per-process only; a Postgres-backed
-  implementation can slot in behind the `RateLimiter` interface.
-- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /48 (IPv4-mapped addresses by their IPv4). A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; once a minute per condition, no addresses); derivation is unchanged.
+  one party cannot spend another's budget. Per-process only, so it resets on restart; a
+  Postgres-backed implementation can slot in behind the `RateLimiter` interface.
+- **Durable caps are the exception, and they count audit rows, not memory.** Two limits
+  survive a restart and hold exactly under concurrency:
+  - `org_search_transcripts`: 200 distinct calls per actor per rolling 24 h (`DAILY_CAP` in
+    `src/tools/org/sessions.ts`). The count is `countDistinctToolCalls`
+    (`packages/queries/src/audit-queries.ts`) over `VIEW_TRANSCRIPT` rows keyed by the
+    SERVER-MINTED request id, read under a per-actor `pg_advisory_xact_lock` in the same
+    transaction that writes the call-start row. A call that fails still counts. An unreadable
+    count refuses the call.
+  - `me_update_profile` display name: 5 changes per rolling 24 h (`PROFILE_CHANGES_PER_DAY` in
+    `packages/actions/src/profile.ts`), counted from `PROFILE_UPDATED` rows whose context is
+    the MCP channel (web edits do not consume it). Counted after the actor-row lock.
+- **Request ids are server-minted** for every request (`src/lib/request-meta.ts`). A caller's
+  `X-Request-Id` is never stored in audit rows, used for dedupe or counted. It is kept only as
+  `client_request_id` in logs, and only when it matches `[A-Za-z0-9._-]{8,64}`.
+- Client IP uses `TRUSTED_PROXY_COUNT` (required, no default). `X-Real-IP` is never read. IPv6 clients are keyed by /48 (IPv4-mapped addresses by their IPv4), so one /48 shares one unauthenticated budget. A count that does not match the `X-Forwarded-For` length logs `TRUSTED_PROXY_COUNT may be misconfigured` (OAuth routes only; at most once every 15 minutes per condition, no addresses); derivation is unchanged.
 - Defaults (all env-overridable, see `src/config.ts`): OAuth register 10/h/IP; authorize
   60/min/IP; token 30/min/IP and 10/min/client, failures 20/15 min per (IP, client_id) plus a
   200/15 min per-IP ceiling (`MCP_RATE_TOKEN_FAILURES_PER_15MIN[_IP]`; NAT friendly); unauthenticated `/mcp` 60/min/IP (failed auths only); tool calls
@@ -264,7 +293,8 @@ Vitest; `bun run --cwd apps/mcp test`.
   registry definition errors, the SDK client over the real wire format, step-up, units
   (cursor codec, untrusted helpers).
 - `test/tools/`: per-area handler tests (`me-read`, `me-write`, `team`, `org`, `grants`,
-  `admin`) and their helpers.
+  `admin`) and their helpers. `transcript-cap.db.test.ts` runs the durable transcript-search
+  cap against real Postgres.
 - `test/security/`: the suites that gate the surface. `authz-matrix` (every tool x every
   principal profile), `catalogue-contract` (catalogue and registry agree), `injection`
   (default-deny typing, fencing), `limits-cursors-logs`, `oauth-flow` (DCR to revoke, in

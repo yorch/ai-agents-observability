@@ -31,8 +31,14 @@ function is `(ctx, input) -> ActionOutcome`.
   userinfo, and resolves the host and refuses non-public addresses. Used by web and by
   the MCP `admin_add_alert_channel` path. Ingest re-validates at send time.
 - **`grants.ts`, `privacy.ts`, `share.ts`, `retention.ts`, `alerts.ts`, `jobs.ts`,
-  `model-policy.ts`, `profile.ts`, `feedback.ts`, `pr-link.ts`, `cli-token.ts`,
+  `model-policy.ts`, `feedback.ts`, `pr-link.ts`, `cli-token.ts`,
   `deletion.ts`**: one module per domain area.
+- **`profile.ts`**: `updateProfile` (display name, and email from web only). It audits
+  `PROFILE_UPDATED` in the same transaction, recording WHICH fields changed and never their
+  values. A save that changes nothing writes no row. On the MCP channel a display-name change
+  is limited to `PROFILE_CHANGES_PER_DAY` (5) per rolling 24 h. The limit counts the MCP-context
+  `PROFILE_UPDATED` rows after the actor-row lock, so it survives restarts and concurrent calls
+  cannot both pass at 4/5. The MCP tool reports a no-op as `conflict` (it writes nothing).
 - **`projections.ts`**: `registerProjections`. This is a **write** (insert-on-render) and
   is called only from web page renders. MCP read tools never call it.
 

@@ -248,6 +248,10 @@ not module import time, so daemon restarts and tests observe config changes.
   (and codex/gemini side channels) commit only when the whole batch was queued**; a batch still
   busy at the deadline queues nothing and leaves the cursor, so the next Stop re-reads the same
   turns (a partial enqueue used to commit the cursor and lose the unqueued turns for good).
+  The tail's chunks are the one exception to the shared deadline: `enqueueChunk` in
+  `hook-entry.ts` retries a busy `enqueueMany` in its own 10 ms loop until the tail's
+  `TAIL_BUDGET_MS` (700 ms) is spent, and a chunk that cannot be queued leaves the cursor where
+  it was.
   Exactly what is guaranteed: every event of a batch that `enqueueBatch` accepted is in the queue
   when it returns, and the cap prune of that same transaction never deletes the batch's own rows
   (it removes the oldest FOREIGN rows first, so a queue at its cap can overshoot it by up to the

@@ -23,7 +23,7 @@ package owns the state machine and the database rows.
 | Module | Owns |
 |---|---|
 | `clients.ts` | Registration validation and storage of public clients; `getEnabledClient`. |
-| `redirect.ts` | The redirect-URI matcher: `https`, loopback IP literals (`127.0.0.1`, `[::1]`, port ignored at authorize time), reverse-DNS custom schemes registered exactly. `localhost` is rejected. `classifyRedirect` returns `https`, `loopback` or `custom`. |
+| `redirect.ts` | The redirect-URI matcher: `https`, loopback IP literals (`127.0.0.1`, `[::1]`, port ignored at authorize time), custom schemes registered exactly: reverse-DNS private-use schemes, or the closed `EDITOR_SCHEMES` list (`cursor`, `vscode`, `vscode-insiders`). `localhost` is rejected. `redirectDisplayHost` returns the host for `https` and loopback, and the full normalized URI for custom schemes (what the consent screen shows). `classifyRedirect` returns `https`, `loopback` or `custom`. |
 | `authorize.ts` | Validation of `/oauth/authorize` parameters, and the pending request row (10 min TTL, `AUTH_REQUEST_TTL_MS`). |
 | `consent.ts` | The pure remembered-consent rule. A stored consent only PRE-TICKS the screen (same client and redirect, within `CONSENT_MAX_AGE_MS` = 90 days of the explicit grant, never for `https` IP literals); the screen is never skipped. |
 | `codes.ts` | Authorization codes: 256-bit, stored hashed, 60 s TTL (`AUTH_CODE_TTL_MS`), redeemed by one atomic `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING`. PKCE S256 check. |
@@ -32,7 +32,7 @@ package owns the state machine and the database rows.
 | `confirmations.ts` | `OAuthConfirmation` rows for previews: consume (single use, bound to user, family, tool, args hash, session), approval flag. TTL 5 min tier 1, 10 min tier 2. |
 | `crypto.ts` | Random tokens, `sha256Hex`, `constantTimeEqual`, `hashCanonicalArgs`. |
 | `gc.ts` | Expired request, code and confirmation cleanup, old token rows, idle clients. Called from `apps/mcp/src/gc.ts`. |
-| `db.ts` | `DbClient`/`DbOrTx`/`Tx` types, `inTx`, `writeAudit`, and the `McpAuditAction` union (`MCP_CONSENT_GRANTED`, `MCP_TOKEN_REVOKED`, `MCP_TOKEN_REUSE_DETECTED`, `MCP_STEPUP_APPROVED`; the enum value `MCP_TOKEN_REFRESH_RACE` still exists in the database but nothing writes it). |
+| `db.ts` | `DbClient`/`DbOrTx`/`Tx` types, `inTx`, `writeAudit`, and the `McpAuditAction` union (`MCP_CONSENT_GRANTED`, `MCP_TOKEN_REVOKED`, `MCP_TOKEN_REUSE_DETECTED`, `MCP_STEPUP_APPROVED`; the enum value `MCP_TOKEN_REFRESH_RACE` still exists in the database but nothing writes it). `MCP_STEPUP_DENIED` is NOT in this union: `apps/web` (`denyConfirmation`) writes it in its own transaction, with the same row shape. |
 | `errors.ts` | `OAuthError` carrying the RFC 6749 error codes the HTTP layer renders. |
 
 It depends on `@ai-agents-observability/auth/server` (key pair types, JWT key helpers),
