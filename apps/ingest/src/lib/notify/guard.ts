@@ -14,7 +14,7 @@ import {
 // connect to one of THOSE addresses as an IP literal (`pinAlertTargets`), with
 // the original `Host` header and `tls.serverName`, so the runtime never does a
 // second lookup that a TTL-0 resolver could answer differently. Bun's fetch
-// honours both (verified empirically; see docs/deploy/alert-webhooks.md).
+// honours both (verified empirically; see docs/deploy/mcp.md, "Alert webhook delivery").
 // Certificate verification still runs against the hostname via serverName.
 //
 // RESIDUAL RISK: (1) an HTTPS_PROXY in the environment makes the proxy, not us,
@@ -24,6 +24,13 @@ import {
 // first lookup and the pin are the same answer, so no race remains inside this
 // process. Redirects are never followed (a 3xx is a failure), the body is fixed
 // JSON and no response body is returned to the caller.
+//
+// NO DOUBLE POST. Falling back to the next address is only safe when the request
+// provably never left: a TCP connect failure (refused, unreachable) or a TLS
+// handshake/certificate failure (the body is written only after the handshake). Any
+// other failure (reset, closed socket, timeout, abort) may have happened after the
+// body was written, so the receiver may already have processed it: it is thrown, not
+// retried against another address. See `failedBeforeSend`.
 //
 // Failure text is deliberately generic: resolved internal addresses are logged
 // (`detail`), never thrown, because the thrown message reaches the admin-readable
@@ -74,10 +81,10 @@ export async function guardedPost(
     try {
       res = await postPinned(doFetch, target, payload, opts.timeoutMs ?? ALERT_POST_TIMEOUT_MS);
     } catch (err) {
-      // Try the next resolved address only for connection-level failures; a
-      // timeout may mean the POST was delivered, so it is not retried.
+      // Next address only when the request provably never left (connect or TLS
+      // handshake failure). Anything else may have delivered the body: throw.
       lastErr = err;
-      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      if (!failedBeforeSend(err)) {
         throw err;
       }
       continue;
@@ -91,6 +98,45 @@ export async function guardedPost(
     return;
   }
   throw lastErr instanceof Error ? lastErr : new Error(`${label} POST failed to connect`);
+}
+
+// Error codes that prove no request bytes were written: TCP connect failures and TLS
+// handshake / certificate verification failures (Node-style codes, plus Bun's
+// PascalCase connect codes). ECONNRESET, EPIPE, ETIMEDOUT, socket-closed and
+// aborts are deliberately absent: they can occur after the body was sent.
+const PRE_SEND_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EADDRNOTAVAIL',
+  'ConnectionRefused',
+  'FailedToOpenSocket',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+const PRE_SEND_MESSAGE =
+  /\b(?:ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|ERR_TLS_CERT_ALTNAME_INVALID)\b/;
+
+export function failedBeforeSend(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur && typeof cur === 'object' && !seen.has(cur); depth++) {
+    seen.add(cur);
+    const { code, message } = cur as { code?: unknown; message?: unknown };
+    if (typeof code === 'string' && PRE_SEND_ERROR_CODES.has(code)) {
+      return true;
+    }
+    if (typeof message === 'string' && PRE_SEND_MESSAGE.test(message)) {
+      return true;
+    }
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 function postPinned(

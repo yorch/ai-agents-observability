@@ -20,6 +20,7 @@ import {
   MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS,
   MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD,
   MCP_STEPUP_DENIED_BURST_DEFAULT_WINDOW_MINUTES,
+  MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS,
   MCP_STEPUP_DENIED_BURST_USERS_IN_ALERT,
   MCP_TOKEN_REUSE_DEFAULT_THRESHOLD,
   MCP_TOKEN_REUSE_DEFAULT_WINDOW_HOURS,
@@ -690,17 +691,32 @@ export async function evalMcpTokenReuse(db: AlertsDb, params: unknown): Promise<
   };
 }
 
-// MCP step-up denied burst: reads ONLY audit_log (+ users for the login). Fires when
-// ANY user has at least `threshold` MCP_STEPUP_DENIED rows inside ANY sliding
-// `windowMinutes` window. The job that runs this (evaluate-alerts) is a DAILY job
-// (job_config run_hour_utc/run_minute_utc), so counting only "the last 15 minutes
-// before now" would almost never see a burst. Instead the query looks back
-// `lookbackHours` (default 24, one scheduler period) and evaluates the sliding
-// window per row, so a burst anywhere in the lookback fires on the next run, and it
-// resolves once the burst ages out of the lookback. The row carries ids only (never
-// arguments), and neither does this query. One open alert_event per rule
-// (applyAlertTransition) plus a stable dedupe key over the offending user set.
-export async function evalMcpStepupDeniedBurst(db: AlertsDb, params: unknown): Promise<Evaluation> {
+// MCP step-up denied burst: reads ONLY audit_log (+ users for the login) and, for the
+// cursor, the last successful `evaluate-alerts` job_runs row. Fires when ANY user has
+// at least `threshold` MCP_STEPUP_DENIED rows inside ANY sliding `windowMinutes` window.
+//
+// The job that runs this (evaluate-alerts) is a DAILY job, so counting only "the last
+// 15 minutes before now" would almost never see a burst, and a fixed 24 h lookback
+// leaves boundary gaps (a burst straddling two runs is split between two lookbacks)
+// and loses a whole day when a run is skipped. So the evaluator keeps a CURSOR: the
+// start time of the last SUCCESSFUL evaluate-alerts run (capped at
+// MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS; `lookbackHours` is the fallback when
+// there is no prior success). A window is judged by its CURRENT row: only rows newer
+// than the cursor can complete a window, but the rows are read from
+// `cursor - windowMinutes` so a burst straddling the cursor still counts its earlier
+// denials. Every burst is therefore evaluated exactly once: no gap, and an
+// overlap-only burst is not re-fired by the next run. Dedupe is the same as
+// mcp_token_reuse: one open alert_event per rule (applyAlertTransition) plus a stable
+// dedupe key over the offending user set. The alert resolves on the first run that
+// finds no new burst, not after a 24 h age-out.
+// Caveat: a rule evaluation that throws is swallowed per rule while the run is still
+// recorded as success, so that day's cursor advances past it (logged as a warning).
+// The row carries ids only (never arguments), and neither does this query.
+export async function evalMcpStepupDeniedBurst(
+  db: AlertsDb,
+  params: unknown,
+  now: number = Date.now(),
+): Promise<Evaluation> {
   const p = paramsObject(params);
   const rawThreshold = Number(p.threshold ?? MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD);
   const threshold =
@@ -717,7 +733,17 @@ export async function evalMcpStepupDeniedBurst(db: AlertsDb, params: unknown): P
     Number.isFinite(rawLookback) && rawLookback > 0
       ? rawLookback
       : MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS;
-  const lookbackStart = new Date(Date.now() - lookbackHours * 3_600_000);
+  const maxMs = MCP_STEPUP_DENIED_BURST_MAX_LOOKBACK_HOURS * 3_600_000;
+  const lastSuccess = await db.jobRun.findFirst({
+    orderBy: { startedAt: 'desc' },
+    select: { startedAt: true },
+    where: { jobName: 'evaluate-alerts', status: 'success' },
+  });
+  const cursorMs = lastSuccess ? lastSuccess.startedAt.getTime() : now - lookbackHours * 3_600_000;
+  // `since`: only windows whose current row is newer than this are judged.
+  const since = new Date(Math.min(now, Math.max(cursorMs, now - maxMs)));
+  // Rows are read from one window earlier so the window ending at `since` is complete.
+  const readFrom = new Date(since.getTime() - windowMinutes * 60_000);
   const windowSeconds = windowMinutes * 60;
   const rows = await db.$queryRaw<
     { login: string | null; n: number | bigint; user_id: string | null }[]
@@ -727,10 +753,10 @@ export async function evalMcpStepupDeniedBurst(db: AlertsDb, params: unknown): P
       FROM audit_log a
       WHERE a.action = 'MCP_STEPUP_DENIED'
         AND a.actor_user_id IS NOT NULL
-        AND a.ts >= ${lookbackStart}
+        AND a.ts >= ${readFrom}
     ),
     w AS (
-      SELECT actor_user_id,
+      SELECT actor_user_id, ts,
              COUNT(*) OVER (
                PARTITION BY actor_user_id
                ORDER BY ts
@@ -743,6 +769,7 @@ export async function evalMcpStepupDeniedBurst(db: AlertsDb, params: unknown): P
            MAX(w.n) AS n
     FROM w
     LEFT JOIN users u ON u.id = w.actor_user_id
+    WHERE w.ts > ${since}
     GROUP BY w.actor_user_id, u.github_login
     HAVING MAX(w.n) >= ${threshold}::double precision
     ORDER BY n DESC, w.actor_user_id
@@ -765,6 +792,7 @@ export async function evalMcpStepupDeniedBurst(db: AlertsDb, params: unknown): P
       count,
       dedupeKey: `mcp_stepup_denied_burst:${dedupeKey}`,
       distinctUsers: rows.length,
+      evaluatedSince: since.toISOString(),
       lookbackHours,
       threshold,
       users: rows

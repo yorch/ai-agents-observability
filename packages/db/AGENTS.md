@@ -237,7 +237,7 @@ Current files — **five**:
   threshold 1 over 24 h. Same forward-only rationale as `0002`.
 - `0006_mcp_stepup_denied_burst_rule.sql` — seeds the `mcp_stepup_denied_burst` security
   alert rule (fires on per-user bursts of `MCP_STEPUP_DENIED` rows), **enabled** by default,
-  threshold 3 / windowMinutes 15. Same forward-only rationale as `0002`; `0005` stays closed.
+  threshold 3 / windowMinutes 15, `cadence_minutes` 1440 (the job is daily; nothing reads it). Same forward-only rationale as `0002`; `0005` stays closed.
 - `0004_audit_action_catchup.sql` — **the repair for this file's own trap.**
   Three `AuditAction` values were added by editing the squashed init migration
   *after* this schema had shipped (`HOOK_TOKEN_REVOKED` and

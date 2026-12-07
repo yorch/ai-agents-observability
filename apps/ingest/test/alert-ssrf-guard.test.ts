@@ -60,18 +60,52 @@ describe('send-time SSRF guard', () => {
     expect(url).toBe('https://[2606:4700::1111]/a');
   });
 
-  it('falls back to the next validated address on a connection error only', async () => {
-    const fetchImpl = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
-      .mockResolvedValueOnce(new Response('ok')) as unknown as typeof fetch;
-    await sendWebhook('https://hooks.example.com/a', payload, {
-      fetchImpl,
-      resolve: async () => ['93.184.216.34', '93.184.216.35'],
-    });
-    const calls = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls as [string][];
-    expect(calls.map((c) => c[0])).toEqual(['https://93.184.216.34/a', 'https://93.184.216.35/a']);
-  });
+  it.each([
+    ['ECONNREFUSED code', Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' })],
+    ['EHOSTUNREACH message', new Error('connect EHOSTUNREACH 93.184.216.34:443')],
+    [
+      'TLS cert mismatch (nested cause)',
+      new Error('fetch failed', {
+        cause: Object.assign(new Error('x'), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }),
+      }),
+    ],
+  ])(
+    'falls back to the next validated address when the request provably never left (%s)',
+    async (_n, failure) => {
+      const fetchImpl = vi
+        .fn()
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce(new Response('ok')) as unknown as typeof fetch;
+      await sendWebhook('https://hooks.example.com/a', payload, {
+        fetchImpl,
+        resolve: async () => ['93.184.216.34', '93.184.216.35'],
+      });
+      const calls = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls as [string][];
+      expect(calls.map((c) => c[0])).toEqual([
+        'https://93.184.216.34/a',
+        'https://93.184.216.35/a',
+      ]);
+    },
+  );
+
+  it.each([
+    ['ECONNRESET', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })],
+    ['socket closed', new Error('The socket connection was closed unexpectedly.')],
+    ['EPIPE', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })],
+    ['timeout', Object.assign(new Error('timed out'), { name: 'TimeoutError' })],
+  ])(
+    'never POSTs to a second address after a failure that may follow the body (%s)',
+    async (_n, failure) => {
+      const fetchImpl = vi.fn().mockRejectedValue(failure) as unknown as typeof fetch;
+      await expect(
+        sendWebhook('https://hooks.example.com/a', payload, {
+          fetchImpl,
+          resolve: async () => ['93.184.216.34', '93.184.216.35'],
+        }),
+      ).rejects.toBe(failure);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('refuses the whole delivery when the answer mixes public and private addresses', async () => {
     const fetchImpl = okFetch();
