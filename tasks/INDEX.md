@@ -481,4 +481,4 @@ P16-005.
 | [P16-002](./P16-002-mcp-server-core-and-pipeline.md) | MCP server core, transport and tool pipeline | done | claude | L | P16-001 |
 | [P16-003](./P16-003-shared-packages-extraction.md) | Extract shared queries, access, actions and schemas packages | done | claude | XL | P16-001 |
 | [P16-004](./P16-004-mcp-tool-catalogue-and-docs.md) | MCP tool catalogue (63 tools), capability manifest, and docs | done | claude | L | P16-002, P16-003 |
-| [P16-005](./P16-005-mcp-followups-and-known-gaps.md) | MCP follow-ups and known gaps (after the v3.2.0 hardening batch) | ready | — | M | P16-001, P16-002, P16-003, P16-004 |
+| [P16-005](./P16-005-mcp-followups-and-known-gaps.md) | MCP follow-ups and known gaps (after the v3.2.0 hardening batch) | done | — | M | P16-001, P16-002, P16-003, P16-004 |

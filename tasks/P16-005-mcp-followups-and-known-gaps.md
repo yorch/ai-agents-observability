@@ -3,7 +3,7 @@ id: P16-005
 title: MCP follow-ups and known gaps (after the v3.2.0 hardening batch)
 phase: 16
 workstream: MCP
-status: ready
+status: done
 owner: null
 depends_on: [P16-001, P16-002, P16-003, P16-004]
 blocks: []
