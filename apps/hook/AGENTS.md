@@ -264,19 +264,36 @@ not module import time, so daemon restarts and tests observe config changes.
   post-commit checkpoint, and an uncapped 3x pause after a 351 ms wait slept past Claude Code's
   kill, after the marker but before the drainer spawn.
 
-  **Drop counter (`lib/drop-counter.ts`).** A drop also appends one line (`ts<TAB>agent_type<TAB>events`)
+  **Drop counter (`lib/drop-counter.ts`).** A REAL loss also appends one line (`ts<TAB>agent_type<TAB>events`)
   to `<AIOT_HOME>/drops.log`, outside the SQLite queue that was locked: one `O_APPEND` write, so concurrent
-  hooks need no lock, and it never throws. After the next hook run whose enqueue SUCCEEDS (and after the
-  cursor commit), `hasPendingDrops()` (the only happy-path cost: one `stat`) triggers `takeDrops()`, an atomic
-  `rename` that hands the file to exactly one hook, and that hook queues ONE `HookEventsDropped` event
-  (`packages/schemas`; session, client and identity copied from the run's first event; `metadata`:
-  `dropped_events`, `first_dropped_at`, `last_dropped_at`, `dropped_by_agent`). The event id is derived from
-  the taken lines. If queueing the report fails the lines are appended back. Accepted losses: a hook killed
-  between the rename and the enqueue loses the taken counts; a line written by a hook that opened the file
-  just before the rename can land in the taken file after it was read; the file stops growing at 1 MiB.
-  Only the tool-event path (`enqueue_failed`) counts: an unopenable queue (`queue.open_failed`) and tail
-  chunks (cursor-protected) do not. Ingest accepts the type through `EventSchema`; an older ingest rejects it
-  as invalid and drops it (202, counted `rejected_invalid`). It is not an agent event: do not count it.
+  hooks need no lock, and it never throws. **Only real losses count:** `hook-entry` skips the record when
+  `hasPendingDeferred()` (`lib/deferred-commit.ts`) is true, because a cursor-protected batch (a Stop's
+  transcript turns; claude-code, codex, gemini-cli) is re-read by the next hook and is delayed, not lost.
+  So a contended tool event records its events and a contended Stop records nothing. (Residual: a Stop that
+  fell back to the plain single Stop event, with the cursor registered but no new turns, is also uncounted.)
+  **Reporting is the LAST thing a hook does and never happens on the tool path.** Only a hook whose events
+  include a `DRAIN_TRIGGERS` type (Stop, SubagentStop, SessionEnd, SessionStart) reports, after the ship
+  marker, the SessionEnd tail and the drainer spawn, and only while the 950 ms deadline has time left
+  (`hook-drop-report.test.ts` pins the order by observing that the marker exists when `takeDrops` runs). A
+  PreToolUse/PostToolUse hook does no file access for drops at all: it does not even stat `drops.log`
+  (the rule "no tool-lifecycle hook reads a file" holds, tested). The reporting hook runs `hasPendingDrops()`
+  (one `stat`), then `takeDrops()`, an atomic `rename` that hands the file to exactly one hook, and queues
+  ONE `HookEventsDropped` event (`packages/schemas`; session, client and identity copied from the run's
+  first event; `metadata`: `dropped_events`, `first_dropped_at`, `last_dropped_at`, `dropped_by_agent`, and
+  `saturated: true` when capped). The event id is derived from the taken lines. If queueing the report fails
+  the lines are appended back (never past the cap).
+  **Loss and cleanup.** Measured loss under a hostile overlap (4 writers x 3000 lines against 6 takers) is
+  0.03-0.12% of lines (3 runs), never double-counted; the conservation test in `drop-counter.test.ts` asserts
+  taken+remaining <= recorded and >= 99%, and a non-atomic read-then-unlink take fails it (it double-counts
+  and loses). A hook killed between the rename and the enqueue leaves `drops.log.taken.<pid>.<hex>`;
+  `sweepOrphanedDrops()` (run by `takeDrops` and at the top of `flushOnce`, i.e. in the drainer/daemon)
+  adopts any older than 60 s by rename-claiming it and appending it back. `aiot purge-local` removes
+  `drops.log` and every `.taken.*` (`purgeDrops`). **Cap:** at 1 MiB `recordDrop` appends a
+  `ts<TAB>agent<TAB>+` saturation line (a few, within 4 KiB of slack, then nothing) instead of silently
+  stopping, and the report says `saturated: true`, so the count reads as "at least". Ingest accepts the type
+  through `EventSchema`; an older ingest rejects it as invalid and drops it (202, counted
+  `rejected_invalid`). It is not an agent event: the web timeline labels it "Capture dropped events" and
+  ingest's session counters (tool calls, messages) ignore it.
 
   A turn minted at SessionEnd is the turn a Stop mints, except for what the SessionEnd
   payload does not carry (Claude Code 2.1.287 builds it as the base keys plus `reason`, with no
@@ -428,8 +445,10 @@ Each one is here because the obvious version of it is wrong.
   (two SessionEnds at once). The cases that depend on CPU/lock contention or wall-clock bounds (tool-hook
   flood during a tail, a 400 ms foreign lock, kill after the marker) live in
   `session-end.contention.e2e.ts`, which the default `bun test` does not discover (no `.test.` in the name).
-  Run it with `bun run --cwd apps/hook test:contention` on a quiet machine; it is not in CI (it builds the
-  binary and runs minutes of 10,000-turn transcripts). Assertions are unchanged; shared helpers are in
+  Run it with `bun run --cwd apps/hook test:contention` on a quiet machine; it is NOT in the PR gate, but
+  `.github/workflows/hook-contention.yml` runs it nightly and on pushes to main (it builds the
+  binary and takes about 20 s here; a red nightly is a real regression in the tail, the retry budget
+  or the lock bounds). Assertions are unchanged; shared helpers are in
   `lib/session-end-e2e-fixture.ts`. Run it when you touch the tail, the retry budget or the queue lock.
 - **Test it as real processes against the compiled binary** (`lib/e2e-harness.ts`,
   `on-demand.e2e.test.ts`). Under `bun test`, `process.execPath` is `bun`, where

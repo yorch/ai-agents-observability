@@ -2,7 +2,12 @@ import { existsSync } from 'node:fs';
 
 import { type ConformantEvent, type HookAdapter, selectAdapter } from './adapters';
 import { createDeadline } from './lib/deadline';
-import { commitDeferred, discardDeferred, resetDeferred } from './lib/deferred-commit';
+import {
+  commitDeferred,
+  discardDeferred,
+  hasPendingDeferred,
+  resetDeferred,
+} from './lib/deferred-commit';
 import { maybeSpawnDrainer } from './lib/drainer-spawn';
 import {
   dropReportEvent,
@@ -268,8 +273,12 @@ export async function runHook(
         );
         enqueued = events.length;
       } catch (err) {
-        // A drop must leave a trace that does not depend on the locked queue.
-        recordDrop(events[0]?.agent_type ?? adapter.agentType, events.length);
+        // A drop must leave a trace that does not depend on the locked queue, but only a REAL
+        // loss counts: a cursor-protected batch (a Stop's transcript turns) is re-read by the
+        // next hook, so it is delayed, not lost.
+        if (!hasPendingDeferred()) {
+          recordDrop(events[0]?.agent_type ?? adapter.agentType, events.length);
+        }
         log('error', 'hook.queue.enqueue_failed', {
           code: (err as { code?: unknown }).code,
           events: events.length,
@@ -294,12 +303,6 @@ export async function runHook(
       commitDeferred();
     } else if (events.length > 0) {
       discardDeferred('enqueue_failed');
-    }
-
-    // Report earlier drops, once, now that a write has just got through. The happy path pays
-    // one stat; the report is one synthetic event queued like any other.
-    if (enqueued > 0 && hasPendingDrops()) {
-      reportDrops(queue, events[0]);
     }
 
     // For terminal events, the adapter tells us where the transcript lives; write
@@ -336,6 +339,20 @@ export async function runHook(
       // A SessionEnd is the last chance to ship that session, so it ignores the
       // backoff a failing environment has put on spawning (never the burst dedupe).
       maybeSpawnDrainer(queue, { bypassHold: events.some((e) => e.event_type === 'SessionEnd') });
+    }
+
+    // Report earlier drops, once, LAST: after the ship marker, the tail and the drainer spawn
+    // are durable, so a contended report can never push them past the host's kill. Only hooks
+    // that already do extra work (the DRAIN_TRIGGERS kinds) report; a tool-lifecycle hook does
+    // no file access for this at all, not even the stat. Skipped when the lock-wait deadline
+    // is spent (the lines stay for the next hook).
+    if (
+      enqueued > 0 &&
+      deadline.remaining() > 0 &&
+      events.some((e) => DRAIN_TRIGGERS.has(e.event_type)) &&
+      hasPendingDrops()
+    ) {
+      reportDrops(queue, events[0]);
     }
 
     try {

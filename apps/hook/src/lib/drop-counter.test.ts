@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,8 +15,10 @@ import {
   dropReportEvent,
   finishDrops,
   hasPendingDrops,
+  purgeDrops,
   recordDrop,
   restoreDrops,
+  sweepOrphanedDrops,
   takeDrops,
 } from './drop-counter';
 
@@ -88,12 +98,6 @@ describe('drop counter', () => {
     expect(takeDrops()).toBeNull();
   });
 
-  it('stops growing the file past its cap', () => {
-    writeFileSync(join(home, 'drops.log'), 'x'.repeat(1024 * 1024));
-    recordDrop('CODEX', 1);
-    expect(readFileSync(join(home, 'drops.log'), 'utf8').length).toBe(1024 * 1024);
-  });
-
   it('keeps every line when many processes record at once', async () => {
     const WRITERS = 8;
     const PER = 40;
@@ -105,18 +109,93 @@ describe('drop counter', () => {
     expect(takeDrops()?.count).toBe(WRITERS * PER);
   }, 60_000);
 
-  it('hands the counter to exactly one of several concurrent takers', async () => {
-    for (let i = 0; i < 20; i++) {
-      recordDrop('AGENT', 1);
-    }
-    const START = Date.now() + 1500; // every taker spins to the same instant, then takes
-    const script = `import { takeDrops } from ${JSON.stringify(MODULE)};
+  // Conservation under overlap. A taker that reads then unlinks (not an atomic rename) loses
+  // every line a writer appends in between; process start-up skew hides that from a test that
+  // takes ONCE, so writers and takers here run concurrently for a fixed window and the
+  // lines must add up: nothing double-counted, and at most ~1% lost.
+  it('conserves counts with writers and takers overlapping', async () => {
+    const WRITERS = 4;
+    const PER = 3000;
+    const TAKERS = 6;
+    const START = Date.now() + 1500;
+    const END = START + 2500;
+    const writer = `import { recordDrop } from ${JSON.stringify(MODULE)};
       while (Date.now() < ${START}) {}
-      console.log(takeDrops()?.count ?? 0);`;
-    const results = (await Promise.all(Array.from({ length: 8 }, () => child(script)))).map(Number);
-    expect(results.filter((n) => n > 0)).toEqual([20]);
-    expect(results.filter((n) => n === 0).length).toBe(7);
+      for (let i = 0; i < ${PER}; i++) recordDrop('A', 1);`;
+    const taker = `import { takeDrops, finishDrops } from ${JSON.stringify(MODULE)};
+      while (Date.now() < ${START}) {}
+      let sum = 0;
+      while (Date.now() < ${END}) { const r = takeDrops(); if (r) { sum += r.count; finishDrops(r); } }
+      console.log(sum);`;
+    const outs = await Promise.all([
+      ...Array.from({ length: WRITERS }, () => child(writer)),
+      ...Array.from({ length: TAKERS }, () => child(taker)),
+    ]);
+    const taken = outs.slice(WRITERS).reduce((a, o) => a + Number(o), 0);
+    let remaining = 0;
+    const left = takeDrops();
+    if (left) {
+      remaining = left.count;
+      finishDrops(left);
+    }
+    const recorded = WRITERS * PER;
+    expect(taken + remaining).toBeLessThanOrEqual(recorded); // never double-counted
+    expect(taken + remaining).toBeGreaterThanOrEqual(recorded * 0.99); // bounded loss
   }, 60_000);
+
+  it('flags saturation instead of silently stopping, and stays bounded', () => {
+    writeFileSync(join(home, 'drops.log'), `${'x'.repeat(1024 * 1024 - 1)}\n`);
+    for (let i = 0; i < 500; i++) {
+      recordDrop('CODEX', 1);
+    }
+    const size = readFileSync(join(home, 'drops.log')).length;
+    expect(size).toBeGreaterThan(1024 * 1024);
+    expect(size).toBeLessThanOrEqual(1024 * 1024 + 4096 + 100);
+    writeFileSync(
+      join(home, 'drops.log'),
+      `2026-01-01T00:00:00.000Z\tCODEX\t3\n2026-01-01T00:00:01.000Z\tCODEX\t+\n`,
+    );
+    const report = takeDrops();
+    expect(report?.saturated).toBe(true);
+    expect(report?.count).toBe(3);
+    expect(
+      dropReportEvent({ agent_type: 'CODEX', session_id: 'x' } as never, report as never).metadata,
+    ).toMatchObject({ dropped_events: 3, saturated: true });
+  });
+
+  it('restoreDrops never grows the file past the cap and marks the overflow', () => {
+    const line = '2026-01-01T00:00:00.000Z\tCODEX\t1\n';
+    writeFileSync(join(home, 'drops.log'), line.repeat(100));
+    const report = takeDrops();
+    expect(report?.count).toBe(100);
+    // A competing writer refills the file to the brim before the restore.
+    writeFileSync(join(home, 'drops.log'), 'y'.repeat(1024 * 1024 - 1000));
+    restoreDrops(report as NonNullable<typeof report>);
+    expect(readFileSync(join(home, 'drops.log')).length).toBeLessThanOrEqual(1024 * 1024);
+    expect(takeDrops()?.saturated).toBe(true);
+  });
+
+  it('adopts an orphaned .taken file once it is old, and leaves a fresh one alone', () => {
+    const line = '2026-01-01T00:00:00.000Z\tCODEX\t4\n';
+    const old = join(home, 'drops.log.taken.1.aaaa');
+    const fresh = join(home, 'drops.log.taken.2.bbbb');
+    writeFileSync(old, line);
+    writeFileSync(fresh, line);
+    const past = new Date(Date.now() - 5 * 60_000);
+    utimesSync(old, past, past);
+    expect(sweepOrphanedDrops()).toBe(1);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+    expect(takeDrops()?.count).toBe(4);
+  });
+
+  it('purgeDrops removes drops.log and every taken file', () => {
+    recordDrop('CODEX', 1);
+    writeFileSync(join(home, 'drops.log.taken.1.aaaa'), 'x');
+    writeFileSync(join(home, 'keep.txt'), 'x');
+    purgeDrops();
+    expect(readdirSync(home)).toEqual(['keep.txt']);
+  });
 
   it('builds one event of the new type, with an id that depends only on the taken lines', () => {
     recordDrop('CODEX', 2, new Date('2026-01-01T00:00:00Z'));

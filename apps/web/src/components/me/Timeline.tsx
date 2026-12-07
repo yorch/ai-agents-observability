@@ -83,6 +83,15 @@ function describeEvent(ev: SessionEvent): {
   if (ev.eventType === 'Notification') {
     return { color: 'bg-series-4', label: 'Notification' };
   }
+  if (ev.eventType === 'HookEventsDropped') {
+    // Synthetic, emitted by the capture hook (any agent) to report events it could not queue.
+    // Not an agent action: ingest's session counters (tool calls, messages) ignore it.
+    return {
+      color: 'bg-warn',
+      label: 'Capture dropped events',
+      sublabel: 'some events from this machine were not recorded',
+    };
+  }
   return { color: 'bg-text-3', label: ev.eventType, sublabel: ev.model ?? undefined };
 }
 

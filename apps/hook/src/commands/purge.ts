@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs';
 
 import { getWebBaseUrl } from '../lib/config';
+import { purgeDrops } from '../lib/drop-counter';
 import { readMode, stopLeaseHolderIfAny, writeMode } from '../lib/lease';
 import { logPath } from '../lib/log';
 import {
@@ -105,6 +106,7 @@ export async function runPurge(args: string[]): Promise<number> {
   tryRemove(identityPath());
   tryRemove(flusherStatePath());
   tryRemove(pausedPath());
+  purgeDrops(); // drops.log and any drops.log.taken.* (the drop counter's lines are local telemetry)
   // Staged (unredacted) transcript collations, and every adapter's working state
   // — per-session cursors and token tallies. Removed by CONVENTION rather than by
   // naming agents, so a new adapter's state cannot be forgotten here.
