@@ -1,8 +1,20 @@
 // Shared harness for the on-demand end-to-end tests. Everything here runs the
 // COMPILED binary: under `bun test` process.execPath is `bun`, where `bun drain`
 // silently does nothing and a spawn test would pass without testing anything.
+
 import { Database } from 'bun:sqlite';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll } from 'bun:test';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,19 +23,140 @@ const HOOK_DIR = join(import.meta.dir, '..', '..');
 export const SKIP_E2E = process.platform === 'win32';
 export const TOKEN = 'cct_e2e_token';
 
+/** Prefix of the directories `buildBinary()` creates under tmpdir(). */
+const BIN_DIR_PREFIX = 'aiot-bin-';
+/** Older than this, a leftover bin dir is from a run that is gone (or was killed hard). */
+export const STALE_BIN_DIR_MS = 60 * 60 * 1000;
+
 let binDir: string | null = null;
+
+/** Remove one bin directory. Never throws: cleanup must not change a run's outcome. */
+function removeBinDir(dir: string): void {
+  try {
+    rmSync(dir, { force: true, recursive: true });
+  } catch {
+    // Best effort: a busy or already-removed directory is not a test failure.
+  }
+}
+
+/**
+ * Remove stale `aiot-bin-*` directories directly under `root` whose mtime is older
+ * than `maxAgeMs`. Only the name prefix and age decide; a younger directory may belong
+ * to another concurrent run and is never touched. Returns how many were removed.
+ * Never throws.
+ */
+export function sweepStaleBinDirs(
+  root: string = tmpdir(),
+  maxAgeMs: number = STALE_BIN_DIR_MS,
+  now: number = Date.now(),
+): number {
+  let removed = 0;
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith(BIN_DIR_PREFIX)) {
+      continue;
+    }
+    const path = join(root, name);
+    try {
+      const st = lstatSync(path);
+      if (!st.isDirectory() || now - st.mtimeMs < maxAgeMs) {
+        continue;
+      }
+      rmSync(path, { force: true, recursive: true });
+      removed++;
+    } catch {
+      // Skip anything that cannot be inspected or removed.
+    }
+  }
+  return removed;
+}
+
+/** Bin dirs this process created and has not yet removed. */
+const liveBinDirs = new Set<string>();
+let processHooksInstalled = false;
+
+/**
+ * One set of process hooks for every bin dir this process creates (a listener per dir
+ * would pile up across test files). `exit` covers normal ends and process.exit().
+ * A SIGINT/SIGTERM removes them, then re-raises the signal so the default behaviour
+ * (or whatever else is listening) still applies: the signal is never swallowed.
+ *
+ * Under `bun test` neither `exit` nor `beforeExit` fires for the test process, so
+ * `removeBinDirAfterFile` is the cleanup that actually runs there.
+ */
+function installProcessHooks(): void {
+  if (processHooksInstalled) {
+    return;
+  }
+  processHooksInstalled = true;
+  process.on('exit', () => {
+    for (const dir of liveBinDirs) {
+      removeBinDir(dir);
+    }
+  });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    const onSignal = () => {
+      for (const dir of liveBinDirs) {
+        removeBinDir(dir);
+      }
+      process.off(signal, onSignal);
+      process.kill(process.pid, signal);
+    };
+    process.on(signal, onSignal);
+  }
+}
+
+/**
+ * Remove the bin dir when the test file that built it ends, and forget the cache so
+ * the next file builds its own. Registered lazily, from inside the test run, because
+ * `afterAll` registered at import time does not fire per file. A file that builds the
+ * binary pays one compile per file rather than one per run: the price of not leaking.
+ */
+function removeBinDirAfterFile(dir: string): void {
+  try {
+    afterAll(() => {
+      removeBinDir(dir);
+      liveBinDirs.delete(dir);
+      if (binDir === dir) {
+        binDir = null;
+      }
+    });
+  } catch {
+    // Outside a test file (no bun:test context): the process hooks cover this dir.
+  }
+}
 
 /**
  * Build the compiled runtime and a launcher beside it, once per test run. With a
  * Rust toolchain the real launcher is built; without one an `exec` shim stands in
  * for it — the launcher is an execv and nothing else, so process identity (same
  * pid, execPath = aiot-runtime) is the same either way. The fallback is loud.
+ *
+ * The directory is removed when this process exits (or is signalled). Because a hard
+ * kill cannot be handled, stale leftovers from such runs are swept before a new one
+ * is created.
  */
 export function buildBinary(): string {
   if (binDir) {
+    // Keep this run's directory young, so a concurrent sweep never removes it.
+    try {
+      const now = new Date();
+      utimesSync(binDir, now, now);
+    } catch {
+      // Ignored: the directory is only refreshed, not required.
+    }
     return join(binDir, 'aiot');
   }
-  const dir = mkdtempSync(join(tmpdir(), 'aiot-bin-'));
+  sweepStaleBinDirs();
+  const dir = mkdtempSync(join(tmpdir(), BIN_DIR_PREFIX));
+  liveBinDirs.add(dir);
+  installProcessHooks();
+  removeBinDirAfterFile(dir);
   const build = Bun.spawnSync(
     ['bun', 'build', 'src/cli.ts', '--compile', '--outfile', join(dir, 'aiot-runtime')],
     { cwd: HOOK_DIR, stderr: 'pipe', stdout: 'pipe' },
