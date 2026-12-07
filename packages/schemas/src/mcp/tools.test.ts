@@ -54,7 +54,7 @@ const EXPECTED: Record<string, string> = {
   me_submit_session_feedback: 'owner|me:write|1|-',
   me_unlink_session_pull_request: 'owner|me:write|1|-',
   me_update_privacy_settings: 'any|me:privacy|2|PRIVACY_POLICY_CHANGED',
-  me_update_profile: 'any|me:write|1|-',
+  me_update_profile: 'any|me:write|1|PROFILE_UPDATED',
   org_compare_sessions: 'org_session|org:sessions|2|VIEW_SESSION',
   org_get_metrics: 'viewer|org:read|1|-',
   org_get_overview: 'viewer|org:read|1|-',
@@ -83,7 +83,6 @@ const DEFERRED_AUDIT = [
   'me_link_session_pull_request',
   'me_submit_session_feedback',
   'me_unlink_session_pull_request',
-  'me_update_profile',
 ];
 
 const IND_TEAM_TOOLS = [

@@ -1,6 +1,8 @@
 import path from 'node:path';
 import type { NextConfig } from 'next';
 
+import { buildCsp } from './src/lib/security-headers';
+
 // Baseline security headers applied to every route. The reverse proxy (Traefik,
 // nginx, or a CDN) can tighten these further — e.g. submit the domain to the
 // HSTS preload list, or narrow CSP by switching script-src to a nonce-based
@@ -18,25 +20,8 @@ async function headers() {
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-        {
-          key: 'Content-Security-Policy',
-          value: [
-            "default-src 'self'",
-            // React's development build uses eval() to reconstruct component
-            // stacks across the server/client boundary. Without 'unsafe-eval'
-            // in dev, every page logs a CSP warning and the error overlay loses
-            // its stack traces — which is precisely when you need them. It is
-            // never added to a production build.
-            `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''}`,
-            "style-src 'self' 'unsafe-inline'",
-            "img-src 'self' data:",
-            "font-src 'self'",
-            "connect-src 'self'",
-            "object-src 'none'",
-            "base-uri 'self'",
-            "frame-ancestors 'none'",
-          ].join('; '),
-        },
+        // One policy source, shared with src/proxy.ts (OAuth routes).
+        { key: 'Content-Security-Policy', value: buildCsp() },
       ],
       source: '/(.*)',
     },

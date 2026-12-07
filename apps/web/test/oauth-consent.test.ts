@@ -7,6 +7,7 @@ import {
   confirmationStatus,
   consentPath,
   denyConfirmation,
+  describeRedirect,
   displayClientName,
   grantableScopes,
   groupConnections,
@@ -283,19 +284,36 @@ describe('denyConfirmation', () => {
   const row = (over: Record<string, unknown> = {}) => ({
     approvalNonce: 'nonce-1',
     approvedAt: null,
+    clientId: 'client-1',
     consumedAt: null,
     expiresAt: new Date(now.getTime() + 60_000),
     id: ID,
+    summary: { secretArg: 'never-recorded' },
     tier: 2,
+    tool: 'admin_set_retention',
     userId: 'u1',
     ...over,
   });
-  const dbWith = (r: unknown, count = 1) => ({
-    oAuthConfirmation: {
-      findUnique: vi.fn(async () => r),
-      updateMany: vi.fn(async () => ({ count })),
-    },
-  });
+  const dbWith = (r: unknown, count = 1, auditFails = false) => {
+    const auditCreate = vi.fn(async (_a: unknown) => {
+      if (auditFails) {
+        throw new Error('audit down');
+      }
+      return {};
+    });
+    const tx = {
+      auditLog: { create: auditCreate },
+      oAuthConfirmation: { updateMany: vi.fn(async () => ({ count })) },
+    };
+    return {
+      $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      auditCreate,
+      oAuthConfirmation: {
+        findUnique: vi.fn(async () => r),
+        updateMany: tx.oAuthConfirmation.updateMany,
+      },
+    };
+  };
 
   it('denies the owner with the right nonce, exactly once', async () => {
     const db = dbWith(row());
@@ -303,6 +321,19 @@ describe('denyConfirmation', () => {
       await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
     ).toBe(true);
     expect(db.oAuthConfirmation.updateMany).toHaveBeenCalledOnce();
+    expect(db.auditCreate).toHaveBeenCalledOnce();
+    const call = db.auditCreate.mock.calls[0] as unknown as [{ data: Record<string, unknown> }];
+    const data = call[0].data;
+    expect(data).toMatchObject({
+      action: 'MCP_STEPUP_DENIED',
+      actorUserId: 'u1',
+      // identical shape to the approve row: channel MCP, client id, tool in justification
+      context: { create: { channel: 'MCP', clientId: 'client-1' } },
+      justification: 'admin_set_retention',
+    });
+    expect(JSON.stringify(data)).not.toMatch(/requestId|toolName/);
+    // ids only: no arguments, summary or nonce anywhere in the row
+    expect(JSON.stringify(data)).not.toMatch(/never-recorded|nonce-1/);
     const again = dbWith(row({ approvalNonce: null, consumedAt: now }));
     expect(
       await denyConfirmation(again as never, {
@@ -325,6 +356,7 @@ describe('denyConfirmation', () => {
       await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
     ).toBe(false);
     expect(db.oAuthConfirmation.updateMany).not.toHaveBeenCalled();
+    expect(db.auditCreate).not.toHaveBeenCalled();
   });
 
   it('refuses a wrong nonce and a malformed id', async () => {
@@ -336,13 +368,22 @@ describe('denyConfirmation', () => {
       await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: 'x', now, userId: 'u1' }),
     ).toBe(false);
     expect(db.oAuthConfirmation.updateMany).not.toHaveBeenCalled();
+    expect(db.auditCreate).not.toHaveBeenCalled();
   });
 
-  it('loses a race (0 rows updated)', async () => {
+  it('loses a race (0 rows updated) and writes no audit row', async () => {
     const db = dbWith(row(), 0);
     expect(
       await denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
     ).toBe(false);
+    expect(db.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the in-transaction audit insert fails (error propagates for rollback)', async () => {
+    const db = dbWith(row(), 1, true);
+    await expect(
+      denyConfirmation(db as never, { approvalNonce: 'nonce-1', id: ID, now, userId: 'u1' }),
+    ).rejects.toThrow('audit down');
   });
 });
 
@@ -513,5 +554,46 @@ describe('groupConnections', () => {
     expect(out.map((c) => c.clientName)).toEqual(['Alpha', 'Beta', 'Unknown client']);
     expect(out[0]?.scopes).toEqual(['me:read', 'me:privacy']);
     expect(out[0]?.lastUsedAt).toEqual(t('2026-03-01'));
+  });
+});
+
+describe('describeRedirect (consent page destination)', () => {
+  it.each([
+    [
+      'cursor://anysphere.cursor-retrieval/oauth/cb',
+      'cursor://anysphere.cursor-retrieval/oauth/cb',
+      'custom',
+    ],
+    ['cursor://callback', 'cursor://callback', 'custom'],
+    ['vscode:x/cb', 'vscode:x/cb', 'custom'],
+    ['com.example.app:/oauth2/cb', 'com.example.app:/oauth2/cb', 'custom'],
+    ['com.example.app://auth/cb', 'com.example.app://auth/cb', 'custom'],
+    ['https://app.example.com/cb', 'app.example.com', 'https'],
+    ['http://127.0.0.1:8123/cb', '127.0.0.1:8123', 'loopback'],
+  ])('%s is shown as %s (%s)', (uri, shown, kind) => {
+    const d = describeRedirect(uri);
+    expect(d.value).toBe(shown);
+    expect(d.kind).toBe(kind);
+    expect(d.truncated).toBe(false);
+    expect(d.kindLabel.length).toBeGreaterThan(0);
+  });
+
+  it('never invents an authority for an opaque custom URI', () => {
+    expect(describeRedirect('vscode:x/cb').value).not.toContain('//');
+  });
+
+  it('truncates a long custom redirect keeping head and tail', () => {
+    const uri = `com.example.app://host/${'a'.repeat(300)}END`;
+    const d = describeRedirect(uri);
+    expect(d.truncated).toBe(true);
+    expect(d.value.startsWith('com.example.app://host/')).toBe(true);
+    expect(d.value.endsWith('END')).toBe(true);
+    expect([...d.value].length).toBeLessThanOrEqual(120);
+  });
+
+  it('labels an unparseable value rather than echoing a guess', () => {
+    const d = describeRedirect('javascript:alert(1)');
+    expect(d.kind).toBeNull();
+    expect(d.value).toBe('');
   });
 });

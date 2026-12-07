@@ -7,8 +7,10 @@ import { join } from 'node:path';
 import { claudeCodeAdapter } from './adapters/claude-code';
 import type { HookAdapter, TailChunk } from './adapters/index';
 import { runHook, TAIL_CHUNK_ROWS } from './hook-entry';
+import { HOOK_DEADLINE_MS } from './lib/deadline';
 import { newSessionId, writeTranscript } from './lib/e2e-harness';
 import { agentStateDir, shipQueueDir } from './lib/paths';
+import { ENQUEUE_BUDGET_MS } from './lib/queue';
 
 // The SessionEnd hook, end to end in one process: its own event, its ship marker,
 // then the chunked usage tail. What a hook that dies part-way leaves behind, and
@@ -260,5 +262,132 @@ describe('ground truth across Stop, tail, SessionEnd, resume', () => {
       1, 2, 3, 4, 5, 6, 7,
     ]);
     expect(turns.reduce((n, r) => n + (r.llm?.output_tokens ?? 0), 0)).toBe(7 * 420);
+  });
+});
+
+describe('Stop hook: the transcript cursor follows the whole batch, never part of it', () => {
+  const HOLDER = join(import.meta.dir, 'lib', 'queue-lock-holder.ts');
+  const cursorTurns = () =>
+    existsSync(cursorFile()) ? (JSON.parse(readFileSync(cursorFile(), 'utf8')).turns as number) : 0;
+
+  /** Hold the queue's write lock from another process (the hook blocks this thread). */
+  async function holdLock(hold: number | 'signal') {
+    const { openQueue } = await import('./lib/queue');
+    openQueue().close(); // create queue.db first, so the holder and the hook share one
+    const proc = Bun.spawn([process.execPath, HOLDER, join(home, 'queue.db'), String(hold)], {
+      stdin: 'pipe',
+      stdout: 'pipe',
+    });
+    const out = proc.stdout.getReader();
+    await out.read(); // `locked <epoch ms>`
+    out.releaseLock();
+    return {
+      async release() {
+        try {
+          proc.stdin.write('go\n');
+          proc.stdin.flush();
+          proc.stdin.end();
+        } catch {
+          // a timed hold has already gone
+        }
+        await proc.exited;
+      },
+    };
+  }
+
+  // Per-event budgets would make N turns cost N x ~600 ms; one batch costs one budget. 6 turns
+  // make the old shape ~3.6 s against a bound near 1 s, so the two cannot be confused on a
+  // slow box. The hold is a signal hold (held until released), not a sleep.
+  const TURNS = 6;
+  const ONE_BUDGET_BOUND_MS = ENQUEUE_BUDGET_MS + 100 + 400;
+
+  it('a lock held past the deadline queues nothing and leaves the cursor, within ONE budget for all turns, and the next Stop re-reads every turn', async () => {
+    makeTranscript(TURNS);
+    const held = await holdLock('signal');
+    let elapsed = 0;
+    try {
+      const t0 = performance.now();
+      await hook('stop', 'Stop'); // resolves: runHook never throws
+      elapsed = performance.now() - t0;
+    } finally {
+      await held.release();
+    }
+
+    expect(rows()).toHaveLength(0); // all or nothing: no partial rows
+    expect(cursorTurns()).toBe(0); // the cursor stayed behind the failed batch
+    expect(elapsed).toBeGreaterThanOrEqual(ENQUEUE_BUDGET_MS - 50); // it really retried
+    expect(elapsed).toBeLessThan(ONE_BUDGET_BOUND_MS); // one budget for N turns, not N
+
+    await hook('stop', 'Stop'); // lock free: the same turns are read again
+    expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(cursorTurns()).toBe(TURNS);
+  });
+
+  it('the cursor is committed only when EVERY event of the batch was queued', async () => {
+    makeTranscript(4);
+    // The real adapter (it registers the cursor commit), plus one event the queue cannot bind.
+    const poisoned: HookAdapter = {
+      ...claudeCodeAdapter,
+      mapBatch(kind, raw) {
+        const good = claudeCodeAdapter.mapBatch?.(kind, raw) ?? [];
+        const last = good[good.length - 1];
+        if (!last) {
+          return good;
+        }
+        return [...good, { ...last, event_id: Symbol('unbindable') as never }];
+      },
+    };
+    await hook('stop', 'Stop', poisoned);
+    expect(rows()).toHaveLength(0); // the good turns rolled back with the bad one
+    expect(cursorTurns()).toBe(0); // and the cursor did not move past them
+
+    await hook('stop', 'Stop'); // the real adapter: everything queued, so the cursor commits
+    expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4]);
+    expect(cursorTurns()).toBe(4);
+  });
+
+  it('first contact with a lock held for the whole deadline: a SessionEnd finishes within the deadline, exits 0 and leaves the cursor', async () => {
+    makeTranscript(5);
+    // A queue.db that has never been upgraded (user_version 0): the hook's first contact
+    // has to run the schema upgrade, which needs the lock that is held.
+    const legacy = new Database(join(home, 'queue.db'), { create: true });
+    legacy.exec('PRAGMA journal_mode = WAL;');
+    legacy.close();
+    const proc = Bun.spawn([process.execPath, HOLDER, join(home, 'queue.db'), 'signal'], {
+      stdin: 'pipe',
+      stdout: 'pipe',
+    });
+    const out = proc.stdout.getReader();
+    await out.read();
+    out.releaseLock();
+    let elapsed = 0;
+    try {
+      const t0 = performance.now();
+      await hook('session-end', 'SessionEnd'); // resolves: runHook never throws
+      elapsed = performance.now() - t0;
+    } finally {
+      proc.stdin.write('go\n');
+      proc.stdin.flush();
+      proc.stdin.end();
+      await proc.exited;
+    }
+    // The schema step, the enqueue and the claim share ONE deadline: the hook gives up at
+    // about the deadline (plus one 100 ms busy wait in flight), not at the sum of the budgets.
+    expect(elapsed).toBeLessThan(HOOK_DEADLINE_MS + 100 + 400);
+    expect(cursorTurns()).toBe(0);
+    expect(existsSync(markerFile())).toBe(false); // the queue never opened: nothing was claimed done
+  });
+
+  it('a lock released inside the budget queues every turn and advances the cursor', async () => {
+    makeTranscript(4);
+    const held = await holdLock(250);
+    try {
+      await hook('stop', 'Stop');
+    } finally {
+      await held.release();
+    }
+
+    expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4]);
+    expect(cursorTurns()).toBe(4);
   });
 });

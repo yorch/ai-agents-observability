@@ -16,6 +16,7 @@ export const ACTION_ERRORS = [
   'self_action_refused',
   'last_admin',
   'audit_unavailable',
+  'rate_limited',
 ] as const;
 
 export type ActionError = (typeof ACTION_ERRORS)[number];
@@ -32,6 +33,7 @@ export const ACTION_ERROR_DISPOSITION: Readonly<Record<ActionError, WebDispositi
   last_admin: 'action_result',
   not_found: 'not_found',
   policy_denied: 'action_result',
+  rate_limited: 'action_result',
   self_action_refused: 'action_result',
   unauthenticated: 'redirect_login',
 };

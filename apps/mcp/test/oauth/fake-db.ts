@@ -48,6 +48,8 @@ export class FakeDb {
   tables: Record<string, Row[]> = {};
   auditContexts: Row[] = [];
   private auditSeq = 1;
+  /** Stamps `audit_log.ts` (the DB default `now()`); the harness points it at its clock. */
+  now: () => Date = () => new Date();
   /** Queries answered by `$queryRaw`, for the advisory-lock test. */
   rawResult: unknown = [{ locked: true }];
 
@@ -119,6 +121,15 @@ export class FakeDb {
         }
         continue;
       }
+      if (table === 'auditLog' && key === 'context') {
+        // `context: { is: { channel } }` over the side table (audit_log_context).
+        const want = ((cond as Row).is ?? {}) as Row;
+        const ctx = this.auditContexts.find((c) => c.auditLogId === row.id);
+        if (!ctx || !Object.entries(want).every(([f, v]) => eq(ctx[f], v))) {
+          return false;
+        }
+        continue;
+      }
       const rel = RELATIONS[table]?.[key];
       if (rel) {
         const related = this.rows(rel.table).filter((r) => r[rel.fk] === row.id);
@@ -140,6 +151,9 @@ export class FakeDb {
           return false;
         }
         if ('lte' in c && !(v != null && cmpVal(v) <= cmpVal(c.lte))) {
+          return false;
+        }
+        if ('contains' in c && !(typeof v === 'string' && v.includes(c.contains as string))) {
           return false;
         }
         if ('not' in c && eq(v, c.not)) {
@@ -184,6 +198,7 @@ export class FakeDb {
         delete row.context;
         if (name === 'auditLog') {
           row.id = this.auditSeq++;
+          row.ts ??= this.now();
           const ctx = (data.context as { create?: Row } | undefined)?.create;
           if (ctx) {
             this.auditContexts.push({ ...ctx, auditLogId: row.id });

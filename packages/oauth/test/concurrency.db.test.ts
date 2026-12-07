@@ -25,6 +25,7 @@ import { sha256Base64Url } from '../src/crypto';
 import { OAuthError } from '../src/errors';
 import {
   exchangeAuthorizationCode,
+  MAX_LIVE_FAMILIES_PER_USER_CLIENT,
   refreshTokens,
   revokeToken,
   type TokenDeps,
@@ -77,11 +78,14 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
   });
 
   /** authorize + web consent, returning a fresh single-use code. */
-  async function freshCode(scope = 'me:read'): Promise<string> {
+  async function freshCode(
+    scope = 'me:read',
+    who: { userId: string; clientId: string } = { clientId, userId },
+  ): Promise<string> {
     const started = await startAuthorization(
       db,
       {
-        client_id: clientId,
+        client_id: who.clientId,
         code_challenge: await sha256Base64Url(VERIFIER),
         code_challenge_method: 'S256',
         redirect_uri: REDIRECT,
@@ -100,14 +104,14 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
       grantedScopes: scope.split(' ') as never,
       issuer: ISSUER,
       requestId: started.requestId,
-      userId,
+      userId: who.userId,
     });
     return new URL(approved.redirectUrl).searchParams.get('code') as string;
   }
 
-  const redeem = (code: string) =>
+  const redeem = (code: string, as: string = clientId) =>
     exchangeAuthorizationCode(db, deps, {
-      clientId,
+      clientId: as,
       code,
       codeVerifier: VERIFIER,
       redirectUri: REDIRECT,
@@ -408,6 +412,49 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
       });
       expect(consent.revokedAt, `round ${round}`).not.toBeNull();
       expect(await liveAccessRows(), `round ${round}`).toBe(0);
+    }
+  }, 60_000);
+
+  it('family cap: N racing exchanges for one (user, client) never leave more than the cap live', async () => {
+    const capUser = await db.user.create({
+      data: { displayName: 'cap user', githubLogin: `m24-cap-${suffix}` },
+    });
+    const who = { clientId, userId: capUser.id };
+    const cap = MAX_LIVE_FAMILIES_PER_USER_CLIENT;
+    try {
+      const liveFamilies = async () =>
+        (
+          await db.oAuthToken.findMany({
+            distinct: ['familyId'],
+            where: {
+              clientId,
+              expiresAt: { gt: new Date() },
+              kind: 'REFRESH',
+              revokedAt: null,
+              usedAt: null,
+              userId: capUser.id,
+            },
+          })
+        ).length;
+      // Fill to one below the cap sequentially, then race 2*cap more.
+      for (let i = 0; i < cap - 1; i++) {
+        await redeem(await freshCode('me:read', who));
+      }
+      expect(await liveFamilies()).toBe(cap - 1);
+      const codes: string[] = [];
+      for (let i = 0; i < 2 * cap; i++) {
+        codes.push(await freshCode('me:read', who));
+      }
+      const results = await settle(codes.map((c) => redeem(c)));
+      expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
+      expect(await liveFamilies()).toBe(cap);
+      const evicted = await db.oAuthToken.findMany({
+        distinct: ['familyId'],
+        where: { revokedReason: 'family_cap', userId: capUser.id },
+      });
+      expect(evicted).toHaveLength(cap - 1 + 2 * cap - cap);
+    } finally {
+      await db.oAuthToken.deleteMany({ where: { userId: capUser.id } }).catch(() => {});
     }
   }, 60_000);
 });

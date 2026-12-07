@@ -202,7 +202,8 @@ export const meGetAuditLog = read({
   output: pageOf(
     z.object({
       action: labelString(),
-      actor: z.object({ display_name: untrustedOrNull(), user_id: idString() }),
+      // null for a system-written row (no actor recorded), as the web audit page shows it.
+      actor: z.object({ display_name: untrustedOrNull(), user_id: idString() }).nullable(),
       at: isoDateTime(),
       id: idString(),
       justification: untrustedOrNull(),
@@ -256,8 +257,7 @@ export const meListCliTokens = read({
 
 export const meUpdateProfile = write({
   access: 'any',
-  auditAction: null,
-  auditDeferred: 'web saveProfile writes no audit row; parity, deferred (design section 10, F22)',
+  auditAction: 'PROFILE_UPDATED',
   description:
     'Change your display name (at most 5 changes per day). The email address cannot be changed over MCP.',
   idempotent: true,

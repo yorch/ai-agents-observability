@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 
 import { type HookAdapter, selectAdapter } from './adapters';
+import { createDeadline } from './lib/deadline';
 import { commitDeferred, discardDeferred, resetDeferred } from './lib/deferred-commit';
 import { maybeSpawnDrainer } from './lib/drainer-spawn';
 import { getGitContext } from './lib/git';
@@ -155,6 +156,9 @@ export async function runHook(
   // future in-process reuse) cannot inherit another run's pending commits.
   resetDeferred();
   const startedAt = Date.now();
+  // ONE lock-wait allowance for the whole hook: schema upgrade, enqueue and drainer claim
+  // each take min(their own budget, what is left), so their waits cannot add up past it.
+  const deadline = createDeadline();
 
   try {
     if (existsSync(pausedPath())) {
@@ -210,7 +214,7 @@ export async function runHook(
 
     let queue: ReturnType<typeof openQueue>;
     try {
-      queue = openQueue();
+      queue = openQueue(undefined, { deadline });
     } catch (err) {
       log('error', 'hook.queue.open_failed', { kind, message: (err as Error).message });
       // The adapter has already read its side channel. Do NOT commit that read:
@@ -219,17 +223,28 @@ export async function runHook(
       return;
     }
 
+    // ONE all-or-nothing transaction under one retry budget for the whole hook: a Stop emits
+    // one event per transcript turn (uncapped), so a budget per event multiplied a held lock
+    // into N x 600 ms of blocked agent, and a lock released mid-way left some turns queued
+    // and others dropped.
     let enqueued = 0;
-    for (const event of events) {
+    if (events.length > 0) {
       try {
-        queue.enqueue({
-          event_id: event.event_id,
-          payload_json: JSON.stringify(event),
-          ts: event.ts,
-        });
-        enqueued += 1;
+        queue.enqueueBatch(
+          events.map((event) => ({
+            event_id: event.event_id,
+            payload_json: JSON.stringify(event),
+            ts: event.ts,
+          })),
+        );
+        enqueued = events.length;
       } catch (err) {
-        log('error', 'hook.queue.enqueue_failed', { kind, message: (err as Error).message });
+        log('error', 'hook.queue.enqueue_failed', {
+          code: (err as { code?: unknown }).code,
+          events: events.length,
+          kind,
+          message: (err as Error).message,
+        });
       }
     }
 
@@ -240,12 +255,11 @@ export async function runHook(
     // building the events, and an enqueue failure then dropped them for good,
     // taking the only live record of that turn's token usage with it.
     //
-    // Committing on a PARTIAL enqueue is deliberate. The queue dedupes on
-    // event_id, and the ids here are deterministic (derived from the transcript
-    // entry), so re-reading a committed turn is a no-op rather than a double
-    // count — while not committing after a partial success would re-read every
-    // turn on every subsequent invocation, which grows without bound.
-    if (enqueued > 0) {
+    // Commit ONLY when the whole batch is durable. The batch is atomic, so there is
+    // no partial state: either every turn is queued and the cursor moves past them,
+    // or nothing is queued and the cursor stays, and the next Stop re-reads the same
+    // turns (deterministic event ids make a re-read of anything queued a no-op).
+    if (enqueued === events.length && events.length > 0) {
       commitDeferred();
     } else if (events.length > 0) {
       discardDeferred('enqueue_failed');

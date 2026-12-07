@@ -2,10 +2,14 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 import { isCompiledBinary, resolvedBinaryPath } from './binary-path';
+import type { Deadline } from './deadline';
 import { claimDrainerSpawn } from './lease';
 import { log } from './log';
 import { telemetryHome } from './paths';
-import type { Queue } from './queue';
+import { type Queue, retryBusy } from './queue';
+
+/** Retry budget for the spawn claim's lock wait, on top of the connection's busy timeout. */
+const CLAIM_BUDGET_MS = 300;
 
 /**
  * What a drainer inherits from the agent's shell. An allowlist, deliberately, with
@@ -88,6 +92,21 @@ export function drainerEnv(env: NodeJS.ProcessEnv, home: string): Record<string,
 }
 
 /**
+ * `claimDrainerSpawn`, retried while the write lock is held. The claim is one atomic
+ * UPDATE, so a retry after BUSY is safe; losing it to a held lock strands the queued
+ * events until the next SessionStart. Bounded by CLAIM_BUDGET_MS: a SessionEnd reaches
+ * this after its tail, inside the agent's kill deadline.
+ */
+export function claimWithRetry(
+  db: Queue['db'],
+  opts: { bypassHold?: boolean } = {},
+  budgetMs = CLAIM_BUDGET_MS,
+  deadline?: Deadline,
+): boolean {
+  return retryBusy(() => claimDrainerSpawn(db, Date.now(), opts), budgetMs, deadline);
+}
+
+/**
  * Start a detached `aiot drain`, if this install is on-demand and nobody else is
  * already draining. Never throws and never blocks: a spawn failure is logged and
  * swallowed, because the hook must exit 0 and stay fast.
@@ -99,14 +118,14 @@ export function drainerEnv(env: NodeJS.ProcessEnv, home: string): Record<string,
  * telemetry home as its cwd so it never pins the agent's worktree.
  */
 export function maybeSpawnDrainer(
-  queue: Pick<Queue, 'db'>,
+  queue: Pick<Queue, 'db'> & { deadline?: Deadline | undefined },
   opts: { bypassHold?: boolean } = {},
 ): void {
   try {
     if (process.platform === 'win32' || !isCompiledBinary()) {
       return;
     }
-    if (!claimDrainerSpawn(queue.db, Date.now(), opts)) {
+    if (!claimWithRetry(queue.db, opts, CLAIM_BUDGET_MS, queue.deadline)) {
       return;
     }
     const bin = resolvedBinaryPath();

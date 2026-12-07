@@ -3,7 +3,10 @@
 //   https://...                     exact match
 //   http://127.0.0.1[:port]/path    loopback IP literal: port ignored at authorize time
 //   http://[::1][:port]/path        loopback IP literal: port ignored at authorize time
-//   reverse-DNS / app scheme://...  exact match (cursor://, vscode://, com.example.app:/cb)
+//   reverse-DNS private-use scheme  exact match (com.example.app:/cb): lowercase, contains a
+//                                   dot, dot-separated labels of [a-z0-9-], first char a letter
+//   well-known editor schemes       exact match, from the closed EDITOR_SCHEMES list below
+//                                   (cursor://, vscode://, vscode-insiders://)
 //
 // Rejected: `localhost` (RFC 8252 section 8.3), fragments, userinfo, wildcards,
 // whitespace/control characters, non-loopback http, and script/data-like schemes.
@@ -37,6 +40,19 @@ const FORBIDDEN_SCHEMES: ReadonlySet<string> = new Set([
   'intent',
 ]);
 
+/**
+ * Dotless schemes accepted as an explicit, closed exception: shipped MCP clients that
+ * register these exact private-use schemes. Adding one is a reviewed decision.
+ */
+const EDITOR_SCHEMES: ReadonlySet<string> = new Set(['cursor', 'vscode', 'vscode-insiders']);
+
+/** Reverse-DNS private-use scheme (RFC 8252 section 7.1): lowercase labels, at least one dot. */
+const REVERSE_DNS_SCHEME_RE = /^[a-z][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+$/;
+const MAX_SCHEME_LENGTH = 64;
+
+/** Unicode whitespace and invisible/format characters that `URL` may strip or tolerate. */
+const UNICODE_SPACE_OR_INVISIBLE = /[\s\p{Z}\p{Cf}\p{Cc}]|͏|ᅟ|ᅠ|ㅤ|ﾠ|[᠋-᠏]|[︀-️]/u;
+
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
 const CONTROL_OR_SPACE = /[\u0000- \u007f-\u009f]/;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*$/;
@@ -50,6 +66,12 @@ export function parseRedirectUri(raw: unknown): ParsedRedirect {
   }
   if (CONTROL_OR_SPACE.test(raw)) {
     return { ok: false, reason: 'redirect_uri must not contain whitespace or control characters' };
+  }
+  if (UNICODE_SPACE_OR_INVISIBLE.test(raw)) {
+    return {
+      ok: false,
+      reason: 'redirect_uri must not contain whitespace or invisible characters',
+    };
   }
   if (raw.includes('#')) {
     return { ok: false, reason: 'redirect_uri must not contain a fragment' };
@@ -94,8 +116,21 @@ export function parseRedirectUri(raw: unknown): ParsedRedirect {
     return { kind: 'loopback', normalized: url.href, ok: true, url };
   }
 
-  if (!SCHEME_RE.test(scheme) || FORBIDDEN_SCHEMES.has(scheme)) {
-    return { ok: false, reason: `scheme "${scheme}" is not accepted` };
+  // Allow-rule first, deny-list second (defence in depth). The scheme must be written in
+  // lowercase (no case-folding tricks between registration and matching) and be either a
+  // reverse-DNS private-use scheme or one of the closed editor schemes.
+  const writtenScheme = raw.slice(0, raw.indexOf(':'));
+  const shapeOk =
+    writtenScheme === scheme &&
+    scheme.length <= MAX_SCHEME_LENGTH &&
+    SCHEME_RE.test(scheme) &&
+    (EDITOR_SCHEMES.has(scheme) || REVERSE_DNS_SCHEME_RE.test(scheme));
+  if (!shapeOk || FORBIDDEN_SCHEMES.has(scheme)) {
+    return {
+      ok: false,
+      reason:
+        'custom scheme must be a lowercase reverse-DNS private-use scheme (e.g. com.example.app)',
+    };
   }
   // A private-use scheme needs something after it (host or path).
   if (url.host === '' && (url.pathname === '' || url.pathname === '/')) {
@@ -162,13 +197,17 @@ export function classifyRedirect(uri: string): RedirectKind | null {
   return p.ok ? p.kind : null;
 }
 
-/** What the consent page shows as "where you will be sent": host, or the scheme. */
+/**
+ * What the consent page shows as "where you will be sent": the host for a web page or
+ * loopback app, and for a custom scheme the registered URI VERBATIM. An opaque URI such
+ * as `vscode:x/cb` must never be shown as a reconstructed `vscode://x/cb`.
+ */
 export function redirectDisplayHost(uri: string): string {
   const p = parseRedirectUri(uri);
   if (!p.ok) {
     return '';
   }
-  return p.kind === 'custom' ? `${p.url.protocol}//${p.url.host}${p.url.pathname}` : p.url.host;
+  return p.kind === 'custom' ? p.normalized : p.url.host;
 }
 
 /** Append response/error parameters to a (previously matched) redirect URI. */

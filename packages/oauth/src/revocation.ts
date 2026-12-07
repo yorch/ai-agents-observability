@@ -43,7 +43,7 @@ export async function revokeAllForUser(
   now: Date = new Date(),
 ): Promise<{ tokens: number; consents: number }> {
   return inTx(db, async (tx) => {
-    // Consents FIRST: a code exchange holds its consent row FOR SHARE until it commits
+    // Consents FIRST: a code exchange holds its consent row (FOR NO KEY UPDATE) until it commits
     // (REVIEW-db M1), so this UPDATE waits for an in-flight mint and the token
     // statement below then sees, and revokes, what it minted.
     const consents = await tx.oAuthConsent.updateMany({

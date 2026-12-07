@@ -106,6 +106,67 @@ describe('queue', () => {
     delete process.env.AIOT_QUEUE_MAX_BYTES;
   });
 
+  it('a batch at the cap never prunes its own rows: only older foreign rows go (old timestamps included)', () => {
+    process.env.AIOT_QUEUE_MAX_EVENTS = '10';
+    try {
+      const q = openQueue();
+      const id = (kind: string, i: number) => `${kind}-${String(i).padStart(3, '0')}`;
+      // 8 foreign rows, all NEWER than the batch's (the batch is a long Stop's old transcript turns).
+      for (let i = 0; i < 8; i++) {
+        q.enqueue({
+          event_id: id('live', i),
+          payload_json: '{}',
+          ts: `2026-05-21T12:00:0${i}.000Z`,
+        });
+      }
+      const batch = Array.from({ length: 5 }, (_, i) => ({
+        event_id: id('turn', i),
+        payload_json: '{}',
+        ts: `2026-05-21T11:00:0${i}.000Z`,
+      }));
+      q.enqueueBatch(batch);
+      q.close();
+
+      const db = new Database(`${tmpHome}/queue.db`);
+      const left = db
+        .query<{ event_id: string }, []>('SELECT event_id FROM events_queue ORDER BY event_id')
+        .all()
+        .map((r) => r.event_id);
+      db.close();
+      // 13 rows over a cap of 10: 3 pruned, all of them foreign and the oldest foreign ones.
+      expect(left.filter((e) => e.startsWith('turn'))).toEqual(batch.map((b) => b.event_id));
+      expect(left.filter((e) => e.startsWith('live'))).toEqual(
+        [3, 4, 5, 6, 7].map((i) => id('live', i)),
+      );
+    } finally {
+      delete process.env.AIOT_QUEUE_MAX_EVENTS;
+    }
+  });
+
+  it('a batch bigger than the cap is kept whole (a soft overshoot by at most the batch), foreign rows go first', () => {
+    process.env.AIOT_QUEUE_MAX_EVENTS = '3';
+    try {
+      const q = openQueue();
+      q.enqueue({ event_id: 'live-0', payload_json: '{}', ts: '2026-05-21T12:00:00.000Z' });
+      const batch = Array.from({ length: 5 }, (_, i) => ({
+        event_id: `turn-${i}`,
+        payload_json: '{}',
+        ts: `2026-05-21T11:00:0${i}.000Z`,
+      }));
+      q.enqueueBatch(batch);
+      q.close();
+      const db = new Database(`${tmpHome}/queue.db`);
+      const left = db
+        .query<{ event_id: string }, []>('SELECT event_id FROM events_queue ORDER BY event_id')
+        .all()
+        .map((r) => r.event_id);
+      db.close();
+      expect(left).toEqual(batch.map((b) => b.event_id));
+    } finally {
+      delete process.env.AIOT_QUEUE_MAX_EVENTS;
+    }
+  });
+
   it('does not prune when under the caps', () => {
     const q = openQueue();
     for (let i = 0; i < 10; i++) {

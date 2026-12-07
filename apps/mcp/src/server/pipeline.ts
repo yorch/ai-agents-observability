@@ -151,6 +151,12 @@ export function auditDedupeKey(
   if (row.justification) {
     return null;
   }
+  // The durable daily cap of org_search_transcripts counts distinct request ids in the audit
+  // log, so EVERY call of that tool must leave a row, including a repeat of sessions already
+  // seen on this token. Never collapse its rows.
+  if (via.tool === 'org_search_transcripts') {
+    return null;
+  }
   const who = [
     principal.userId,
     principal.channel.jti,
@@ -339,6 +345,24 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
       return deps.openTranscript(key);
     },
     principal,
+    async reserveAuditRead(intent, guard) {
+      const row = intentFor(intent);
+      try {
+        await deps.db.$transaction(async (tx) => {
+          await guard(tx as PrismaClient);
+          await auditInTx(tx as PrismaClient, row, meta, principal.channel);
+        });
+      } catch (err) {
+        if (err instanceof McpToolError) {
+          throw err;
+        }
+        throw new McpToolError(
+          'audit_unavailable',
+          'The audit log is unavailable; no data returned.',
+        );
+      }
+      p.audit.audited = true;
+    },
     sessionId: prepared.sessionId,
     signal: p.signal,
     tool: tool.name,

@@ -12,7 +12,7 @@ me_get_pull_request | read | tier=1 | access=any | scopes=[me:read] | bypass=[] 
 me_get_audit_log | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
 me_get_privacy_settings | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
 me_list_cli_tokens | read | tier=1 | access=any | scopes=[me:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
-me_update_profile | write | tier=1 | access=any | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=idempotentHint
+me_update_profile | write | tier=1 | access=any | scopes=[me:write] | bypass=[] | audit=in_tx:PROFILE_UPDATED | rate=write/102400 | hints=idempotentHint
 me_submit_session_feedback | write | tier=1 | access=owner | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=idempotentHint
 me_link_session_pull_request | write | tier=1 | access=owner | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=idempotentHint
 me_unlink_session_pull_request | write | tier=1 | access=owner | scopes=[me:write] | bypass=[] | audit=none:- (deferred) | rate=write/102400 | hints=destructiveHint,idempotentHint

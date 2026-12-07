@@ -471,11 +471,14 @@ Six product features selected from the business-value assessment, implemented an
 The MCP workstream: an MCP endpoint and OAuth 2.1 authorization server (`apps/mcp`), with
 the read, decision and write logic it shares with web extracted into `packages/*`. Built on
 the `P16` numbering after the v2.3.0 features above; design in
-[`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md). All rows are `review` until the MCP PR merges.
+[`docs/mcp/DESIGN.md`](../docs/mcp/DESIGN.md). P16-001 to P16-004 are `done` with a caveat
+pointing at the known limitations; their remaining gaps are tracked as acceptance items in
+P16-005.
 
 | ID | Title | Status | Owner | Est | Depends on |
 |---|---|---|---|---|---|
-| [P16-001](./P16-001-mcp-oauth-authorization-server.md) | MCP OAuth 2.1 authorization server (apps/mcp oauth + packages/oauth) | review | claude | L | P1-014, P1-016 |
-| [P16-002](./P16-002-mcp-server-core-and-pipeline.md) | MCP server core, transport and tool pipeline | review | claude | L | P16-001 |
-| [P16-003](./P16-003-shared-packages-extraction.md) | Extract shared queries, access, actions and schemas packages | review | claude | XL | P16-001 |
-| [P16-004](./P16-004-mcp-tool-catalogue-and-docs.md) | MCP tool catalogue (63 tools), capability manifest, and docs | review | claude | L | P16-002, P16-003 |
+| [P16-001](./P16-001-mcp-oauth-authorization-server.md) | MCP OAuth 2.1 authorization server (apps/mcp oauth + packages/oauth) | done | claude | L | P1-014, P1-016 |
+| [P16-002](./P16-002-mcp-server-core-and-pipeline.md) | MCP server core, transport and tool pipeline | done | claude | L | P16-001 |
+| [P16-003](./P16-003-shared-packages-extraction.md) | Extract shared queries, access, actions and schemas packages | done | claude | XL | P16-001 |
+| [P16-004](./P16-004-mcp-tool-catalogue-and-docs.md) | MCP tool catalogue (63 tools), capability manifest, and docs | done | claude | L | P16-002, P16-003 |
+| [P16-005](./P16-005-mcp-followups-and-known-gaps.md) | MCP follow-ups and known gaps (after the v3.2.0 hardening batch) | ready | — | M | P16-001, P16-002, P16-003, P16-004 |

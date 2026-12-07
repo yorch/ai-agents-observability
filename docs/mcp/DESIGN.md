@@ -1,5 +1,10 @@
 # MCP server design (`apps/mcp`)
 
+> **As built.** The text below is the original design and is kept as written. Changes since
+> the first release, and every place the code now differs from this text, are listed in
+> [section 11, "As built: changes since the first release"](#11-as-built-changes-since-the-first-release).
+> Read that section before relying on a detail here.
+
 Status: proposed, revised after the adversarial review ([`REVIEW-design.md`](REVIEW-design.md); every finding is dispositioned in section 10). Inputs: [`INVENTORY.md`](INVENTORY.md) (prior agent's inventory; key claims re-verified, see section 0), `CLAUDE.md`, `packages/db/AGENTS.md`, `apps/ingest/AGENTS.md`.
 
 Settled by the user and not reopened here:
@@ -445,7 +450,7 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 
 | Tool | Input | Scope | Tier | Role | Flags | Audit |
 |---|---|---|---|---|---|---|
-| `me_update_profile` | `{display_name<=120, confirm, confirm_token?}` (**display name only; the email is not editable over MCP**) | `me:write` | 1 | any | idempotent; max 5 changes/day/user; output treated as untrusted | - (parity); deferred audit, section 10 |
+| `me_update_profile` | `{display_name<=120, confirm, confirm_token?}` (**display name only; the email is not editable over MCP**) | `me:write` | 1 | any | idempotent; max 5 MCP changes/24 h/user, counted durably from `PROFILE_UPDATED` audit rows; output treated as untrusted | `PROFILE_UPDATED` (in_tx; fields only, never values) |
 | `me_submit_session_feedback` | `{session_id, sentiment?: 'up'\|'down', note<=2000?, rubric_shape?, task_outcome?, confirm...}` (all-empty clears) | `me:write` | 1 | owner of session | idempotent | - |
 | `me_link_session_pull_request` | `{session_id, repo, number, confirm...}` | `me:write` | 1 | owner | idempotent, alters PR cost attribution; owner check uses `ctx.allRunsDb(reason)` | - |
 | `me_unlink_session_pull_request` | same | `me:write` | 1 | owner | **destructive** | - (audit deferred, section 10) |
@@ -806,3 +811,98 @@ Ordered amendments (the review's list) and where each landed: (1) F1 -> 2.2/M01;
 | MINOR-1 | accepted | Family deadline derived from the family's first row scope (no schema change) |
 | MINOR-2, 3, 4, 5, 7, 8, 9, 10 | accepted | `sanitizeNext` normalises and rejects `//`; client names stripped of `\p{Cf}`/controls at registration and display; approval values keep head and tail; a used code replayed by another client no longer revokes; GC in bounded batches with its own timeout; no refresh token for clients without the grant; `disableClient` + `verifyAccessToken` checks `disabledAt`; `revokeAllForUser` for deactivation; `listActiveFamilies` derives last use from access rows |
 | MINOR-6, 11, 12, 13, 14, 15 | deferred | DB-clock expiry, scheme allowlist, coarser IPv6 bucket, CSP review, package-side role filter, PRM root form: not cheap or not clearly correct without a product decision |
+
+---
+
+## 11. As built: changes since the first release
+
+Scope: the follow-up hardening merged after the MCP server release (v3.2.0, PR #292). This
+section describes the code as it is now. Where it differs from sections 0 to 10 above, the
+difference is listed in 11.3, and the code is the authority. The original text is not edited.
+
+### 11.1 What changed
+
+- **Durable caps.** The transcript-search daily cap (`org_search_transcripts`, 200 calls per
+  actor per rolling 24 h) and the display-name limit (`me_update_profile`, 5 changes per
+  rolling 24 h, MCP channel only) are counted from the database, not process memory. The cap
+  counts distinct calls by a server-minted request id, read under a per-actor advisory lock.
+  Each `org_search_transcripts` call writes a call-start `VIEW_TRANSCRIPT` row before the
+  search, so a failing call still counts. An unreadable count refuses the call (fail closed).
+  Shared reader: `packages/queries/src/audit-queries.ts`.
+- **Profile audit.** Profile changes write `PROFILE_UPDATED` in the same transaction, recording
+  which fields changed and never their values (migration `20261203000000_profile_updated_audit`).
+- **Denied step-up approvals.** Clicking Deny on a tier-2 approval page writes
+  `MCP_STEPUP_DENIED` (ids only) in the transaction that consumes the confirmation (migration
+  `20261202000000_stepup_denied_audit`). Before this a denial left no row.
+- **Request ids.** Every request gets a server-minted id, which is the only id audit rows,
+  dedupe and counts use. A caller's `X-Request-Id` is kept only as `client_request_id` in logs,
+  and only when it matches `[A-Za-z0-9._-]{8,64}`.
+- **Error text.** A failed action surfaces with fixed text chosen from its error code
+  (`ACTION_ERROR_MESSAGES`, `apps/mcp/src/server/errors.ts`). The domain function's own message
+  is never relayed to the model, because it can echo caller-supplied text.
+- **Output typing.** Panel cells are strictly typed. `me_get_audit_log` returns rows whose
+  actor is null where the actor is gone.
+- **OAuth limits.** A (user, client) pair may hold at most 10 live refresh families. A mint
+  that would exceed this revokes the least recently rotated families (`family_cap`), in the
+  mint transaction. IPv6 rate-limit keys use the /48. `ProxyCountWatch` logs at most once per
+  15 minutes per condition.
+- **Redirect rules.** Custom schemes must be reverse-DNS private-use schemes or one of three
+  closed editor schemes (`cursor`, `vscode`, `vscode-insiders`). `localhost` stays rejected.
+- **Consent and approval pages** carry the full global CSP plus `frame-ancestors 'none'`
+  (`apps/web/src/lib/security-headers.ts`). A Connections link was added to the settings nav.
+- **Account deletion** in `apps/ingest` calls the oauth package's `revokeAllForUser`, so a
+  deleted account's connections are revoked.
+- **Shared decisions in web.** Three web transcript routes (team member transcript, org
+  transcript, team session stream) call the `packages/access` decisions where the behaviour is
+  identical. Differential tests in `apps/web/test/transcript-route-access.test.ts` pin that.
+- **Single source for jobs.** `CONFIGURABLE_JOBS` lives in `packages/schemas`.
+- **Hook queue.** Not part of this design, but shipped alongside: the hook enqueues a turn's
+  events in one transaction with a shared 950 ms per-hook deadline (see `apps/hook/AGENTS.md`).
+
+### 11.2 What a user sees
+
+- The consent screen shows where the browser will go. For `https` and loopback addresses it
+  shows the host and the kind of destination; for custom schemes it shows the full address.
+  It does not show the path of an `https` or loopback redirect.
+- Connections are listed under **Settings → Connections**.
+- Denied approvals and profile changes appear in **Settings → Audit log**, labelled
+  "agent approval request denied" and "profile updated". Other OAuth audit actions have no
+  label yet and show their internal names.
+- A display name can be changed at most 5 times per rolling day through MCP. Setting the name
+  to its current value returns `conflict` and writes nothing.
+
+### 11.3 Where the code diverges from this design
+
+| # | Design text (section) | As built | Where |
+|---|---|---|---|
+| 1 | Form-mode or URL-mode elicitation as a courtesy notice (4.3) | **Not implemented.** Nothing sends an elicitation. Tier-2 writes need only the web approval. | `apps/mcp/src/tools/**` (no `elicitation/create` call) |
+| 2 | Silent approval on GET removed (1.5, MAJOR-3) | Consistent with the design: a GET never approves. Consent pre-ticks only. Listed for completeness. | `packages/oauth/src/consent.ts`, `apps/web/src/app/oauth/consent/` |
+| 3 | Refresh rotation: no grace window (1.7, F6) | Consistent: strict, no window, no sibling. The 30 s race wording in `P16-001` was stale and is corrected there. | `packages/oauth/src/tokens.ts` |
+| 4 | Last-admin and actor guards take `FOR UPDATE` (4.4, F16) | **`FOR NO KEY UPDATE`** on the actor row and the admin set (`lockActiveAdmins`). A full row lock is a lock upgrade that deadlocks under same-user concurrency, and `NO KEY` does not block foreign-key inserts. | `packages/actions/src/roles.ts` |
+| 5 | Statement timeout as a connection option in `DATABASE_URL` (6, F31) | **Pool option** `statementTimeoutMs` passed to `configureQueries`. `apps/mcp/src/config.ts` still has a comment about the URL option; the code uses the pool option. | `apps/mcp/src/index.ts`, `packages/queries/src/db.ts` |
+| 6 | `configureQueries(opts: { databaseUrl: string })` (3.2) | Shape is `{ databaseUrl: string \| (() => string), client?: { max, statementTimeoutMs } }`. The first call wins. | `packages/queries/src/db.ts` |
+| 7 | In-process daily cap of 200 per user per day for `org_search_transcripts` (4.2, 1.8) | **Durable**, counted from `VIEW_TRANSCRIPT` audit rows with server-minted request ids, under a per-actor advisory lock. Restarts do not reset it. | `apps/mcp/src/tools/org/sessions.ts`, `packages/queries/src/audit-queries.ts` |
+| 8 | Display-name limit (4.2) said "counted durably", but the audit rows were deferred (F22) | Audit rows now exist (`PROFILE_UPDATED`), and the count reads them. | `packages/actions/src/profile.ts`, migration `20261203000000_profile_updated_audit` |
+| 9 | `me_update_profile` is idempotent (4.2) | A same-name update returns `conflict` and writes nothing. | `apps/mcp/src/tools/me/write/profile.ts` |
+| 10 | Denial not audited (4.3) | `MCP_STEPUP_DENIED` row on every denial. An addition, not a contradiction. | `apps/web/src/lib/oauth-consent.ts` (`denyConfirmation`) |
+| 11 | Custom redirect schemes: reverse-DNS (1.3) | Also the closed editor list `cursor`, `vscode`, `vscode-insiders`. | `packages/oauth/src/redirect.ts` |
+| 12 | Remembered consent and redirect display (1.5) | The consent screen shows the **host** for `https` and loopback redirects, not the exact URI. Custom schemes show the full URI. | `packages/oauth/src/redirect.ts` (`redirectDisplayHost`) |
+| 13 | Hourly GC removes tokens older than 7 days (2.1, 1.8) | Token rows are removed 7 days after their **own** `expires_at`. Each row carries `absolute_expires_at` (migration `20261201000000_oauth_token_absolute_expiry`), so family deadlines need no scan. GC runs under a 45 s budget. | `packages/oauth/src/gc.ts`, `apps/mcp/src/gc.ts` |
+| 14 | Pipeline steps from the design (4.5, section 5 "rate limit") | The first step is a per-user `calls` budget, then scopes, input parse, facts, role check, admin-bypass scopes, reads or writes, output parse and fencing. Writes retry once on serialisation failures (40P01, 40001, P2034). | `apps/mcp/src/server/pipeline.ts` |
+| 15 | Tool errors carry the action's message (4.5) | Fixed text from the error code. The action's own message is not relayed. | `apps/mcp/src/server/errors.ts` |
+| 16 | Per-process rate limiting only (1.8) | Still per process for the general limits. The two durable caps in 11.1 are the exception. | `apps/mcp/src/lib/rate-limit.ts` |
+| 17 | `X-Request-Id` not discussed | Not trusted for audit, dedupe or counts. Kept only as a log correlation id. | `apps/mcp/src/lib/request-meta.ts` |
+
+### 11.4 Known limitations
+
+The full list, with the operator and user view, is in [`README.md`](README.md#known-limitations)
+and as acceptance items in [`tasks/P16-005-mcp-followups-and-known-gaps.md`](../../tasks/P16-005-mcp-followups-and-known-gaps.md).
+In short:
+
+- One replica; general limits and sessions are in memory and reset on restart.
+- IPv6 unauthenticated limits are shared per /48.
+- Step-up approval and denial rows record no IP or user agent, and no alert rule reads
+  `MCP_STEPUP_DENIED`.
+- DNS rebinding window on alert webhook delivery (Bun cannot pin the connection).
+- Telemetry hook: no durable spool or drop counter after its retry budget.
+- The hook end-to-end suite is slow and can be flaky on small shared machines.

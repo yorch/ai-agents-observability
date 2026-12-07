@@ -12,8 +12,8 @@ Behaviour and threat model: [`../mcp/DESIGN.md`](../mcp/DESIGN.md). User guide:
 - Exactly **one replica**. Sessions are held in process memory.
 - A reverse proxy in front that sets `X-Forwarded-For`; `TRUSTED_PROXY_COUNT=1` for one
   proxy such as Traefik.
-- The migrations `20261128000000_mcp_oauth` and `20261129000000_grant_denied_audit`
-  applied (the migrations runner does this on every deploy).
+- The MCP migrations applied, through `20261203000000_profile_updated_audit` (the migrations
+  runner does this on every deploy; see "Upgrading" below for the list).
 - Its signing keypair, and `MCP_HMAC_KEY`, set before the service starts.
 
 ## DNS and hostnames
@@ -70,7 +70,10 @@ is missing or malformed. The full list and defaults are in `apps/mcp/src/config.
 
 ### Rate-limit knobs (per process)
 
-All are per-process, because the server is single-replica.
+All are per-process, because the server is single-replica, so they reset on restart. The
+two durable exceptions are not knobs here: the transcript-search daily cap (200 calls per user
+per 24 h) and the display-name limit (5 changes per user per 24 h, MCP only) count audit rows
+in the database and survive restarts.
 
 | Variable | Default |
 |---|---|
@@ -167,9 +170,10 @@ The MCP service ships with the stack, and it refuses to start without its config
 `MCP_PUBLIC_URL`, `WEB_PUBLIC_URL`, and `TRUSTED_PROXY_COUNT`. Otherwise the `mcp`
 container exits on boot and restarts in a loop. The other services are unaffected.
 
-The release applies new migrations, run by the migrations runner before services
-start (four directories: `20261128000000_mcp_oauth`, `20261129000000_grant_denied_audit`,
-`20261130000000_oauth_fk_indexes`, `20261201000000_oauth_token_absolute_expiry`):
+The MCP migrations are run by the migrations runner before services start. Six directories
+belong to the MCP work: `20261128000000_mcp_oauth`, `20261129000000_grant_denied_audit`,
+`20261130000000_oauth_fk_indexes`, `20261201000000_oauth_token_absolute_expiry`,
+`20261202000000_stepup_denied_audit` and `20261203000000_profile_updated_audit`:
 
 - `20261128000000_mcp_oauth`: the OAuth tables (clients, requests, codes, tokens,
   confirmations, consents).
@@ -177,7 +181,18 @@ start (four directories: `20261128000000_mcp_oauth`, `20261129000000_grant_denie
   enum, so a refused grant (for example a refused self-approval) is no longer audited as
   `GRANT_REQUESTED`.
 
-Both only add objects or enum values; neither drops anything. Old web and ingest containers keep working against the migrated schema. A third migration, `20261130000000_oauth_fk_indexes`, adds FK-column indexes on the OAuth tables.
+Both only add objects or enum values; neither drops anything. Old web and ingest containers keep working against the migrated schema. A third migration, `20261130000000_oauth_fk_indexes`, adds FK-column indexes on the OAuth tables. `20261201000000_oauth_token_absolute_expiry` adds `oauth_tokens.absolute_expires_at` (backfilled from `expires_at`, so it can only shorten a family).
+
+- `20261202000000_stepup_denied_audit`: adds the `MCP_STEPUP_DENIED` value to the `AuditAction`
+  enum, written when a user denies a tier-2 approval.
+- `20261203000000_profile_updated_audit`: adds the `PROFILE_UPDATED` value to the `AuditAction`
+  enum, written for every profile change. Its MCP-channel rows are the count behind the
+  display-name limit.
+
+Both of the last two are a single `ALTER TYPE ... ADD VALUE IF NOT EXISTS` statement. Nothing
+in them uses the new value, and they touch no table, so they take no table lock and need no
+`lock_timeout`. They are safe to apply while `web`, `ingest` and `mcp` are running; the stop-writers
+step below is only needed for the first release that adds the MCP tables.
 
 **Stop writers first.** `mcp_oauth` has no `lock_timeout`: it takes locks on existing tables
 (the enum and the `users` / `audit_log` foreign keys) and waits behind any open writer
@@ -186,7 +201,7 @@ the MCP tables, stop or scale to zero `web`, `ingest` and `mcp` before the migra
 runner starts, then bring them back after it exits 0 (Helm: scale the three Deployments
 to 0).
 
-`20261128000000_mcp_oauth` and `20261129000000_grant_denied_audit` have none; every migration from `20261130000000_oauth_fk_indexes` on starts with a **session-level** `SET lock_timeout` / `SET statement_timeout` (reset at the end of the file), so a later upgrade fails fast instead of queueing. (`SET LOCAL` would be a silent no-op: the runner does not wrap a migration directory in a transaction.) Verified against the real `prisma migrate deploy`.
+`20261128000000_mcp_oauth`, `20261129000000_grant_denied_audit`, `20261202000000_stepup_denied_audit` and `20261203000000_profile_updated_audit` have none. `20261130000000_oauth_fk_indexes` and `20261201000000_oauth_token_absolute_expiry` start with a **session-level** `SET lock_timeout` / `SET statement_timeout` (reset at the end of the file), so a later upgrade fails fast instead of queueing. (`SET LOCAL` would be a silent no-op: the runner does not wrap a migration directory in a transaction.) Verified against the real `prisma migrate deploy`.
 
 **A migration directory is NOT atomic.** Prisma 7 applies the statements of a directory
 without one enclosing transaction, so a failure part-way leaves the earlier statements in
@@ -265,6 +280,11 @@ The service logs JSON with pino. The main events:
 
 Audit rows for OAuth events are written to the same `audit_log` as web's: consent granted,
 token revoked, token reuse detected (alert-grade: a rotated refresh token was replayed and its family was revoked), and step-up approved.
+
+**Alert-rule gap.** Two of the new audit actions have no alert rule. `MCP_STEPUP_DENIED` (a denied
+tier-2 approval) and `PROFILE_UPDATED` are recorded and visible in the audit log, but no
+`evaluate-alerts` rule reads them, so a burst of denials does not page anyone. Only token reuse
+has an alert today.
 
 Token reuse also raises the `mcp_token_reuse` alert (enabled by default, threshold 1 over 24 h, critical). It is evaluated by `ingest`'s `evaluate-alerts` job, so configure an alert channel in `/admin/alerts` to be notified; tune `threshold` / `windowHours` there (raising either is a tier-2 change over MCP).
 

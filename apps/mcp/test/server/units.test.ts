@@ -19,7 +19,7 @@ import { loadConfig } from '../../src/config';
 import { approvalUrl, argsHashOf, confirmableArgs } from '../../src/lib/confirm';
 import { createCursorCodec, deriveKey } from '../../src/lib/cursor';
 import { createLogger, REDACT_PATHS } from '../../src/lib/logger';
-import { buildRequestMeta, requestIdFrom } from '../../src/lib/request-meta';
+import { buildRequestMeta, clientRequestIdFrom } from '../../src/lib/request-meta';
 import {
   cleanUntrustedText,
   containsUntrusted,
@@ -360,9 +360,9 @@ describe('action error mapping', () => {
     expect(ACTION_ERROR_TO_TOOL_ERROR.policy_denied).toBe('forbidden');
     expect(ACTION_ERROR_TO_TOOL_ERROR.self_action_refused).toBe('forbidden');
     expect(ACTION_ERROR_TO_TOOL_ERROR.audit_unavailable).toBe('audit_unavailable');
-    expect(toolErrorFromAction('not_found', 'nope')).toMatchObject({
+    expect(toolErrorFromAction('not_found')).toMatchObject({
       code: 'not_found',
-      message: 'nope',
+      message: 'The target was not found.',
     });
   });
 
@@ -405,8 +405,15 @@ describe('logger redaction', () => {
 
 describe('request meta', () => {
   it('accepts only safe request ids and uses the proxy-aware client IP', () => {
-    expect(requestIdFrom(new Headers({ 'x-request-id': 'abc-12345' }))).toBe('abc-12345');
-    expect(requestIdFrom(new Headers({ 'x-request-id': 'bad id' }))).toMatch(/^[0-9a-f-]{36}$/);
+    expect(clientRequestIdFrom(new Headers({ 'x-request-id': 'abc-12345' }))).toBe('abc-12345');
+    expect(clientRequestIdFrom(new Headers({ 'x-request-id': 'bad id' }))).toBeUndefined();
+    // The audit request id is server-minted: a caller header never becomes it.
+    const fixed = new Request('http://x/mcp', { headers: { 'x-request-id': 'abc-12345' } });
+    const a = buildRequestMeta({ env: undefined, req: { raw: fixed } as never }, 0);
+    const b = buildRequestMeta({ env: undefined, req: { raw: fixed } as never }, 0);
+    expect(a.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a.requestId).not.toBe(b.requestId);
+    expect(a.clientRequestId).toBe('abc-12345');
     const req = new Request('http://x/mcp', {
       headers: { 'user-agent': 'ua/1', 'x-forwarded-for': '10.0.0.1, 203.0.113.9' },
     });

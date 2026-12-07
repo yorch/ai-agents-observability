@@ -23,7 +23,7 @@ package owns the state machine and the database rows.
 | Module | Owns |
 |---|---|
 | `clients.ts` | Registration validation and storage of public clients; `getEnabledClient`. |
-| `redirect.ts` | The redirect-URI matcher: `https`, loopback IP literals (`127.0.0.1`, `[::1]`, port ignored at authorize time), reverse-DNS custom schemes registered exactly. `localhost` is rejected. `classifyRedirect` returns `https`, `loopback` or `custom`. |
+| `redirect.ts` | The redirect-URI matcher: `https`, loopback IP literals (`127.0.0.1`, `[::1]`, port ignored at authorize time), custom schemes registered exactly: reverse-DNS private-use schemes, or the closed `EDITOR_SCHEMES` list (`cursor`, `vscode`, `vscode-insiders`). `localhost` is rejected. `redirectDisplayHost` returns the host for `https` and loopback, and the full normalized URI for custom schemes (what the consent screen shows). `classifyRedirect` returns `https`, `loopback` or `custom`. |
 | `authorize.ts` | Validation of `/oauth/authorize` parameters, and the pending request row (10 min TTL, `AUTH_REQUEST_TTL_MS`). |
 | `consent.ts` | The pure remembered-consent rule. A stored consent only PRE-TICKS the screen (same client and redirect, within `CONSENT_MAX_AGE_MS` = 90 days of the explicit grant, never for `https` IP literals); the screen is never skipped. |
 | `codes.ts` | Authorization codes: 256-bit, stored hashed, 60 s TTL (`AUTH_CODE_TTL_MS`), redeemed by one atomic `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING`. PKCE S256 check. |
@@ -32,7 +32,7 @@ package owns the state machine and the database rows.
 | `confirmations.ts` | `OAuthConfirmation` rows for previews: consume (single use, bound to user, family, tool, args hash, session), approval flag. TTL 5 min tier 1, 10 min tier 2. |
 | `crypto.ts` | Random tokens, `sha256Hex`, `constantTimeEqual`, `hashCanonicalArgs`. |
 | `gc.ts` | Expired request, code and confirmation cleanup, old token rows, idle clients. Called from `apps/mcp/src/gc.ts`. |
-| `db.ts` | `DbClient`/`DbOrTx`/`Tx` types, `inTx`, `writeAudit`, and the `McpAuditAction` union (`MCP_CONSENT_GRANTED`, `MCP_TOKEN_REVOKED`, `MCP_TOKEN_REUSE_DETECTED`, `MCP_STEPUP_APPROVED`; the enum value `MCP_TOKEN_REFRESH_RACE` still exists in the database but nothing writes it). |
+| `db.ts` | `DbClient`/`DbOrTx`/`Tx` types, `inTx`, `writeAudit`, and the `McpAuditAction` union (`MCP_CONSENT_GRANTED`, `MCP_TOKEN_REVOKED`, `MCP_TOKEN_REUSE_DETECTED`, `MCP_STEPUP_APPROVED`; the enum value `MCP_TOKEN_REFRESH_RACE` still exists in the database but nothing writes it). `MCP_STEPUP_DENIED` is NOT in this union: `apps/web` (`denyConfirmation`) writes it in its own transaction, with the same row shape. |
 | `errors.ts` | `OAuthError` carrying the RFC 6749 error codes the HTTP layer renders. |
 
 It depends on `@ai-agents-observability/auth/server` (key pair types, JWT key helpers),
@@ -57,6 +57,26 @@ It depends on `@ai-agents-observability/auth/server` (key pair types, JWT key he
   default, 30 days when `GITHUB_ALLOWED_ORG` is set (membership is not re-checked later),
   8 hours when the family holds a tier-2 scope, and 30 days sliding
   (`refreshAbsoluteSeconds` in `packages/schemas/src/mcp/scopes.ts`).
+- **Live families are capped per (user, client)**: `MAX_LIVE_FAMILIES_PER_USER_CLIENT` = 10.
+  A code exchange that would create the 11th revokes the least recently rotated families
+  first (`revokedReason` `family_cap`, one `MCP_TOKEN_REVOKED` audit row each, justification
+  `family_cap`), in the same transaction as the mint. The consent row is taken
+  `FOR NO KEY UPDATE` (not `FOR SHARE`) so concurrent exchanges for one pair serialise and
+  cannot overshoot; it still blocks a concurrent consent revoke (M1).
+- **Nonces are stored in plaintext, deliberately.** `OAuthAuthorizationRequest.consentNonce`
+  and `OAuthConfirmation.approvalNonce` (tier 2) are 256-bit random values kept as-is in the
+  database, because the consent and approval pages read them back to render the hidden form
+  field, so they cannot be one-way hashed. They are compared in constant time, are bound to a
+  single request or confirmation row, and are single use: the request is claimed by one
+  atomic update, and `approvalNonce` is set to NULL when the approval lands. Codes and tokens
+  are different: those are stored hashed. Anyone who can read the table can already act on the
+  pending row, so treat these columns like the rest of the row (short TTL: 10 min and 5/10 min).
+- **Custom redirect schemes are an allow-rule**: lowercase as written, reverse-DNS (letters,
+  digits, hyphens, at least one dot, first char a letter, at most 64 chars) or one of the
+  closed `EDITOR_SCHEMES` (`cursor`, `vscode`, `vscode-insiders`, shipped MCP clients). The
+  deny-list stays as defence in depth. Whitespace, invisible and format characters anywhere
+  are rejected.
+- `revokeAllForUser` is also called by `apps/ingest` (`eraseUserRows`) on its transaction handle.
 - **Downscope, never widen** on refresh.
 - **Token verification** checks signature by `kid`, `alg`, `typ`, `iss`, `aud`, `kind`,
   `exp`/`nbf` (30 s skew), then one query for `jti`, family and user state. No cache.

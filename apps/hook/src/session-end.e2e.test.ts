@@ -79,6 +79,32 @@ async function finish(s: Setup, turns = TURNS): Promise<void> {
   expect(cursor(s)?.turns).toBe(turns);
 }
 
+/**
+ * Bound on the time from spawn to the SessionEnd row AND the ship marker being durable.
+ * Timing the kill from "row and marker exist" makes asserting that they exist
+ * tautological, so this is what still fails if the hook stops writing them promptly.
+ *
+ * It is deliberately TIGHT. A healthy hook takes about 100-150 ms here (compiled-binary
+ * start-up, one transaction, one marker write; 90-260 ms of start-up on a loaded box), and
+ * the whole tail is capped at 700 ms IN TOTAL from the hook's start, not 700 ms per chunk.
+ * So the regression this exists for (the tail, or a retry wait, moved in front of the
+ * SessionEnd row) shows up as only ~0.6-0.7 s, and a looser bound let it through: with the
+ * tail in front of the row the time was 617 ms and a 5 s bound passed. 650 ms is the largest
+ * round value that still fails when the row is written behind a 600 ms delay (measured by
+ * putting such a delay in front of the enqueue), at about 5x the healthy time.
+ */
+const DURABLE_WITHIN_MS = 650;
+
+/** Wait for the SessionEnd row and marker; return how long after `t0` they were both there. */
+async function durableAfter(s: Setup, t0: number): Promise<number> {
+  await until(
+    () => count(s.m, eventType('SessionEnd')) === 1 && existsSync(marker(s)),
+    20_000,
+    'SessionEnd row and marker',
+  );
+  return performance.now() - t0;
+}
+
 const count = (m: Machine, where: string): number => {
   try {
     return m.db(
@@ -185,11 +211,7 @@ maybe('SessionEnd with a large cold transcript, compiled binary', () => {
     const s = setup();
     const t0 = performance.now();
     const p = spawnHook(s, 'session-end', sessionEndPayload(s));
-    await until(
-      () => count(s.m, eventType('SessionEnd')) === 1 && existsSync(marker(s)),
-      20_000,
-      'SessionEnd row and marker',
-    );
+    expect(await durableAfter(s, t0)).toBeLessThan(DURABLE_WITHIN_MS);
     await Bun.sleep(Math.max(0, 150 - (performance.now() - t0)));
     const holder = new Database(join(s.m.aiotHome, 'queue.db'));
     try {
@@ -209,31 +231,27 @@ maybe('SessionEnd with a large cold transcript, compiled binary', () => {
     expect(elapsed).toBeLessThan(1_300);
   }, 60_000);
 
-  // Claude Code kills a SessionEnd hook at its deadline (1.5 s by default). Killed 150 ms
-  // and 250 ms after it started, with ~5,000 rows of a cold transcript still to go, the
-  // hook must already have left its SessionEnd row and its ship marker.
-  for (const killAtMs of [150, 250]) {
-    it(`a hook killed ${killAtMs} ms in leaves the SessionEnd row and the marker; reruns finish with no duplicates`, async () => {
-      const attempt = async () => {
-        const s = setup();
-        const p = spawnHook(s, 'session-end', sessionEndPayload(s));
-        await Bun.sleep(killAtMs);
-        p.kill('SIGKILL');
-        await p.exited;
-        return {
-          marker: existsSync(marker(s)),
-          s,
-          sessionEnd: count(s.m, eventType('SessionEnd')),
-        };
-      };
-      // A busy box can delay the process start past the kill; try once more before judging.
-      let run = await attempt();
-      if (run.sessionEnd !== 1 || !run.marker) {
-        run = await attempt();
-      }
-      const { s } = run;
-      expect(run.sessionEnd).toBe(1);
-      expect(run.marker).toBe(true);
+  // Claude Code kills a SessionEnd hook at its deadline (1.5 s by default). Killed mid-tail,
+  // with thousands of rows of a cold transcript still to go, the hook must already have left
+  // its SessionEnd row and its ship marker. The kill is timed from the moment the hook is
+  // PROVABLY past them (row and marker on disk), not from the spawn: a fixed offset from the
+  // spawn raced the compiled binary's own start-up, which took 140-260 ms on a loaded box
+  // (measured), so a 150 ms kill landed before the hook had queued anything.
+  for (const killAfterMarkerMs of [50, 150]) {
+    it(`a hook killed ${killAfterMarkerMs} ms after its SessionEnd row and marker leaves a cursor that never runs ahead; reruns finish with no duplicates`, async () => {
+      const s = setup();
+      const t0 = performance.now();
+      const p = spawnHook(s, 'session-end', sessionEndPayload(s));
+      // The row and marker must be durable promptly, not merely eventually.
+      expect(await durableAfter(s, t0)).toBeLessThan(DURABLE_WITHIN_MS);
+      await Bun.sleep(killAfterMarkerMs);
+      p.kill('SIGKILL');
+      await p.exited;
+
+      expect(count(s.m, eventType('SessionEnd'))).toBe(1);
+      expect(existsSync(marker(s))).toBe(true);
+      // Killed mid-tail, not after it: the rest is still to come.
+      expect(count(s.m, eventType('Stop'))).toBeLessThan(TURNS);
       // The cursor never runs ahead of what is queued.
       expect(cursor(s)?.turns ?? 0).toBeLessThanOrEqual(count(s.m, eventType('Stop')));
 

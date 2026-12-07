@@ -33,8 +33,9 @@ describe('grant_denied_audit migration text', () => {
     expect(stmts).toEqual([`ALTER TYPE "AuditAction" ADD VALUE IF NOT EXISTS 'GRANT_DENIED';`]);
   });
 
-  it('matches schema.prisma, appended last in the enum', () => {
-    expect(Object.keys(AuditAction).at(-1)).toBe('GRANT_DENIED');
-    expect(schema).toMatch(/ALERT_CHANNEL_CHANGED\n {2}GRANT_DENIED\n\}/);
+  it('matches schema.prisma, appended right after ALERT_CHANNEL_CHANGED', () => {
+    const keys = Object.keys(AuditAction);
+    expect(keys[keys.indexOf('ALERT_CHANNEL_CHANGED') + 1]).toBe('GRANT_DENIED');
+    expect(schema).toMatch(/ALERT_CHANNEL_CHANGED\n {2}GRANT_DENIED\n/);
   });
 });

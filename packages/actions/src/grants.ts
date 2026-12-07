@@ -5,6 +5,20 @@ import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
 import { inTransaction, lockActor } from './roles';
 
+/** The `id` when a user row exists for it, else `undefined`. One indexed primary-key read. */
+async function liveUserId(
+  tx: Parameters<Parameters<typeof inTransaction>[1]>[0],
+  id: string | null,
+): Promise<string | undefined> {
+  if (!id) {
+    return undefined;
+  }
+  const row = await tx.user.findFirst({ select: { id: true }, where: { id } });
+  return row ? id : undefined;
+}
+
+const DANGLING_TARGET_MESSAGE = 'The requested target no longer exists; the request was closed.';
+
 /** Default grant lifetime when an approver doesn't specify one (P9-003). */
 export const DEFAULT_GRANT_HOURS = 48;
 
@@ -52,6 +66,13 @@ export async function requestGrant(
   }
   return inTransaction(ctx, async (tx) => {
     await lockActor(tx, ctx, 'grant_requester');
+    // `audit_log.target_user_id` has a foreign key to users, and `access_grants.target_user_id`
+    // has none. Do the SAME work for every target (one existence read, the grant row, the
+    // audit row) so the caller cannot tell whether a user id exists: a missing, erased,
+    // deactivated or live target all return the same success and the same row shape. Only
+    // the audit row's target differs: it is left null when the user does not exist (an FK
+    // insert would fail, which was an existence oracle). Approval re-checks the target.
+    const auditTargetUserId = await liveUserId(tx, targetUserId);
     const row = await tx.accessGrant.create({
       data: {
         granteeUserId: ctx.actor.userId,
@@ -68,7 +89,7 @@ export async function requestGrant(
         actorUserId: ctx.actor.userId,
         justification,
         targetSessionId: targetSessionId ?? undefined,
-        targetUserId: targetUserId ?? undefined,
+        targetUserId: auditTargetUserId,
       },
       ctx.meta,
       ctx.actor.channel,
@@ -106,6 +127,14 @@ export async function approveGrant(
     });
     if (!grant) {
       return actionFail('conflict', 'Grant is no longer pending — refresh and try again.');
+    }
+
+    // A target erased after the request was filed: audit rows can't point at it (FK), and
+    // nothing is left to grant. Close the request instead of failing on every attempt.
+    const liveTarget = await liveUserId(tx, grant.targetUserId);
+    if (grant.targetUserId && !liveTarget) {
+      await closeDangling(tx, ctx, grant, now);
+      return actionFail('conflict', DANGLING_TARGET_MESSAGE);
     }
 
     if (!ctx.policy.allowSelfApproval && grant.granteeUserId === ctx.actor.userId) {
@@ -148,7 +177,13 @@ export async function approveGrant(
   });
 }
 
-export type ApproveAllResult = { approved: number; skippedOwn: number; expiresAt: Date };
+export type ApproveAllResult = {
+  approved: number;
+  skippedOwn: number;
+  /** Pending requests whose target user no longer exists: closed (revoked), not approved. */
+  skippedMissingTarget: number;
+  expiresAt: Date;
+};
 
 /**
  * Approve every pending grant except the actor's own. Each grant is updated and
@@ -177,13 +212,30 @@ export async function approveAllPending(
     const own = ctx.policy.allowSelfApproval
       ? []
       : pending.filter((g) => g.granteeUserId === ctx.actor.userId);
-    const approvable = pending.filter((g) => !own.includes(g));
+    const candidates = pending.filter((g) => !own.includes(g));
+    const targetIds = [
+      ...new Set(candidates.flatMap((g) => (g.targetUserId ? [g.targetUserId] : []))),
+    ];
+    const live = new Set(
+      targetIds.length === 0
+        ? []
+        : (await tx.user.findMany({ select: { id: true }, where: { id: { in: targetIds } } })).map(
+            (u: { id: string }) => u.id,
+          ),
+    );
+    const dangling = candidates.filter((g) => g.targetUserId && !live.has(g.targetUserId));
+    for (const g of dangling) {
+      await closeDangling(tx, ctx, g, now);
+    }
+    const approvable = candidates.filter((g) => !dangling.includes(g));
     if (approvable.length === 0) {
       return actionFail(
         'conflict',
-        own.length > 0
-          ? 'Only your own requests are pending — another admin must approve them.'
-          : 'No pending requests — refresh and try again.',
+        dangling.length > 0
+          ? DANGLING_TARGET_MESSAGE
+          : own.length > 0
+            ? 'Only your own requests are pending — another admin must approve them.'
+            : 'No pending requests — refresh and try again.',
       );
     }
 
@@ -213,7 +265,12 @@ export async function approveAllPending(
     if (approved === 0) {
       return actionFail('conflict', 'No pending requests — refresh and try again.');
     }
-    return actionOk({ approved, expiresAt, skippedOwn: own.length });
+    return actionOk({
+      approved,
+      expiresAt,
+      skippedMissingTarget: dangling.length,
+      skippedOwn: own.length,
+    });
   });
 }
 
@@ -245,11 +302,42 @@ export async function revokeGrant(
         action: 'GRANT_REVOKED',
         actorUserId: ctx.actor.userId,
         targetSessionId: grant.targetSessionId ?? undefined,
-        targetUserId: grant.targetUserId ?? undefined,
+        targetUserId: await liveUserId(tx, grant.targetUserId),
       },
       ctx.meta,
       ctx.actor.channel,
     );
     return actionOk({ id: input.id });
   });
+}
+
+/**
+ * Revoke a pending grant whose target user is gone, audited without the (FK-bound) target.
+ * Runs inside the caller's transaction and commits with it, even when the caller then
+ * returns a failure outcome.
+ */
+async function closeDangling(
+  tx: Parameters<Parameters<typeof inTransaction>[1]>[0],
+  ctx: ActionCtx,
+  grant: { id: string; targetSessionId: string | null },
+  now: Date,
+): Promise<void> {
+  const { count } = await tx.accessGrant.updateMany({
+    data: { revokedAt: now },
+    where: { grantedAt: null, id: grant.id, revokedAt: null },
+  });
+  if (count === 0) {
+    return;
+  }
+  await auditInTx(
+    tx,
+    {
+      action: 'GRANT_REVOKED',
+      actorUserId: ctx.actor.userId,
+      justification: 'Closed: the requested target user no longer exists',
+      targetSessionId: grant.targetSessionId ?? undefined,
+    },
+    ctx.meta,
+    ctx.actor.channel,
+  );
 }

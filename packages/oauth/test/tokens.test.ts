@@ -6,6 +6,7 @@ import { listActiveFamilies, revokeAllUserTokens, revokeFamily } from '../src/re
 import {
   ACCESS_REVOKED_REASON,
   exchangeAuthorizationCode,
+  MAX_LIVE_FAMILIES_PER_USER_CLIENT,
   refreshTokens,
   revokeToken,
   verifyAccessToken,
@@ -691,5 +692,110 @@ describe('revocation', () => {
     expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
     expect(await listActiveFamilies(w.db.asDb(), USER_ID, w.clock.now)).toHaveLength(0);
     expect(w.db.audits('MCP_TOKEN_REVOKED')).toHaveLength(1);
+  });
+});
+
+describe('per-(user, client) live family cap', () => {
+  /** Run `n` full authorize+exchange flows; return the new family ids in order. */
+  async function mintFamilies(w: World, n: number) {
+    const seen = new Set(w.db.rows('oAuthToken').map((r) => String(r.familyId)));
+    const out: string[] = [];
+    for (let i = 0; i < n; i++) {
+      advance(w, 1000);
+      await issueFirstTokens(w);
+      for (const r of w.db.rows('oAuthToken')) {
+        if (!seen.has(String(r.familyId))) {
+          seen.add(String(r.familyId));
+          out.push(String(r.familyId));
+        }
+      }
+    }
+    return out;
+  }
+  const liveFamilies = (w: World) =>
+    new Set(
+      w.db
+        .rows('oAuthToken')
+        .filter((r) => r.kind === 'REFRESH' && !r.revokedAt && (r.expiresAt as Date) > w.clock.now)
+        .map((r) => r.familyId),
+    );
+
+  it('allows exactly the cap, then evicts the oldest family on the next exchange', async () => {
+    const w = await makeWorld();
+    const fams = await mintFamilies(w, MAX_LIVE_FAMILIES_PER_USER_CLIENT);
+    expect(liveFamilies(w).size).toBe(MAX_LIVE_FAMILIES_PER_USER_CLIENT);
+    expect(w.db.audits('MCP_TOKEN_REVOKED')).toHaveLength(0);
+
+    advance(w, 1000);
+    await issueFirstTokens(w);
+    const live = liveFamilies(w);
+    expect(live.size).toBe(MAX_LIVE_FAMILIES_PER_USER_CLIENT);
+    expect(live.has(fams[0])).toBe(false);
+    expect(live.has(fams[1])).toBe(true);
+    const evicted = w.db.rows('oAuthToken').filter((r) => r.familyId === fams[0]);
+    expect(evicted.every((r) => r.revokedAt && r.revokedReason === 'family_cap')).toBe(true);
+    const audits = w.db.audits('MCP_TOKEN_REVOKED');
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.justification).toBe('family_cap');
+  });
+
+  it('a recently rotated family is not the oldest', async () => {
+    const w = await makeWorld();
+    const first = await issueFirstTokens(w);
+    const firstFamily = String(w.db.rows('oAuthToken')[0]?.familyId);
+    const rest = await mintFamilies(w, MAX_LIVE_FAMILIES_PER_USER_CLIENT - 1);
+    advance(w, 1000);
+    await refresh(w, first.tokens.refresh_token); // the first family is now the freshest
+    advance(w, 1000);
+    await issueFirstTokens(w);
+    const live = liveFamilies(w);
+    expect(live.size).toBe(MAX_LIVE_FAMILIES_PER_USER_CLIENT);
+    expect(live.has(firstFamily)).toBe(true);
+    expect(live.has(rest[0] as string)).toBe(false);
+  });
+
+  it('does not touch another client or another user', async () => {
+    const w = await makeWorld();
+    const other = await w.db.oAuthClient.create({
+      data: {
+        clientName: 'o',
+        grantTypes: ['refresh_token'],
+        redirectUris: ['https://o.example.com/cb'],
+      },
+    });
+    for (let i = 0; i < MAX_LIVE_FAMILIES_PER_USER_CLIENT; i++) {
+      await w.db.oAuthToken.create({
+        data: {
+          clientId: other.id,
+          expiresAt: new Date(w.clock.now.getTime() + 1e9),
+          familyId: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`,
+          issuedAt: w.clock.now,
+          kind: 'REFRESH',
+          scope: 'me:read',
+          tokenHash: `h${i}`,
+          userId: USER_ID,
+        },
+      });
+    }
+    await mintFamilies(w, MAX_LIVE_FAMILIES_PER_USER_CLIENT + 1);
+    expect(
+      w.db.rows('oAuthToken').filter((r) => r.clientId === other.id && r.revokedAt),
+    ).toHaveLength(0);
+  });
+
+  it('expired and already-revoked families do not count toward the cap', async () => {
+    const w = await makeWorld();
+    const stale = await mintFamilies(w, 2);
+    advance(w, 200 * 86_400_000); // both are past their absolute deadline
+    const fams = await mintFamilies(w, 3);
+    expect(stale).toHaveLength(2);
+    await revokeFamily(w.db.asDb(), {
+      familyId: fams[0] as string,
+      now: w.clock.now,
+      userId: USER_ID,
+    });
+    await mintFamilies(w, MAX_LIVE_FAMILIES_PER_USER_CLIENT - 3 + 1);
+    expect(liveFamilies(w).size).toBe(MAX_LIVE_FAMILIES_PER_USER_CLIENT);
+    expect(w.db.rows('oAuthToken').some((r) => r.revokedReason === 'family_cap')).toBe(false);
   });
 });

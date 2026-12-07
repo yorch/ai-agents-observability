@@ -93,7 +93,7 @@ describe('grants_request (tier 1, pending only)', () => {
     expect(r.h.db.rows('accessGrant')).toHaveLength(0);
   });
 
-  it('validates the scope/target pairing and that the target exists', async () => {
+  it('validates the scope/target pairing', async () => {
     const r = await ready({ role: 'ORG_ADMIN' });
     const mismatched = await callTool(r, 'grants_request', {
       confirm: false,
@@ -103,14 +103,6 @@ describe('grants_request (tier 1, pending only)', () => {
     });
     expect(code(mismatched)).toBe('invalid_input');
 
-    const missing = await callTool(r, 'grants_request', {
-      confirm: false,
-      justification: 'reason',
-      scope: 'SINGLE_SESSION',
-      target_session_id: SESSION_A,
-    });
-    expect(code(missing)).toBe('not_found');
-
     const malformed = await callTool(r, 'grants_request', {
       confirm: false,
       justification: 'reason',
@@ -118,6 +110,116 @@ describe('grants_request (tier 1, pending only)', () => {
       target_user_id: 'not-a-uuid',
     });
     expect(code(malformed)).toBe('invalid_input');
+  });
+
+  it('is not an existence oracle: existing and missing targets behave identically', async () => {
+    const r = await ready({ role: 'ORG_ADMIN' });
+    r.h.addUser(USER_B);
+    const MISSING_USER = '00000000-0000-4000-8000-0000000000ee';
+    const one = (target: string) => ({
+      justification: 'investigation',
+      scope: 'USER_SESSIONS',
+      target_user_id: target,
+    });
+    const shape = (p: Record<string, unknown>) => {
+      const {
+        confirm_token: _t,
+        expires_at: _e,
+        approval_url: _a,
+        ...rest
+      } = p as {
+        confirm_token?: unknown;
+        expires_at?: unknown;
+        approval_url?: unknown;
+      };
+      return JSON.stringify(rest).replaceAll(USER_B, 'T').replaceAll(MISSING_USER, 'T');
+    };
+    const pExisting = await preview(r, 'grants_request', one(USER_B));
+    const pMissing = await preview(r, 'grants_request', one(MISSING_USER));
+    expect(shape(pMissing)).toBe(shape(pExisting));
+
+    const done = await apply(r, 'grants_request', one(MISSING_USER), pMissing.confirm_token);
+    expect(done.isError).toBe(false);
+    const doneExisting = await apply(r, 'grants_request', one(USER_B), pExisting.confirm_token);
+    expect(doneExisting.isError).toBe(false);
+    expect(r.h.db.rows('accessGrant')).toHaveLength(2);
+  });
+
+  it('apply is uniform for live, deactivated, erased and never-existing targets (audit FK emulated)', async () => {
+    const r = await ready({ role: 'ORG_ADMIN' });
+    const LIVE = USER_B;
+    const DEACTIVATED = '00000000-0000-4000-8000-0000000000d1';
+    const NEVER = '00000000-0000-4000-8000-0000000000ee';
+    r.h.addUser(LIVE);
+    r.h.addUser(DEACTIVATED);
+    r.h.db.one('user', (u) => u.id === DEACTIVATED).deactivatedAt = new Date('2025-01-01');
+    // audit_log.target_user_id REFERENCES users(id): a missing user fails the insert (P2003).
+    const auditLog = r.h.db.auditLog;
+    const create = auditLog.create.bind(auditLog);
+    Object.defineProperty(r.h.db, 'auditLog', {
+      configurable: true,
+      get: () => ({
+        ...auditLog,
+        create: async (a: { data: { targetUserId?: string | null } }) => {
+          const t = a.data.targetUserId;
+          if (t && !r.h.db.rows('user').some((u) => u.id === t)) {
+            throw Object.assign(new Error('fk'), { code: 'P2003' });
+          }
+          return create(a as never);
+        },
+      }),
+    });
+    const one = (target: string) => ({
+      justification: 'investigation',
+      scope: 'USER_SESSIONS',
+      target_user_id: target,
+    });
+    const shapes: string[] = [];
+    for (const target of [LIVE, DEACTIVATED, NEVER]) {
+      const p = await preview(r, 'grants_request', one(target));
+      const done = await apply(r, 'grants_request', one(target), p.confirm_token);
+      expect(done.isError).toBe(false);
+      const s = done.structured as {
+        audit_log_id: unknown;
+        result: { grant_id: string; requested_at: string };
+        status: string;
+      };
+      shapes.push(
+        JSON.stringify({
+          audit: typeof s.audit_log_id,
+          gid: s.result.grant_id.length,
+          status: s.status,
+          ts: s.result.requested_at.length,
+        }),
+      );
+    }
+    expect(new Set(shapes).size).toBe(1);
+    // Erased after filing: the user row disappears; a new request is still uniform.
+    r.h.db.tables.user = r.h.db.rows('user').filter((u) => u.id !== LIVE);
+    const p = await preview(r, 'grants_request', one(LIVE));
+    expect((await apply(r, 'grants_request', one(LIVE), p.confirm_token)).isError).toBe(false);
+    expect(r.h.db.rows('accessGrant')).toHaveLength(4);
+  });
+
+  it('does not read the session or user tables for the target', async () => {
+    const r = await ready({ role: 'ORG_ADMIN' });
+    const reads: string[] = [];
+    for (const name of ['session']) {
+      Object.defineProperty(r.h.db, name, {
+        configurable: true,
+        get: () => {
+          reads.push(name);
+          return { findFirst: async () => null };
+        },
+      });
+    }
+    const p = await preview(r, 'grants_request', {
+      justification: 'investigation',
+      scope: 'SINGLE_SESSION',
+      target_session_id: SESSION_A,
+    });
+    expect(p.confirm_token).toBeTruthy();
+    expect(reads).toEqual([]);
   });
 });
 

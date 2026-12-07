@@ -3,7 +3,7 @@ id: P16-003
 title: Extract shared queries, access, actions and schemas packages for web and MCP
 phase: 16
 workstream: MCP
-status: review
+status: done
 owner: claude
 depends_on: [P16-001]
 blocks: []
@@ -25,15 +25,17 @@ Move the read, decision and write logic that web used inline into `packages/quer
 
 ## Acceptance criteria
 
-- [ ] `packages/queries` does not import `actions`, `access`, `next/*`, `react`, or `Bun.*`.
-- [ ] `run-kind` coverage scans all four roots; the baseline only shrinks.
-- [ ] Web's existing test suite stays green through shims.
-- [ ] Policy presets differ only where the design says (grant cap, retention floor, sinks, promotion).
-- [ ] `bun run check` passes, including closure and wiring gates.
+- [x] `packages/queries` does not import `actions`, `access`, `next/*`, `react`, or `Bun.*`.
+- [x] `run-kind` coverage scans all four roots; the baseline only shrinks.
+- [x] Web's existing test suite stays green through shims.
+- [x] Policy presets differ only where the design says (grant cap, retention floor, sinks, promotion).
+- [x] `bun run check` passes, including closure and wiring gates.
 
 ## Implementation notes
 
-Built and reviewed in the MCP branch; this task tracks review of that work.
+Built in the MCP branch and hardened in the follow-up batch. `docs/mcp/DESIGN.md` section 11 lists what changed and every place the code differs from the original design.
+
+> **Caveat (status `done`):** the MCP surface has known gaps, listed in [`docs/mcp/README.md`](../docs/mcp/README.md#known-limitations) and tracked as acceptance items in [`P16-005`](./P16-005-mcp-followups-and-known-gaps.md).
 
 ## Files touched
 

@@ -1,9 +1,8 @@
 import { requestGrant } from '@ai-agents-observability/actions';
-import type { PrismaClient } from '@ai-agents-observability/db';
 import { grantsListMine, grantsRequest } from '@ai-agents-observability/schemas';
 import { requireUuid, ut } from '../me/write/shared';
-import type { RegisteredTool, ToolCtx } from '../registry';
-import { asUntrusted, defineTool, McpToolError, unwrapAction } from '../registry';
+import type { RegisteredTool } from '../registry';
+import { asUntrusted, defineTool, unwrapAction } from '../registry';
 
 type GrantRow = {
   id: string;
@@ -74,30 +73,33 @@ const listMineTool = defineTool(grantsListMine, async (ctx, input) => {
   };
 });
 
-/** The target must exist; requesters can already see the org, so this leaks nothing new. */
-async function assertTargetExists(
-  ctx: ToolCtx,
-  input: { target_session_id?: string | undefined; target_user_id?: string | undefined },
-): Promise<void> {
-  const db: PrismaClient = ctx.allRunsDb('grant target existence, requester-only preview');
+/*
+ * No existence check on the target in this tool, in preview or apply. The shared
+ * `requestGrant` does the same work for every target (one user-existence read, the grant row,
+ * the audit row; the audit row carries no target when the user does not exist, because
+ * `audit_log.target_user_id` has a foreign key) and returns the same outcome for live,
+ * deactivated, erased and never-existing users, so a requester cannot probe whether an id
+ * exists. The admin who reviews the request validates the target; approval closes a request
+ * whose target has been erased.
+ */
+
+/** Format only (the id reaches a `::uuid` column); never a lookup. */
+function assertTargetFormat(input: {
+  target_session_id?: string | undefined;
+  target_user_id?: string | undefined;
+}): void {
   if (input.target_session_id !== undefined) {
-    const id = requireUuid(input.target_session_id, 'target_session_id');
-    if (!(await db.session.findFirst({ select: { sessionId: true }, where: { sessionId: id } }))) {
-      throw new McpToolError('not_found', 'Target session not found.');
-    }
+    requireUuid(input.target_session_id, 'target_session_id');
   }
   if (input.target_user_id !== undefined) {
-    const id = requireUuid(input.target_user_id, 'target_user_id');
-    if (!(await db.user.findFirst({ select: { id: true }, where: { deactivatedAt: null, id } }))) {
-      throw new McpToolError('not_found', 'Target user not found.');
-    }
+    requireUuid(input.target_user_id, 'target_user_id');
   }
 }
 
 const requestTool = defineTool(
   grantsRequest,
   async (ctx, input) => {
-    await assertTargetExists(ctx, input);
+    assertTargetFormat(input);
     const res = unwrapAction(
       await requestGrant(ctx.actionCtx(), {
         justification: input.justification,
@@ -117,8 +119,8 @@ const requestTool = defineTool(
     };
   },
   {
-    async preview(ctx, input) {
-      await assertTargetExists(ctx, input);
+    async preview(_ctx, input) {
+      assertTargetFormat(input);
       return {
         diff: [
           { after: ut(input.scope), before: null, field: 'scope' },

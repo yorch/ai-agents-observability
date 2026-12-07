@@ -8,6 +8,8 @@ import {
   deny,
   resolveOrgAccess,
 } from '@ai-agents-observability/access';
+import type { PrismaClient } from '@ai-agents-observability/db';
+import { countDistinctToolCalls } from '@ai-agents-observability/queries/audit-queries';
 import {
   type SessionSearchFilters,
   searchSessions,
@@ -341,21 +343,57 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
 // ── org_search_transcripts ───────────────────────────────────────────────────
 
 /**
- * Daily transcript-search cap. SINGLE-REPLICA ASSUMPTION (review F12): this counter is
- * per process and resets on restart; apps/mcp runs one replica. Persisting it needs a table
- * and is deferred; the per-10-minute transcript byte budget is the other bound.
+ * Daily transcript-search cap, DURABLE: the number of distinct calls this actor made to this
+ * tool in the last 24 h, counted from `audit_log` through `countDistinctToolCalls`.
+ *
+ * What is counted is the SERVER-MINTED request id on the audit context row (a caller's
+ * `X-Request-Id` is never stored there, see `lib/request-meta.ts`), so a caller cannot
+ * collapse many calls into one.
+ *
+ * The call-start row is written BEFORE the search runs, in the same transaction as the count
+ * and under a per-actor `pg_advisory_xact_lock`, so (a) a call that errors or times out still
+ * counts, and (b) concurrent calls by one actor are serialised: each sees every earlier
+ * call's row, so the cap holds exactly (no check-then-act overshoot). The lock is held only
+ * for one indexed count plus one insert. The lock is per actor, so other admins are never
+ * blocked. If the count cannot be read the call is refused (fail closed).
  */
 const DAILY_CAP = 200;
-const dailyCalls = new Map<string, number>();
+const DAY_MS = 86_400_000;
 
-/** Test seam. */
-export function resetTranscriptSearchCaps(): void {
-  dailyCalls.clear();
+/**
+ * Inside the reservation transaction: take the per-actor advisory lock, then refuse when the
+ * actor already made `cap` calls in the last 24 h. Exported for the real-Postgres test.
+ */
+export async function enforceTranscriptSearchCap(
+  tx: PrismaClient,
+  actorUserId: string,
+  now: Date,
+  cap: number = DAILY_CAP,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${orgSearchTranscripts.name}:${actorUserId}`}, 0))`;
+  const used = await countDistinctToolCalls(tx, {
+    action: 'VIEW_TRANSCRIPT',
+    actorUserId,
+    since: new Date(now.getTime() - DAY_MS),
+    toolName: orgSearchTranscripts.name,
+  });
+  if (used >= cap) {
+    throw new McpToolError('rate_limited', 'Daily transcript search limit reached.', {
+      retry_after_s: 3600,
+    });
+  }
 }
+
+/** Test seam kept for callers that reset between cases; the cap itself holds no process state. */
+export function resetTranscriptSearchCaps(): void {}
 
 export const orgSearchTranscriptsTool = defineTool(
   orgSearchTranscripts,
   async (ctx, input) => {
+    // Reserve the call (lock, count, call-start audit row) BEFORE the expensive search.
+    await ctx.reserveAuditRead({ action: 'VIEW_TRANSCRIPT' }, (tx) =>
+      enforceTranscriptSearchCap(tx, ctx.principal.userId, ctx.now()),
+    );
     const results = await searchTranscripts(input.query, true, input.limit);
     const ids = [...new Set(results.map((r) => r.sessionId))];
     const owners = new Map<string, string>();
@@ -371,12 +409,8 @@ export const orgSearchTranscriptsTool = defineTool(
         owners.set(r.sessionId, r.userId);
       }
     }
-    // One audit row per distinct session returned (deduped per actor+session+token by the
-    // pipeline), written BEFORE the excerpts are returned. A search that returned nothing
-    // still leaves one row, so a probe cannot go unrecorded.
-    if (ids.length === 0) {
-      await ctx.auditRead({ action: 'VIEW_TRANSCRIPT' });
-    }
+    // One audit row per distinct session returned, written BEFORE the excerpts are
+    // returned (the call-start row above already records a search that found nothing).
     for (const id of ids) {
       await ctx.auditRead({
         action: 'VIEW_TRANSCRIPT',
@@ -414,22 +448,6 @@ export const orgSearchTranscriptsTool = defineTool(
       const d = resolveOrgAccess(ctx.principal, 'admin');
       if (!d.ok) {
         return deny('not_found');
-      }
-      const day = ctx.now().toISOString().slice(0, 10);
-      const key = `${ctx.principal.userId}|${day}`;
-      const used = dailyCalls.get(key) ?? 0;
-      if (used >= DAILY_CAP) {
-        throw new McpToolError('rate_limited', 'Daily transcript search limit reached.', {
-          retry_after_s: 3600,
-        });
-      }
-      dailyCalls.set(key, used + 1);
-      if (dailyCalls.size > 5000) {
-        for (const k of dailyCalls.keys()) {
-          if (!k.endsWith(`|${day}`)) {
-            dailyCalls.delete(k);
-          }
-        }
       }
       return allow({}, 'self');
     },

@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
+import { revokeAllForUser } from '@ai-agents-observability/oauth';
 import { DeleteObjectsCommand, type S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
@@ -12,9 +13,9 @@ import { purgeJudgeRationales } from '../lib/judge-rationales';
  * its audit rows are then deleted below) or waits and is refused once the user is gone,
  * so no audit row (and no `audit_log_context` row naming the client / token) can land
  * between the audit delete and the user delete. The account is also deactivated and
- * every consent and token revoked up front, mirroring `revokeAllForUser`
- * (packages/oauth/src/revocation.ts; apps/ingest does not depend on that package, and
- * the rows below it would cascade away anyway). Then:
+ * every consent and token revoked up front by calling `revokeAllForUser`
+ * (packages/oauth/src/revocation.ts) on this transaction handle, so the two cannot drift
+ * (the rows would cascade away below anyway). Then:
  *  - audit rows where the user is the actor are deleted (actor FK is RESTRICT);
  *    `audit_log_context` rows go with them (ON DELETE CASCADE);
  *  - the user is deleted, which cascades sessions, events, PR links and every OAuth row
@@ -28,14 +29,8 @@ export async function eraseUserRows(db: PrismaClient, userId: string): Promise<v
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
       const now = new Date();
       await tx.user.update({ data: { deactivatedAt: now }, where: { id: userId } });
-      await tx.oAuthConsent.updateMany({
-        data: { revokedAt: now },
-        where: { revokedAt: null, userId },
-      });
-      await tx.oAuthToken.updateMany({
-        data: { revokedAt: now, revokedReason: 'user_deleted' },
-        where: { revokedAt: null, userId },
-      });
+      // Joins this transaction (a handle, not a client): consents first, then tokens.
+      await revokeAllForUser(tx, userId, 'user_deleted', now);
       await tx.auditLog.deleteMany({ where: { actorUserId: userId } });
       await tx.user.delete({ where: { id: userId } });
     },

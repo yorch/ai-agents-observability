@@ -162,6 +162,7 @@ export async function makeMcpHarness(
   const db = new FakeDb();
   const keyPair = await makeKeyPair();
   const clock = { now: new Date(START) };
+  db.now = () => new Date(clock.now);
   const limiter = new InMemoryRateLimiter({ now: () => clock.now.getTime() });
   const registry = opts.registry ?? new ToolRegistry({ allowUncatalogued: true });
   const logs: LogLine[] = [];
@@ -184,6 +185,29 @@ export async function makeMcpHarness(
     ...values: unknown[]
   ) => {
     const sql = strings.join('?');
+    if (sql.includes('FROM audit_log a')) {
+      // countDistinctToolCalls: distinct request ids (null ids count one each).
+      const [actor, since, action, tool] = values as [string, Date, string, string];
+      const ctxs = (db as unknown as { auditContexts: Record<string, unknown>[] }).auditContexts;
+      const ids = new Set<string>();
+      let nulls = 0;
+      for (const row of db.rows('auditLog')) {
+        const c = ctxs.find((x) => x.auditLogId === row.id);
+        const ts = row.ts instanceof Date ? row.ts : new Date(0);
+        if (!c || row.actorUserId !== actor || row.action !== action || c.toolName !== tool) {
+          continue;
+        }
+        if (row.ts !== undefined && ts < since) {
+          continue;
+        }
+        if (c.requestId) {
+          ids.add(String(c.requestId));
+        } else {
+          nulls += 1;
+        }
+      }
+      return [{ calls: BigInt(ids.size + nulls) }];
+    }
     if (sql.includes('FROM oauth_tokens')) {
       const t = db.rows('oAuthToken').find((r) => r.id === values[0]);
       return t
@@ -210,6 +234,15 @@ export async function makeMcpHarness(
     }
     return [];
   };
+
+  // The per-actor advisory lock of the durable transcript cap: a no-op here (the fake's
+  // transactions already run one at a time). Everything else keeps the fake's behaviour.
+  const fakeExecuteRaw = db.$executeRaw;
+  (db as unknown as { $executeRaw: unknown }).$executeRaw = async (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) =>
+    strings.join('?').includes('pg_advisory_xact_lock') ? 0 : fakeExecuteRaw(strings, ...values);
 
   const sessions = new SessionStore({ ...opts.sessionOpts, now: () => clock.now.getTime() });
   const deps: McpDeps = {

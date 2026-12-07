@@ -83,6 +83,17 @@ export type ToolCtx<A = unknown> = {
    * row having been written is refused.
    */
   auditRead(intent?: ToolAuditIntent): Promise<void>;
+  /**
+   * Call-start audit row for a sensitive READ whose per-call budget is counted from the
+   * audit log. One transaction: `guard(tx)` runs first (it may take a lock and count, and
+   * may throw an `McpToolError` to refuse), then the row is inserted, so concurrent calls
+   * by one actor are serialised and an errored call still leaves its row. Any other failure
+   * is `audit_unavailable`. Counts as the read's audit row.
+   */
+  reserveAuditRead(
+    intent: ToolAuditIntent | undefined,
+    guard: (tx: PrismaClient) => Promise<void>,
+  ): Promise<void>;
   /** Audit row in the write transaction (rolls back with the data). */
   auditWrite(intent?: ToolAuditIntent): Promise<void>;
   /** Id of the most recent audit row written in this call (for the `audit_log_id` field). */

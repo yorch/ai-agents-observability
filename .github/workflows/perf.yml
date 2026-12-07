@@ -16,7 +16,8 @@ on:
 
 concurrency:
   group: perf-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a benchmark run on main: each push to main must record a result.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   hook-perf:

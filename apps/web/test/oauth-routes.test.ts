@@ -51,6 +51,7 @@ import { OAuthError } from '@ai-agents-observability/oauth';
 
 import { POST as approvePost } from '../src/app/oauth/approve/decision/route';
 import { POST as consentPost } from '../src/app/oauth/consent/decision/route';
+import { buildOAuthCsp } from '../src/lib/security-headers';
 
 function post(
   path: string,
@@ -120,7 +121,9 @@ describe('POST /oauth/consent/decision', () => {
     );
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.get('x-frame-options')).toBe('DENY');
-    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+    expect(res.headers.get('content-security-policy')).toBe(buildOAuthCsp());
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(res.headers.get('content-security-policy')).not.toContain('form-action');
     expect(res.headers.get('referrer-policy')).toBe('no-referrer');
     expect(mocks.approveAuthorizationRequest).toHaveBeenCalledWith(
@@ -403,6 +406,13 @@ describe('POST /oauth/approve/decision', () => {
     mocks.denyConfirmation.mockResolvedValue(false);
     const again = await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' })));
     expect(again.headers.get('location')).toContain('error=invalid_request');
+  });
+
+  it('a deny whose audit write fails is the generic error, not a 500', async () => {
+    mocks.denyConfirmation.mockRejectedValue(new Error('audit down'));
+    const res = await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' })));
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toContain('error=invalid_request');
   });
 
   it('a non-uuid confirmation id is a 400 and never echoed into a redirect', async () => {

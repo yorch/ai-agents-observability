@@ -3,7 +3,7 @@ id: P16-002
 title: MCP server core, transport and tool pipeline (apps/mcp server + registry)
 phase: 16
 workstream: MCP
-status: review
+status: done
 owner: claude
 depends_on: [P16-001]
 blocks: [P16-003]
@@ -25,16 +25,18 @@ rate limit, confirmation, in-transaction re-check, audit, output fencing).
 
 ## Acceptance criteria
 
-- [ ] Protocol versions pinned; JSON-RPC batches rejected; `MCP-Protocol-Version` enforced.
-- [ ] Scope failure is HTTP 403 with challenge; role failure is a tool error.
-- [ ] Session binding mismatch rejects the request only; the session survives.
-- [ ] Output schemas default-deny free strings; fencing applies to text and `structuredContent`.
-- [ ] Writes need a confirmation token; tier-2 writes need web approval.
-- [ ] `apps/mcp/test/server` and `apps/mcp/test/security` pass.
+- [x] Protocol versions pinned; JSON-RPC batches rejected; `MCP-Protocol-Version` enforced.
+- [x] Scope failure is HTTP 403 with challenge; role failure is a tool error.
+- [x] Session binding mismatch rejects the request only; the session survives.
+- [x] Output schemas default-deny free strings; fencing applies to text and `structuredContent`.
+- [x] Writes need a confirmation token; tier-2 writes need web approval.
+- [x] `apps/mcp/test/server` and `apps/mcp/test/security` pass.
 
 ## Implementation notes
 
-Built and reviewed in the MCP branch; this task tracks review of that work.
+Built in the MCP branch and hardened in the follow-up batch. `docs/mcp/DESIGN.md` section 11 lists what changed and every place the code differs from the original design.
+
+> **Caveat (status `done`):** the MCP surface has known gaps, listed in [`docs/mcp/README.md`](../docs/mcp/README.md#known-limitations) and tracked as acceptance items in [`P16-005`](./P16-005-mcp-followups-and-known-gaps.md).
 
 ## Files touched
 

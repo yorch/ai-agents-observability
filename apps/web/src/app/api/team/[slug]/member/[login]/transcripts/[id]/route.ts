@@ -1,3 +1,4 @@
+import { decideMemberTranscriptAccess, resolveTeamAccess } from '@ai-agents-observability/access';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
@@ -11,8 +12,6 @@ import { getS3Client, streamTranscript } from '@/lib/s3';
 import { getMemberForTeam } from '@/lib/team-queries';
 
 export const dynamic = 'force-dynamic';
-
-const LEAD_ROLES = ['LEAD', 'MAINTAINER'] as const;
 
 export const GET = withRouteLogging(
   'team.member.transcripts',
@@ -32,24 +31,31 @@ export const GET = withRouteLogging(
     // 404 a session the grant explicitly covers.
     const prisma = getAllRunsPrisma('grant-scoped transcript for one session id');
 
-    const team = await prisma.team.findUnique({
-      select: { id: true },
-      where: { githubSlug: slug },
-    });
-    if (!team) {
-      return new NextResponse('Not found', { status: 404 });
+    // The access rule is the shared one (`lead_strict`: active LEAD/MAINTAINER of
+    // THIS team, no ORG_ADMIN bypass; then the viewed member's own
+    // `shareTranscriptsWithTeam` opt-in). It does not say why it refused, so a
+    // refusal here re-reads the team to keep this route's 404 (no such team) vs
+    // 403 (not a lead) split.
+    const teamDecision = await resolveTeamAccess(
+      prisma,
+      { orgRole: user.orgRole, userId: user.id },
+      slug,
+      'lead_strict',
+    );
+    if (!teamDecision.ok) {
+      const exists = await prisma.team.findUnique({
+        select: { id: true },
+        where: { githubSlug: slug },
+      });
+      return new NextResponse(exists ? 'Forbidden' : 'Not found', { status: exists ? 403 : 404 });
     }
 
-    const membership = await prisma.teamMember.findUnique({
-      select: { leftAt: true, roleInTeam: true },
-      where: { teamId_userId: { teamId: team.id, userId: user.id } },
-    });
-    if (!membership || membership.leftAt || !LEAD_ROLES.includes(membership.roleInTeam as never)) {
-      return new NextResponse('Forbidden', { status: 403 });
-    }
-
-    const member = await getMemberForTeam(team.id, login);
-    if (!member?.canViewTranscripts) {
+    const member = await getMemberForTeam(teamDecision.value.teamId, login);
+    const decided = decideMemberTranscriptAccess(
+      teamDecision,
+      member ? { canViewTranscripts: member.canViewTranscripts } : null,
+    );
+    if (!decided.ok || !member) {
       return new NextResponse('Not found', { status: 404 });
     }
 

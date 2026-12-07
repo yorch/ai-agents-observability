@@ -37,7 +37,12 @@ authorize again.
 
 - The **client name**, labelled as an unverified application. The name is self-asserted
   by the client; the server cannot verify it.
-- The **redirect host**: where the browser will return you after approval.
+- The **redirect destination**, in one of two forms. For an `https` address or a loopback
+  address (`127.0.0.1` or `[::1]`) it shows the **host** only, with a note that it is a web
+  page or an app on this device. For a custom app scheme (for example `cursor://`) it shows
+  the **full address**, with a note that the code goes to whichever local app handles that
+  scheme. The page says where your browser will go after you decide, so check it matches the
+  client you started.
 - Your **identity** (the web account you are signed in as).
 - Each **requested scope** in plain language, with a tier badge. Scopes your role can
   never use are not offered at all.
@@ -125,6 +130,33 @@ Revocation is recorded in your audit log.
 Deactivating your account, or a change to your role, also takes effect on the next call
 without waiting for a token to expire.
 
+## What the audit log shows
+
+Your **audit log** (**Settings → Audit log**, `/me/settings/audit`) lists what was done on
+your account. Two entries from this feature are labelled there:
+
+- **Profile updated** (`PROFILE_UPDATED`). Written for every change to your profile, from the
+  web app or from a client. It lists which fields changed (for example `display_name`) and
+  never their values, so an email change is recorded without the address.
+- **Agent approval request denied** (`MCP_STEPUP_DENIED`). Written when you click **Deny** on
+  an approval page for a sensitive write. A denial is a signal that a client asked for
+  something you did not want, so it is worth a look. The row records the tool, the client
+  and the time, not the arguments.
+
+Other OAuth entries (approvals granted, connections revoked, token reuse detected) are
+written to the same log, but the feed does not give them a friendly label yet, so they may
+appear under their internal action name.
+
+### Display-name limit and same-name updates
+
+- A client can change your **display name** at most **5 times per rolling 24 hours**. The
+  count comes from the audit log, so restarting the server does not reset it. The limit
+  applies to changes made through the MCP server only; changes you make in the web app do not
+  use up the allowance. The sixth attempt is refused with a rate-limit message.
+- Asking a client to set your display name to the value it already has is refused as a
+  **conflict** ("would not change"). Nothing is written and nothing is counted.
+- Email addresses can be changed only from the web app.
+
 ## Tool groups
 
 The server exposes 63 tools (the catalogue is in `packages/schemas/src/mcp/tools/`). Each
@@ -163,17 +195,28 @@ address, password, or sign-in method.
 
 ## Known limitations
 
-- **One replica.** The server keeps MCP sessions in memory. A restart ends sessions;
-  clients reconnect and start a new session. Pending approvals survive a restart, because
-  they are stored in the database.
-- **Rate limits and the transcript-search daily cap are per process.** They reset on restart.
-- **No Client ID Metadata Documents.** Clients register dynamically; the server cannot verify
-  a client's identity beyond what the consent screen shows.
-- **Residual DNS risk for alert channels.** When an admin adds a Slack or email channel,
-  the host is resolved and checked for public addresses, and then the request is made, which
+These are the gaps we know about today. Each is also an acceptance item in
+[`tasks/P16-005-mcp-followups-and-known-gaps.md`](../../tasks/P16-005-mcp-followups-and-known-gaps.md).
+
+- **One replica.** The server keeps MCP sessions in memory, and its general rate limits
+  (per IP and per user) are in memory too. A restart ends sessions and resets those limits;
+  clients reconnect and start a new session. Pending approvals and the durable caps (the
+  transcript-search daily cap and the display-name limit) survive a restart, because they are
+  counted from the database.
+- **IPv6 limits are shared across a /48.** Unauthenticated limits (registration, token
+  requests, failed sign-ins) count an IPv6 client by its /48. Unrelated users of one /48 can
+  therefore share a budget and lock each other out of those endpoints.
+- **Step-up approve and deny rows carry no IP or user agent.** The `MCP_STEPUP_*` audit rows
+  record the tool, the client and the time. No alert rule reads `MCP_STEPUP_DENIED` yet, so a
+  burst of denials raises no alarm by itself.
+- **Residual DNS risk for alert channels.** When an admin adds a Slack or email channel, the
+  host is resolved and checked for public addresses, and then the request is made, which
   resolves the host again. A DNS answer that changes between the two lookups could point a
   channel at an internal address. Admin-only alert channels are tier 2 and are restricted to
   specific sinks; this is a residual risk, not a closed one.
+- **No durable delivery or drop counter for telemetry capture.** This is the capture hook,
+  not the MCP server. When its retry budget runs out during a write-lock contention, an event
+  is dropped and logged (`hook.queue.enqueue_failed`); there is no spool or drop count yet.
 - **Reversible writes can be steered.** A model holding `me:write` or `admin:write` can be
   led by injected content to make reversible changes (feedback, PR links, display name,
   non-security configuration). Tier-2 writes are not reachable this way.
@@ -181,6 +224,8 @@ address, password, or sign-in method.
   `org:sessions` can read what your role allows during the token's lifetime. Keep those
   scopes off unless you need them.
 - **No elicitation as a control.** Clients may show their own prompts; the server does not
-  rely on them.
+  rely on them. The optional courtesy notice that the design proposed is not implemented.
+- **No Client ID Metadata Documents.** Clients register dynamically; the server cannot verify
+  a client's identity beyond what the consent screen shows.
 - **Loopback redirects need a visible consent each time.** This is intentional.
 - **Redirect addresses.** Use `127.0.0.1` or `[::1]`; `localhost` is rejected.

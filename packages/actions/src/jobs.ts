@@ -1,3 +1,5 @@
+import { CONFIGURABLE_JOBS as CONFIGURABLE_JOB_LIST } from '@ai-agents-observability/schemas';
+
 import type { ActionCtx } from './ctx';
 import { ActionFailure, type ActionOutcome, actionFail } from './errors';
 import { adminWrite, auditAdmin } from './live-admin';
@@ -8,27 +10,14 @@ import { adminWrite, auditAdmin } from './live-admin';
  */
 
 /**
- * The jobs `/admin/jobs` may enable, reschedule, or run. Mirrors
- * `CONFIGURABLE_JOBS` in `apps/ingest/src/jobs/scheduler.ts` (and the web copy
- * in `apps/web/src/lib/configurable-jobs.ts`); `test/jobs.test.ts` pins this
- * list against the scheduler source. A `job_config` row is NOT proof a job
- * belongs here: ingest upserts placeholder rows for fixed-timer and operator
+ * The jobs `/admin/jobs` may enable, reschedule, or run. The list itself lives in
+ * `@ai-agents-observability/schemas` (`CONFIGURABLE_JOBS`), the one definition the
+ * ingest scheduler and the web page also read. A `job_config` row is NOT proof a
+ * job belongs here: ingest upserts placeholder rows for fixed-timer and operator
  * jobs (`reprice-events-apply`, `run-deletions`, ...) that must never acquire a
  * schedule from this form.
  */
-export const CONFIGURABLE_JOBS: ReadonlySet<string> = new Set([
-  'sweep-retention',
-  'index-transcripts',
-  'compute-effectiveness',
-  'compute-trajectory-scores',
-  'compute-subject-scores',
-  'link-turn-events',
-  'compute-cost-attribution',
-  'evaluate-alerts',
-  'refresh-caggs',
-  'judge-sessions',
-  'send-report-digest',
-]);
+export const CONFIGURABLE_JOBS: ReadonlySet<string> = new Set<string>(CONFIGURABLE_JOB_LIST);
 
 /**
  * The only evaluator of alert rules (including `secret_exposure`); the scheduler skips it

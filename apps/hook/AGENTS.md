@@ -207,7 +207,7 @@ not module import time, so daemon restarts and tests observe config changes.
   sets a longer `timeout`; aiot's sets none), and a cold transcript (first SessionEnd after an
   upgrade or `purge-local`, a session that never had a Stop, a resume past the 14-day cursor
   TTL) can be tens of thousands of turns. So `hook-entry` (1) queues the plain SessionEnd with
-  the single-row `enqueue` and writes the ship marker, (2) only then pulls chunks from the
+  `enqueueBatch` and writes the ship marker, (2) only then pulls chunks from the
   tail and queues each with `enqueueMany` in its own ~1 ms transaction (100 rows, then a
   pause of 3x the chunk time), committing the transcript cursor after each chunk, and
   (3) spawns the on-demand drainer last. It stops starting chunks 700 ms after the hook
@@ -222,7 +222,44 @@ not module import time, so daemon restarts and tests observe config changes.
   chunks and the pause, in 0 of 10 on a quiet machine). `enqueueMany` never prunes: pruning deletes the oldest rows by ts, which for a
   transcript tail are the rows just inserted, while the cursor moves past them. A tail that
   does not fit under the cap waits (nothing queued, cursor unmoved) for a later Stop to find
-  room. The pause after a chunk is capped at 20 ms and at the time left before the deadline:
+  room. A hook's own events are queued with `enqueueBatch`: ONE
+  all-or-nothing transaction (`BEGIN IMMEDIATE` via `.immediate()`, so the lock is waited for at
+  BEGIN and a later read in the body cannot hit a BUSY_SNAPSHOT upgrade failure; free, because the
+  first statement is a write anyway; `INSERT OR IGNORE` on the deterministic event ids, the cap
+  prune once), retried by `retryBusy` under ONE wall-clock budget per site
+  (`ENQUEUE_BUDGET_MS`, 500 ms of monotonic time, jittered 5-25 ms sleeps between attempts; no attempt
+  starts after the budget and one already running waits at most one 100 ms busy timeout more, so
+  however many events it carries the enqueue delays a hook about 600 ms at the very worst: a Stop
+  emits one per transcript turn, uncapped). Retries happen only after a SQLITE_BUSY failure (any
+  extended code, classified by `isBusy`, which matches the message text SQLite attaches to every
+  busy variant), so the uncontended path is one transaction. The same budgeted retry wraps the
+  first-contact schema upgrade and the on-demand drainer-spawn claim (`claimWithRetry`, 300 ms);
+  losing that claim stranded the queued events until the next SessionStart. **The sites share ONE
+  per-hook deadline** (`lib/deadline.ts`, `HOOK_DEADLINE_MS` = 950 ms, created at the top of
+  `runHook` from a monotonic clock and carried by the `Queue`): each site waits
+  `min(its own budget, time left)`, so schema upgrade + enqueue + claim can no longer add up to
+  ~1.8 s on a SessionEnd (past Claude Code's ~1.5 s kill). The first attempt of each site still
+  happens, and one already running waits at most one 100 ms busy timeout, so the ceiling is the
+  deadline plus about 100 ms per site reached after it ran out (and process start-up, which is
+  not counted); the hook gives up on the first site that exhausts it (a failed first contact
+  returns before anything is queued, a failed claim just skips the spawn). On CPU-starved boxes the lock HOLDER is
+  descheduled for longer than one timeout, and without the retry every waiter dropped its event
+  (the session-end e2e lost 1-43 PreToolUse events in about half its runs). **The transcript cursor
+  (and codex/gemini side channels) commit only when the whole batch was queued**; a batch still
+  busy at the deadline queues nothing and leaves the cursor, so the next Stop re-reads the same
+  turns (a partial enqueue used to commit the cursor and lose the unqueued turns for good).
+  The tail's chunks are the one exception to the shared deadline: `enqueueChunk` in
+  `hook-entry.ts` retries a busy `enqueueMany` in its own 10 ms loop until the tail's
+  `TAIL_BUDGET_MS` (700 ms) is spent, and a chunk that cannot be queued leaves the cursor where
+  it was.
+  Exactly what is guaranteed: every event of a batch that `enqueueBatch` accepted is in the queue
+  when it returns, and the cap prune of that same transaction never deletes the batch's own rows
+  (it removes the oldest FOREIGN rows first, so a queue at its cap can overshoot it by up to the
+  batch size, rather than lose turns the cursor has moved past). What is NOT guaranteed: that a
+  queued row survives until delivery. Later hooks prune oldest-ts first once the queue is over its
+  cap, and power loss can drop the last commits (`synchronous = NORMAL`).
+  A tool event that still cannot get the lock after the budget is dropped and logged
+  (`hook.queue.enqueue_failed`); there is no spool or drop counter yet. The pause after a chunk is capped at 20 ms and at the time left before the deadline:
   the chunk's elapsed time also contains waiting for ANOTHER process's lock and the
   post-commit checkpoint, and an uncapped 3x pause after a 351 ms wait slept past Claude Code's
   kill, after the marker but before the drainer spawn.
@@ -242,8 +279,9 @@ not module import time, so daemon restarts and tests observe config changes.
   turns per SessionEnd. For an ended session the remainder normally waits for `aiot import` or
   a resume (the next Stop or SessionEnd reads on from the cursor). The tail can fill the queue
   to within one chunk of the cap with rows whose timestamps are older than other sessions'
-  new rows; the single-row `enqueue` of those prunes oldest-ts first (the existing cap
-  behaviour, not new). And a kill during the tail now loses the drainer SPAWN for up to ~700 ms
+  new rows; a later hook's cap prune removes oldest-ts first, so those rows can be pruned by
+  other sessions' events (the existing cap behaviour, not new; only a batch's own rows are
+  exempt from the prune of its own transaction). And a kill during the tail now loses the drainer SPAWN for up to ~700 ms
   of exposure: the SessionEnd row and the marker are durable first, and the next SessionStart
   catches up in on-demand mode.
 

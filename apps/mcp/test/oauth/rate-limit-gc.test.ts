@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { runOAuthGcOnce, startOAuthGc } from '../../src/gc';
-import { clientIp, InMemoryRateLimiter, ipRateKey, UNKNOWN_IP } from '../../src/lib/rate-limit';
+import {
+  clientIp,
+  InMemoryRateLimiter,
+  ipRateKey,
+  ProxyCountWatch,
+  UNKNOWN_IP,
+} from '../../src/lib/rate-limit';
 import { FakeDb } from './fake-db';
 
 const headers = (xff?: string, extra: Record<string, string> = {}) => {
@@ -101,14 +107,86 @@ describe('clientIp', () => {
 
   it('strips ports and brackets', () => {
     expect(clientIp(headers('203.0.113.9:4444'), 1)).toBe('203.0.113.9');
-    expect(clientIp(headers('[2001:db8:1:2:3:4:5:6]:443'), 1)).toBe('2001:db8:1:2::/64');
+    expect(clientIp(headers('[2001:db8:1:2:3:4:5:6]:443'), 1)).toBe('2001:db8:1::/48');
   });
 
-  it('collapses IPv6 to its /64 and unmaps IPv4-mapped addresses', () => {
-    expect(ipRateKey('2001:db8:abcd:12::1')).toBe('2001:db8:abcd:12::/64');
-    expect(ipRateKey('2001:db8:abcd:12:ffff:ffff:ffff:ffff')).toBe('2001:db8:abcd:12::/64');
+  it('collapses IPv6 to its /48 and unmaps IPv4-mapped addresses', () => {
+    expect(ipRateKey('2001:db8:abcd:12::1')).toBe('2001:db8:abcd::/48');
+    expect(ipRateKey('2001:db8:abcd:12:ffff:ffff:ffff:ffff')).toBe('2001:db8:abcd::/48');
+    // Rotating the whole /64 (and every /64 of the site's /48) lands in one bucket.
+    expect(ipRateKey('2001:db8:abcd:ffff:1:2:3:4')).toBe(ipRateKey('2001:db8:abcd:0:9::9'));
+    // A different /48 is a different bucket.
+    expect(ipRateKey('2001:db8:abce::1')).toBe('2001:db8:abce::/48');
+    expect(ipRateKey('2001:db8:abce::1')).not.toBe(ipRateKey('2001:db8:abcd::1'));
     expect(ipRateKey('::ffff:203.0.113.9')).toBe('203.0.113.9');
-    expect(ipRateKey('::1')).toBe('0:0:0:0::/64');
+    expect(ipRateKey('::ffff:cb00:7109')).toBe('203.0.113.9');
+    expect(ipRateKey('203.0.113.9')).toBe('203.0.113.9');
+    expect(ipRateKey('::1')).toBe('0:0:0::/48');
+  });
+});
+
+describe('ProxyCountWatch', () => {
+  const mk = () => {
+    let t = 1_000_000;
+    const warns: [Record<string, unknown>, string][] = [];
+    const watch = new ProxyCountWatch(() => t);
+    const warn = (o: Record<string, unknown>, m: string) => warns.push([o, m]);
+    return { advance: (ms: number) => (t += ms), warn, warns, watch };
+  };
+
+  it('warns when the header is missing or shorter than the proxy count', () => {
+    const { warn, warns, watch } = mk();
+    watch.check(headers(undefined), 1, warn);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.[0]).toEqual({
+      condition: 'xff_shorter_than_proxy_count',
+      trusted_proxy_count: 1,
+    });
+    watch.check(headers('203.0.113.9'), 2, warn);
+    expect(warns).toHaveLength(1); // throttled: same condition within 15 minutes
+  });
+
+  it('warns when the header is present but the count is zero', () => {
+    const { warn, warns, watch } = mk();
+    watch.check(headers('203.0.113.9'), 0, warn);
+    expect(warns[0]?.[0]).toEqual({
+      condition: 'xff_present_with_zero_proxies',
+      trusted_proxy_count: 0,
+    });
+  });
+
+  it('is silent when the header matches (or exceeds) the count, or is absent at zero', () => {
+    const { warn, warns, watch } = mk();
+    watch.check(headers('203.0.113.9'), 1, warn);
+    watch.check(headers('6.6.6.6, 203.0.113.9'), 1, warn);
+    watch.check(headers(undefined), 0, warn);
+    expect(warns).toHaveLength(0);
+  });
+
+  it('throttles to once per 15 minutes per condition, independently', () => {
+    const { advance, warn, warns, watch } = mk();
+    watch.check(headers(undefined), 1, warn);
+    watch.check(headers('203.0.113.9'), 0, warn); // other condition: its own slot
+    expect(warns).toHaveLength(2);
+    advance(15 * 60_000 - 1_000);
+    watch.check(headers(undefined), 1, warn);
+    expect(warns).toHaveLength(2);
+    advance(1_000);
+    watch.check(headers(undefined), 1, warn);
+    expect(warns).toHaveLength(3);
+  });
+
+  it('never puts addresses or header contents in the log line', () => {
+    const { warn, warns, watch } = mk();
+    watch.check(headers('198.51.100.77, evil-header-marker'), 0, warn);
+    expect(JSON.stringify(warns)).not.toMatch(/198\.51|evil-header-marker/);
+  });
+
+  it('does not change what clientIp returns', () => {
+    const h = headers('203.0.113.9');
+    const before = clientIp(h, 2, '198.51.100.5');
+    new ProxyCountWatch().check(h, 2, () => {});
+    expect(clientIp(h, 2, '198.51.100.5')).toBe(before);
   });
 });
 

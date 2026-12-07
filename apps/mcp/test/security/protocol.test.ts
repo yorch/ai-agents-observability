@@ -772,13 +772,14 @@ describe('401 / 403 / 404 / 429 header shapes', () => {
     expect(res.status).toBe(429);
   });
 
-  it('request ids: a safe one is echoed, anything else is replaced (no header or log injection)', async () => {
+  it('request ids: always server-minted; a caller header is never echoed (no header or log injection)', async () => {
     const ok = await h.post(rpc(2, 'tools/list'), {
       headers: { 'X-Request-Id': 'req-abc12345' },
       sessionId: alice.sessionId,
       token: alice.token,
     });
-    expect(ok.headers.get('x-request-id')).toBe('req-abc12345');
+    expect(ok.headers.get('x-request-id')).not.toBe('req-abc12345');
+    expect(ok.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
     for (const bad of ['short', 'has space in it!', `${'a'.repeat(200)}`, 'x"y;z=1234567']) {
       const res = await h.post(rpc(2, 'tools/list'), {
         headers: { 'X-Request-Id': bad },
