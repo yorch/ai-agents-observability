@@ -262,3 +262,61 @@ describe('ground truth across Stop, tail, SessionEnd, resume', () => {
     expect(turns.reduce((n, r) => n + (r.llm?.output_tokens ?? 0), 0)).toBe(7 * 420);
   });
 });
+
+describe('Stop hook: the transcript cursor follows the whole batch, never part of it', () => {
+  const HOLDER = join(import.meta.dir, 'lib', 'queue-lock-holder.ts');
+  const cursorTurns = () =>
+    existsSync(cursorFile()) ? (JSON.parse(readFileSync(cursorFile(), 'utf8')).turns as number) : 0;
+
+  /** Hold the queue's write lock from another process (the hook blocks this thread). */
+  async function holdLock(hold: number | 'signal') {
+    const { openQueue } = await import('./lib/queue');
+    openQueue().close(); // create queue.db first, so the holder and the hook share one
+    const proc = Bun.spawn([process.execPath, HOLDER, join(home, 'queue.db'), String(hold)], {
+      stdin: 'pipe',
+      stdout: 'pipe',
+    });
+    const out = proc.stdout.getReader();
+    await out.read(); // `locked <epoch ms>`
+    out.releaseLock();
+    return {
+      async release() {
+        try {
+          proc.stdin.write('go\n');
+          proc.stdin.flush();
+          proc.stdin.end();
+        } catch {
+          // a timed hold has already gone
+        }
+        await proc.exited;
+      },
+    };
+  }
+
+  it('a lock held past the deadline queues nothing and leaves the cursor, and the next Stop re-reads every turn', async () => {
+    makeTranscript(4);
+    const held = await holdLock('signal');
+    const t0 = performance.now();
+    await hook('stop', 'Stop'); // resolves: runHook never throws
+    const elapsed = performance.now() - t0;
+    await held.release();
+
+    expect(rows()).toHaveLength(0); // all or nothing: no partial rows
+    expect(cursorTurns()).toBe(0); // the cursor stayed behind the failed batch
+    expect(elapsed).toBeLessThan(5_000); // one budget for 4 turns, not 4
+
+    await hook('stop', 'Stop'); // lock free: the same 4 turns are read again
+    expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4]);
+    expect(cursorTurns()).toBe(4);
+  });
+
+  it('a lock released inside the budget queues every turn and advances the cursor', async () => {
+    makeTranscript(4);
+    const held = await holdLock(250);
+    await hook('stop', 'Stop');
+    await held.release();
+
+    expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4]);
+    expect(cursorTurns()).toBe(4);
+  });
+});
