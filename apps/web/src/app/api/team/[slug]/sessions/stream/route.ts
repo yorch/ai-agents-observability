@@ -1,4 +1,4 @@
-import { OrgRole, TeamRole } from '@ai-agents-observability/db';
+import { resolveTeamAccess } from '@ai-agents-observability/access';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { withRouteLogging } from '@/lib/api-logging';
@@ -39,27 +39,24 @@ export const GET = withRouteLogging(
       return new NextResponse('Unauthorized', { status: 401 });
     }
 
-    // Resolve team and check team-lead role (same gate as the team sessions page).
-    const team = await getPrisma().team.findUnique({
-      select: { id: true, name: true },
-      where: { githubSlug: slug },
-    });
-    if (!team) {
-      return new NextResponse('Not found', { status: 404 });
+    // Resolve team and check team-lead role (same gate as the team sessions page):
+    // the shared `lead` rule, i.e. active LEAD/MAINTAINER or ORG_ADMIN. It does not
+    // say why it refused, so a refusal re-reads the team to keep this route's
+    // 404 (no such team) vs 403 (not a lead) split.
+    const access = await resolveTeamAccess(
+      getPrisma(),
+      { orgRole: user.orgRole, userId: user.id },
+      slug,
+      'lead',
+    );
+    if (!access.ok) {
+      const exists = await getPrisma().team.findUnique({
+        select: { id: true },
+        where: { githubSlug: slug },
+      });
+      return new NextResponse(exists ? 'Forbidden' : 'Not found', { status: exists ? 403 : 404 });
     }
-
-    const membership = await getPrisma().teamMember.findUnique({
-      select: { leftAt: true, roleInTeam: true },
-      where: { teamId_userId: { teamId: team.id, userId: user.id } },
-    });
-    const isActiveMember = membership && !membership.leftAt;
-    const isLead =
-      isActiveMember &&
-      (membership.roleInTeam === TeamRole.LEAD || membership.roleInTeam === TeamRole.MAINTAINER);
-    const isAdmin = user.orgRole === OrgRole.ORG_ADMIN;
-    if (!isAdmin && !isLead) {
-      return new NextResponse('Forbidden', { status: 403 });
-    }
+    const team = { id: access.value.teamId };
 
     const { visibleIds } = await resolveTeamVisibility(team.id);
     const teamId = team.id;
