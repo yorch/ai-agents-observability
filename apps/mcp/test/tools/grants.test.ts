@@ -145,6 +145,62 @@ describe('grants_request (tier 1, pending only)', () => {
     expect(r.h.db.rows('accessGrant')).toHaveLength(2);
   });
 
+  it('apply is uniform for live, deactivated, erased and never-existing targets (audit FK emulated)', async () => {
+    const r = await ready({ role: 'ORG_ADMIN' });
+    const LIVE = USER_B;
+    const DEACTIVATED = '00000000-0000-4000-8000-0000000000d1';
+    const NEVER = '00000000-0000-4000-8000-0000000000ee';
+    r.h.addUser(LIVE);
+    r.h.addUser(DEACTIVATED);
+    r.h.db.one('user', (u) => u.id === DEACTIVATED).deactivatedAt = new Date('2025-01-01');
+    // audit_log.target_user_id REFERENCES users(id): a missing user fails the insert (P2003).
+    const auditLog = r.h.db.auditLog;
+    const create = auditLog.create.bind(auditLog);
+    Object.defineProperty(r.h.db, 'auditLog', {
+      configurable: true,
+      get: () => ({
+        ...auditLog,
+        create: async (a: { data: { targetUserId?: string | null } }) => {
+          const t = a.data.targetUserId;
+          if (t && !r.h.db.rows('user').some((u) => u.id === t)) {
+            throw Object.assign(new Error('fk'), { code: 'P2003' });
+          }
+          return create(a as never);
+        },
+      }),
+    });
+    const one = (target: string) => ({
+      justification: 'investigation',
+      scope: 'USER_SESSIONS',
+      target_user_id: target,
+    });
+    const shapes: string[] = [];
+    for (const target of [LIVE, DEACTIVATED, NEVER]) {
+      const p = await preview(r, 'grants_request', one(target));
+      const done = await apply(r, 'grants_request', one(target), p.confirm_token);
+      expect(done.isError).toBe(false);
+      const s = done.structured as {
+        audit_log_id: unknown;
+        result: { grant_id: string; requested_at: string };
+        status: string;
+      };
+      shapes.push(
+        JSON.stringify({
+          audit: typeof s.audit_log_id,
+          gid: s.result.grant_id.length,
+          status: s.status,
+          ts: s.result.requested_at.length,
+        }),
+      );
+    }
+    expect(new Set(shapes).size).toBe(1);
+    // Erased after filing: the user row disappears; a new request is still uniform.
+    r.h.db.tables.user = r.h.db.rows('user').filter((u) => u.id !== LIVE);
+    const p = await preview(r, 'grants_request', one(LIVE));
+    expect((await apply(r, 'grants_request', one(LIVE), p.confirm_token)).isError).toBe(false);
+    expect(r.h.db.rows('accessGrant')).toHaveLength(4);
+  });
+
   it('does not read the session or user tables for the target', async () => {
     const r = await ready({ role: 'ORG_ADMIN' });
     const reads: string[] = [];

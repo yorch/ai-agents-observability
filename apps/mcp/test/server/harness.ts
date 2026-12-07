@@ -235,6 +235,15 @@ export async function makeMcpHarness(
     return [];
   };
 
+  // The per-actor advisory lock of the durable transcript cap: a no-op here (the fake's
+  // transactions already run one at a time). Everything else keeps the fake's behaviour.
+  const fakeExecuteRaw = db.$executeRaw;
+  (db as unknown as { $executeRaw: unknown }).$executeRaw = async (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) =>
+    strings.join('?').includes('pg_advisory_xact_lock') ? 0 : fakeExecuteRaw(strings, ...values);
+
   const sessions = new SessionStore({ ...opts.sessionOpts, now: () => clock.now.getTime() });
   const deps: McpDeps = {
     allRunsDb: () => db as unknown as PrismaClient,

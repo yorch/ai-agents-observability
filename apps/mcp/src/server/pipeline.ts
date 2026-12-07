@@ -345,6 +345,24 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
       return deps.openTranscript(key);
     },
     principal,
+    async reserveAuditRead(intent, guard) {
+      const row = intentFor(intent);
+      try {
+        await deps.db.$transaction(async (tx) => {
+          await guard(tx as PrismaClient);
+          await auditInTx(tx as PrismaClient, row, meta, principal.channel);
+        });
+      } catch (err) {
+        if (err instanceof McpToolError) {
+          throw err;
+        }
+        throw new McpToolError(
+          'audit_unavailable',
+          'The audit log is unavailable; no data returned.',
+        );
+      }
+      p.audit.audited = true;
+    },
     sessionId: prepared.sessionId,
     signal: p.signal,
     tool: tool.name,

@@ -499,7 +499,10 @@ export function createMcpRoutes(
     }
     const deps = resolve(raw);
     const meta = buildRequestMeta(c, deps.config.trusted_proxy_count);
-    const log = requestLogger(deps.logger, { request_id: meta.requestId });
+    const log = requestLogger(deps.logger, {
+      ...(meta.clientRequestId ? { client_request_id: meta.clientRequestId } : {}),
+      request_id: meta.requestId,
+    });
 
     let out: RouteResult;
     try {

@@ -74,12 +74,13 @@ const listMineTool = defineTool(grantsListMine, async (ctx, input) => {
 });
 
 /*
- * No existence check on the target, in preview or apply. The web "request access" action
- * files the request without one (the target ids are plain UUIDs), and any check here would
- * be an oracle: a requester could probe whether arbitrary session or user ids exist, and
- * CI or eval runs and deactivated users would answer differently. The outcome is therefore
- * identical for existing, missing and not-visible targets, with the same work done; the
- * admin who reviews the request validates the target.
+ * No existence check on the target in this tool, in preview or apply. The shared
+ * `requestGrant` does the same work for every target (one user-existence read, the grant row,
+ * the audit row; the audit row carries no target when the user does not exist, because
+ * `audit_log.target_user_id` has a foreign key) and returns the same outcome for live,
+ * deactivated, erased and never-existing users, so a requester cannot probe whether an id
+ * exists. The admin who reviews the request validates the target; approval closes a request
+ * whose target has been erased.
  */
 
 /** Format only (the id reaches a `::uuid` column); never a lookup. */

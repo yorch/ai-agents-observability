@@ -548,21 +548,27 @@ describe('audit for reads (fail closed)', () => {
 });
 
 describe('request ids and logs', () => {
-  it('echoes a safe request id, mints one otherwise, and logs identifiers without secrets', async () => {
+  it('always mints its own request id (a safe caller id is logged separately), and logs identifiers without secrets', async () => {
     const { h, sessionId, token } = await ready('me:read');
     const res = await h.post(
       { id: 5, jsonrpc: '2.0', method: 'tools/list', params: {} },
       { headers: { 'X-Request-Id': 'req-abc12345' }, sessionId, token },
     );
-    expect(res.headers.get('x-request-id')).toBe('req-abc12345');
+    const minted = res.headers.get('x-request-id');
+    expect(minted).toMatch(/^[0-9a-f-]{36}$/);
     const bad = await h.post(
       { id: 5, jsonrpc: '2.0', method: 'tools/list', params: {} },
       { headers: { 'X-Request-Id': 'x y z' }, sessionId, token },
     );
     expect(bad.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
 
-    const line = h.logs.find((l) => l.msg === 'mcp.request' && l.request_id === 'req-abc12345');
-    expect(line).toMatchObject({ rpc_method: 'tools/list', status: 200, user_id: USER_A });
+    const line = h.logs.find((l) => l.msg === 'mcp.request' && l.request_id === minted);
+    expect(line).toMatchObject({
+      client_request_id: 'req-abc12345',
+      rpc_method: 'tools/list',
+      status: 200,
+      user_id: USER_A,
+    });
     const dump = JSON.stringify(h.logs);
     expect(dump).not.toContain(token);
     expect(dump).not.toContain(sessionId);

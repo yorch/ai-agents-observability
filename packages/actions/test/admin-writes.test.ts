@@ -27,10 +27,13 @@ type Opts = {
   pending?: Row[];
   grant?: Row | null;
   updateCount?: number;
+  /** User ids that exist (default: LIVE). */
+  users?: string[];
 };
 
 const ACTOR = '00000000-0000-4000-8000-0000000000a1';
 const OTHER = '00000000-0000-4000-8000-0000000000b2';
+const LIVE = [ACTOR, OTHER, 'u9'];
 
 function harness(opts: Opts = {}, policy = webActionPolicy()) {
   const audits: Row[] = [];
@@ -68,7 +71,15 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
     deletionRequest: { create: vi.fn(async () => ({})) },
     team: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
     teamMember: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
-    user: { update: vi.fn(async () => ({})) },
+    user: {
+      findFirst: vi.fn(async (a: { where: { id: string } }) =>
+        (opts.users ?? LIVE).includes(a.where.id) ? { id: a.where.id } : null,
+      ),
+      findMany: vi.fn(async (a: { where: { id: { in: string[] } } }) =>
+        a.where.id.in.filter((id) => (opts.users ?? LIVE).includes(id)).map((id) => ({ id })),
+      ),
+      update: vi.fn(async () => ({})),
+    },
   };
   const db = { $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) };
   const ctx = {
@@ -107,6 +118,26 @@ describe('live in-transaction role re-check (F8)', () => {
     const no = harness({ actor: { orgRole: 'VIEWER_AGGREGATE' } });
     expect(await requestGrant(no.ctx, input)).toMatchObject({ code: 'forbidden' });
     expect(no.tx.accessGrant.create).not.toHaveBeenCalled();
+  });
+
+  it('requestGrant answers identically for live and missing target users (no FK oracle)', async () => {
+    const MISSING = '00000000-0000-4000-8000-0000000000ee';
+    const input = (t: string) => ({
+      justification: 'audit',
+      scope: 'USER_SESSIONS' as const,
+      targetUserId: t,
+    });
+    const live = harness({ actor: { orgRole: 'ORG_ADMIN' } });
+    const gone = harness({ actor: { orgRole: 'ORG_ADMIN' } });
+    const a = await requestGrant(live.ctx, input(OTHER));
+    const b = await requestGrant(gone.ctx, input(MISSING));
+    expect(b).toEqual(a);
+    // Same work: one grant row and one GRANT_REQUESTED row each.
+    expect(gone.tx.accessGrant.create).toHaveBeenCalledTimes(1);
+    expect(gone.audits).toHaveLength(1);
+    expect(live.audits[0]).toMatchObject({ targetUserId: OTHER });
+    // The audit row never points at a missing user (its FK would fail).
+    expect(gone.audits[0]).toMatchObject({ action: 'GRANT_REQUESTED', targetUserId: null });
   });
 
   it('requestGrant keeps legacy validation messages', async () => {
@@ -225,6 +256,40 @@ describe('grant approval', () => {
     expect(h.tx.accessGrant.updateMany.mock.calls[0]?.[0].data.expiresAt).toEqual(
       new Date(Date.UTC(2026, 0, 1) + 720 * 3_600_000),
     );
+  });
+
+  it('approveAll closes a dangling pending grant (erased target) and still approves the rest', async () => {
+    const GONE = '00000000-0000-4000-8000-0000000000ee';
+    const h = harness({
+      pending: [
+        { granteeUserId: OTHER, id: 'a', targetUserId: OTHER },
+        { granteeUserId: OTHER, id: 'dangling', targetUserId: GONE },
+        { granteeUserId: OTHER, id: 'b' },
+      ],
+    });
+    const r = await approveAllPending(h.ctx, {});
+    expect(r).toMatchObject({
+      ok: true,
+      value: { approved: 2, skippedMissingTarget: 1, skippedOwn: 0 },
+    });
+    expect(h.audits.map((x) => x.action).sort()).toEqual([
+      'GRANT_APPROVED',
+      'GRANT_APPROVED',
+      'GRANT_REVOKED',
+    ]);
+    // No audit row points at the missing user.
+    expect(h.audits.every((x) => x.targetUserId !== GONE)).toBe(true);
+  });
+
+  it('single approve and revoke of a dangling grant do not hit the audit FK', async () => {
+    const GONE = '00000000-0000-4000-8000-0000000000ee';
+    const g = { granteeUserId: OTHER, id: 'g1', targetUserId: GONE };
+    const h = harness({ grant: g, users: [ACTOR, OTHER] });
+    expect(await approveGrant(h.ctx, { id: 'g1' })).toMatchObject({ code: 'conflict', ok: false });
+    expect(h.audits.every((x) => x.targetUserId !== GONE)).toBe(true);
+    const r = harness({ grant: g, users: [ACTOR, OTHER] });
+    expect(await revokeGrant(r.ctx, { id: 'g1' })).toMatchObject({ ok: true });
+    expect(r.audits[0]).toMatchObject({ action: 'GRANT_REVOKED', targetUserId: null });
   });
 
   it('approveAll with only own requests approves nothing', async () => {
