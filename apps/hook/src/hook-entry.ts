@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 
 import { type HookAdapter, selectAdapter } from './adapters';
+import { createDeadline } from './lib/deadline';
 import { commitDeferred, discardDeferred, resetDeferred } from './lib/deferred-commit';
 import { maybeSpawnDrainer } from './lib/drainer-spawn';
 import { getGitContext } from './lib/git';
@@ -155,6 +156,9 @@ export async function runHook(
   // future in-process reuse) cannot inherit another run's pending commits.
   resetDeferred();
   const startedAt = Date.now();
+  // ONE lock-wait allowance for the whole hook: schema upgrade, enqueue and drainer claim
+  // each take min(their own budget, what is left), so their waits cannot add up past it.
+  const deadline = createDeadline();
 
   try {
     if (existsSync(pausedPath())) {
@@ -210,7 +214,7 @@ export async function runHook(
 
     let queue: ReturnType<typeof openQueue>;
     try {
-      queue = openQueue();
+      queue = openQueue(undefined, { deadline });
     } catch (err) {
       log('error', 'hook.queue.open_failed', { kind, message: (err as Error).message });
       // The adapter has already read its side channel. Do NOT commit that read:
@@ -236,6 +240,7 @@ export async function runHook(
         enqueued = events.length;
       } catch (err) {
         log('error', 'hook.queue.enqueue_failed', {
+          code: (err as { code?: unknown }).code,
           events: events.length,
           kind,
           message: (err as Error).message,

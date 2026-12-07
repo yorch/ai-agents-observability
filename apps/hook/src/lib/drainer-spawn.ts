@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 import { isCompiledBinary, resolvedBinaryPath } from './binary-path';
+import type { Deadline } from './deadline';
 import { claimDrainerSpawn } from './lease';
 import { log } from './log';
 import { telemetryHome } from './paths';
@@ -100,8 +101,9 @@ export function claimWithRetry(
   db: Queue['db'],
   opts: { bypassHold?: boolean } = {},
   budgetMs = CLAIM_BUDGET_MS,
+  deadline?: Deadline,
 ): boolean {
-  return retryBusy(() => claimDrainerSpawn(db, Date.now(), opts), budgetMs);
+  return retryBusy(() => claimDrainerSpawn(db, Date.now(), opts), budgetMs, deadline);
 }
 
 /**
@@ -116,14 +118,14 @@ export function claimWithRetry(
  * telemetry home as its cwd so it never pins the agent's worktree.
  */
 export function maybeSpawnDrainer(
-  queue: Pick<Queue, 'db'>,
+  queue: Pick<Queue, 'db'> & { deadline?: Deadline | undefined },
   opts: { bypassHold?: boolean } = {},
 ): void {
   try {
     if (process.platform === 'win32' || !isCompiledBinary()) {
       return;
     }
-    if (!claimWithRetry(queue.db, opts)) {
+    if (!claimWithRetry(queue.db, opts, CLAIM_BUDGET_MS, queue.deadline)) {
       return;
     }
     const bin = resolvedBinaryPath();

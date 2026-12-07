@@ -82,12 +82,18 @@ async function finish(s: Setup, turns = TURNS): Promise<void> {
 /**
  * Bound on the time from spawn to the SessionEnd row AND the ship marker being durable.
  * Timing the kill from "row and marker exist" makes asserting that they exist
- * tautological, so this is what still fails if the hook stops writing them promptly
- * (e.g. the tail or a retry loop moved in front of them). Deliberately far above what a
- * healthy hook takes (compiled-binary start-up is 90-260 ms on a loaded box, then a
- * retry budget of at most ~0.6 s under contention) and far below the tail's 700 ms x many.
+ * tautological, so this is what still fails if the hook stops writing them promptly.
+ *
+ * It is deliberately TIGHT. A healthy hook takes about 100-150 ms here (compiled-binary
+ * start-up, one transaction, one marker write; 90-260 ms of start-up on a loaded box), and
+ * the whole tail is capped at 700 ms IN TOTAL from the hook's start, not 700 ms per chunk.
+ * So the regression this exists for (the tail, or a retry wait, moved in front of the
+ * SessionEnd row) shows up as only ~0.6-0.7 s, and a looser bound let it through: with the
+ * tail in front of the row the time was 617 ms and a 5 s bound passed. 650 ms is the largest
+ * round value that still fails when the row is written behind a 600 ms delay (measured by
+ * putting such a delay in front of the enqueue), at about 5x the healthy time.
  */
-const DURABLE_WITHIN_MS = 5_000;
+const DURABLE_WITHIN_MS = 650;
 
 /** Wait for the SessionEnd row and marker; return how long after `t0` they were both there. */
 async function durableAfter(s: Setup, t0: number): Promise<number> {

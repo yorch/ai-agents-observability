@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { chmodSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+import type { Deadline } from './deadline';
 import { log } from './log';
 import { queuePath } from './paths';
 import { ensureSchema } from './queue-schema';
@@ -28,6 +29,12 @@ const RETRY_JITTER_MS = 20;
  * errno 517) in `code`, so matching `code` alone would miss it; the message stays the
  * primary one ('database is locked'), so the regex catches every variant. SQLITE_LOCKED
  * ('database table is locked', a same-connection conflict) is deliberately not busy.
+ *
+ * Message-text dependency, known and accepted: only the exact code `SQLITE_BUSY` matches by
+ * code. An extended code (SQLITE_BUSY_TIMEOUT ...) is recognised through the message SQLite
+ * attaches to every busy variant, so an error with an extended code and an unrelated message
+ * is NOT busy. Bun never produces that shape; if it ever does, match /^SQLITE_BUSY/ on `code`
+ * here (queue-busy.test.ts pins the current behaviour).
  */
 export function isBusy(err: unknown): boolean {
   const e = err as { code?: unknown; message?: unknown };
@@ -44,13 +51,17 @@ export function isBusy(err: unknown): boolean {
  * atomic statement): BUSY is raised while the lock is being taken, before anything is
  * written, so a retry cannot double-apply it.
  */
-export function retryBusy<T>(write: () => T, budgetMs = ENQUEUE_BUDGET_MS): T {
+export function retryBusy<T>(write: () => T, budgetMs = ENQUEUE_BUDGET_MS, deadline?: Deadline): T {
   const start = performance.now();
   for (;;) {
     try {
       return write();
     } catch (err) {
-      const left = budgetMs - (performance.now() - start);
+      // The site's own budget, capped by what the whole hook has left when it shares a deadline.
+      const left = Math.min(
+        budgetMs - (performance.now() - start),
+        deadline?.remaining() ?? Number.POSITIVE_INFINITY,
+      );
       if (!isBusy(err) || left <= 0) {
         throw err;
       }
@@ -93,6 +104,9 @@ export type Queue = {
   close(): void;
   /** The open connection, so the hook can claim a drainer spawn without a second open. */
   readonly db: Database;
+  /** The hook-wide retry deadline this queue was opened with, for the sites that share it. */
+  readonly deadline: Deadline | undefined;
+  /** One event. A convenience for tests and tools: the hook itself always uses `enqueueBatch`. */
   enqueue(event: QueuedEvent): void;
   /**
    * All of one hook's events in ONE transaction (all or nothing), under one retry budget.
@@ -111,7 +125,8 @@ export type Queue = {
   enqueueMany(events: readonly QueuedEvent[]): boolean;
 };
 
-export function openQueue(path = queuePath()): Queue {
+export function openQueue(path = queuePath(), opts: { deadline?: Deadline } = {}): Queue {
+  const { deadline } = opts;
   // 0o700: `~/.aiot` holds this queue, whose rows are full event payloads — cwd
   // paths, repo and project names, tool arguments. Default-mode 0o755 left all
   // of that readable by every local account. `identity.json` was already 0o600;
@@ -148,7 +163,7 @@ export function openQueue(path = queuePath()): Queue {
   db.exec('PRAGMA temp_store = memory;');
   // First contact with a legacy queue.db upgrades it in one IMMEDIATE transaction; a hook that
   // meets another upgrader or a busy flusher waits under the same budget as an enqueue.
-  retryBusy(() => ensureSchema(db));
+  retryBusy(() => ensureSchema(db), ENQUEUE_BUDGET_MS, deadline);
 
   const insert = db.prepare(
     'INSERT OR IGNORE INTO events_queue (event_id, ts, payload_json) VALUES (?, ?, ?)',
@@ -157,9 +172,12 @@ export function openQueue(path = queuePath()): Queue {
   // Delete the N oldest rows by ts. event_id is a deterministic tie-breaker so
   // rows with identical ts values are pruned in a stable order, never randomly
   // picking the just-enqueued row among ties. The ts index makes the subquery
-  // a sorted scan rather than a full-table sort.
+  // a sorted scan rather than a full-table sort. Rows of the batch being written (?1, a JSON
+  // array of its event ids) are never candidates: their timestamps are the transcript's, often
+  // the oldest in the queue, and the hook is about to move a cursor past them. When only batch
+  // rows are left the queue overshoots its cap by at most the batch, rather than losing them.
   const pruneOldestStmt = db.prepare(
-    'DELETE FROM events_queue WHERE event_id IN (SELECT event_id FROM events_queue ORDER BY ts ASC, event_id ASC LIMIT ?)',
+    'DELETE FROM events_queue WHERE event_id IN (SELECT event_id FROM events_queue WHERE event_id NOT IN (SELECT value FROM json_each(?1)) ORDER BY ts ASC, event_id ASC LIMIT ?2)',
   );
 
   // In WAL mode the .db file lags behind the .db-wal file until a checkpoint, so
@@ -186,6 +204,8 @@ export function openQueue(path = queuePath()): Queue {
       for (const event of events) {
         insert.run(event.event_id, event.ts, event.payload_json);
       }
+      // Only built on the (rare) prune path.
+      const batchIds = () => JSON.stringify(events.map((e) => e.event_id));
 
       // ── Queue caps ──────────────────────────────────────────────────────
       // Without a bound the queue grows without limit when the flusher is
@@ -199,7 +219,7 @@ export function openQueue(path = queuePath()): Queue {
       const depth = countStmt.get()?.c ?? 0;
       if (depth > maxEvents) {
         const excess = depth - maxEvents;
-        pruneOldestStmt.run(excess);
+        pruneOldestStmt.run(batchIds(), excess);
         log('warn', 'queue.pruned_events', { count: excess, depth, max: maxEvents });
       }
 
@@ -229,11 +249,14 @@ export function openQueue(path = queuePath()): Queue {
         const overflowFraction = (fileSize - maxBytes) / fileSize;
         const currentDepth = countStmt.get()?.c ?? 0;
         const toPrune = Math.max(1, Math.ceil(currentDepth * overflowFraction));
-        pruneOldestStmt.run(toPrune);
+        pruneOldestStmt.run(batchIds(), toPrune);
         log('warn', 'queue.pruned_bytes', { count: toPrune, fileSize, max: maxBytes });
       }
     });
-    retryBusy(write);
+    // BEGIN IMMEDIATE: the lock is taken (and waited for under busy_timeout) at BEGIN, so a
+    // later read in the body can never hit a BUSY_SNAPSHOT upgrade failure that the busy
+    // handler does not retry. Free: the first statement is a write anyway.
+    retryBusy(() => write.immediate(), ENQUEUE_BUDGET_MS, deadline);
   }
 
   return {
@@ -241,6 +264,7 @@ export function openQueue(path = queuePath()): Queue {
       db.close();
     },
     db,
+    deadline,
     enqueue(event) {
       writeBatch([event]);
     },
@@ -253,16 +277,18 @@ export function openQueue(path = queuePath()): Queue {
       if (events.length === 0) {
         return true;
       }
-      return db.transaction(() => {
-        const depth = countStmt.get()?.c ?? 0;
-        if (depth + events.length > queueMaxEvents() || onDiskBytes() > queueMaxBytes()) {
-          return false;
-        }
-        for (const event of events) {
-          insert.run(event.event_id, event.ts, event.payload_json);
-        }
-        return true;
-      })();
+      return db
+        .transaction(() => {
+          const depth = countStmt.get()?.c ?? 0;
+          if (depth + events.length > queueMaxEvents() || onDiskBytes() > queueMaxBytes()) {
+            return false;
+          }
+          for (const event of events) {
+            insert.run(event.event_id, event.ts, event.payload_json);
+          }
+          return true;
+        })
+        .immediate();
     },
   };
 }
