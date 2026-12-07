@@ -106,13 +106,15 @@ exhausted returns 429. IPv4 and IPv4-mapped IPv6 clients are keyed by their IPv4
 no ceiling. Raise the multiplier if a carrier or campus /48 with many legitimate users hits the
 ceiling; lowering it to `1` makes the whole /48 share one /64-sized budget.
 
+The per-(client, IP) token budgets (`MCP_RATE_TOKEN_PER_MIN_CLIENT`, `MCP_RATE_TOKEN_FAILURES_PER_15MIN`) have the same /48 ceiling per client. With the default multiplier 8 a whole /48 therefore gets at most 80 registrations/hour, 480 authorize/min, 240 token requests/min per IP and 80/min per client, 160 failed token requests/15 min per client and 1600/15 min in total, and 480 failed authentications/min on `/mcp`: 8 times what one IPv4 address gets. That is a deliberate relaxation, not parity with the pre-/64 behaviour (one /48 used to be one bucket). Eight /64s (a /56 holder owns 256) can exhaust a /48's ceiling and lock the other /64s of that /48 out until it refills (an hour for registration). Addresses that embed an IPv4 address (IPv4-mapped, SIIT, NAT64 `64:ff9b::/96`, IPv4-compatible, Teredo) are keyed by that IPv4 address, so a NAT64 ingress does not put every client in one bucket. A value that is not an IP shares one `unknown` bucket.
+
 | Variable | Default |
 |---|---|
 | `MCP_RATE_REGISTER_PER_HOUR_IP` | 10 |
 | `MCP_RATE_AUTHORIZE_PER_MIN_IP` | 60 |
 | `MCP_RATE_TOKEN_PER_MIN_IP` | 30 |
 | `MCP_RATE_TOKEN_PER_MIN_CLIENT` | 10 |
-| `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (failed token requests, keyed on IP and client) |
+| `MCP_RATE_TOKEN_FAILURES_PER_15MIN` | 20 (failed token requests, keyed on IP and client; /48 ceiling per client) |
 | `MCP_RATE_TOKEN_FAILURES_PER_15MIN_IP` | 200 (failed token requests, per IP ceiling across all clients) |
 | `MCP_RATE_UNAUTH_MCP_PER_MIN_IP` | 60 (failed authentications only) |
 | `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER` | 8 (see below) |
@@ -316,7 +318,7 @@ token revoked, token reuse detected (alert-grade: a rotated refresh token was re
 **Alert rules for the new audit actions.** `MCP_STEPUP_DENIED` (a denied tier-2 approval) is read by the
 `mcp_stepup_denied_burst` rule (see below). `PROFILE_UPDATED` deliberately has **no** rule: it is already
 rate-limited (5 changes per rolling 24 h on the MCP channel), so a burst cannot happen. Step-up approve and
-deny rows also record the browser's client IP (honouring `TRUSTED_PROXY_COUNT`) and a length-bounded,
+deny rows also record the browser's client IP (the Nth `X-Forwarded-For` entry from the right for `TRUSTED_PROXY_COUNT` = N, identical in web and mcp, validated as an IP; `NULL` when the count is 0, never `X-Real-IP`) and a length-bounded,
 control-character-stripped user agent on the `audit_log` row.
 
 Token reuse also raises the `mcp_token_reuse` alert (enabled by default, threshold 1 over 24 h, critical). It is evaluated by `ingest`'s `evaluate-alerts` job, so configure an alert channel in `/admin/alerts` to be notified; tune `threshold` / `windowHours` there (raising either is a tier-2 change over MCP).

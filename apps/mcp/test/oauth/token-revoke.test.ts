@@ -305,6 +305,56 @@ describe('token endpoint rate limiting', () => {
     expect(last).toBe(429);
   });
 
+  it('a /48 rotating /64s gets a bounded (client, IP) failure budget, not a fresh one per /64', async () => {
+    const h = await makeHarness({
+      config: {
+        mcp_rate_ipv6_prefix_ceiling_multiplier: 2, // per-(client,/48) failures: 3 * 2 = 6
+        mcp_rate_token_failures_per_15min: 3,
+        mcp_rate_token_failures_per_15min_ip: 1000,
+        mcp_rate_token_per_min_client: 1000,
+        mcp_rate_token_per_min_ip: 1000,
+      },
+    });
+    const clientId = await registerClient(h);
+    let failed = 0; // requests that reached the grant (400); the rest were 429
+    for (let sub = 0; sub < 12; sub++) {
+      const res = await h.form('/oauth/token', refresh(clientId, 'mcr_bogus'), {
+        ip: `2001:db8:abcd:${sub}::1`,
+      });
+      failed += res.status === 400 ? 1 : 0;
+    }
+    expect(failed).toBe(6);
+    // A different /48 has its own budget for the same client.
+    expect(
+      (
+        await h.form('/oauth/token', refresh(clientId, 'mcr_bogus'), {
+          ip: '2001:db8:abce:0::1',
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it('a /48 rotating /64s gets a bounded (client, IP) request budget', async () => {
+    const h = await makeHarness({
+      config: {
+        mcp_rate_ipv6_prefix_ceiling_multiplier: 2, // per-(client,/48) requests: 4 * 2 = 8
+        mcp_rate_token_failures_per_15min: 1000,
+        mcp_rate_token_failures_per_15min_ip: 1000,
+        mcp_rate_token_per_min_client: 4,
+        mcp_rate_token_per_min_ip: 1000,
+      },
+    });
+    const clientId = await registerClient(h);
+    let served = 0;
+    for (let sub = 0; sub < 12; sub++) {
+      const res = await h.form('/oauth/token', refresh(clientId, 'mcr_bogus'), {
+        ip: `2001:db8:abcd:${sub}::1`,
+      });
+      served += res.status === 429 ? 0 : 1;
+    }
+    expect(served).toBe(8);
+  });
+
   it('spoofed leftmost X-Forwarded-For entries do not change the bucket', async () => {
     const h = await makeHarness({
       config: { mcp_rate_token_per_min_client: 1000, mcp_rate_token_per_min_ip: 2 },

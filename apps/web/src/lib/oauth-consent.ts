@@ -482,11 +482,10 @@ export async function denyConfirmation(
       }
       // The SAME shape as the approve row (packages/oauth `approveConfirmation` via
       // `writeAudit`): context channel `MCP`, the client id, and the tool name in
-      // `justification`. Neither row records ip/user agent (approve does not), no
-      // `toolName` and no `requestId` (the confirmation id is not an audit request
-      // id). Both are therefore found by the same filters: action prefix
-      // `MCP_STEPUP_`, channel `MCP`, client id, justification = tool. Both also
-      // record the requesting browser's IP and user agent on `audit_log` itself
+      // `justification`. Neither row has a `toolName` or a `requestId` (the confirmation
+      // id is not an audit request id). Both are therefore found by the same filters:
+      // action prefix `MCP_STEPUP_`, channel `MCP`, client id, justification = tool.
+      // Both also record the requesting browser's IP and user agent on `audit_log` itself
       // (`audit_log_context` has no such columns), bounded by the same helpers.
       await tx.auditLog.create({
         data: {

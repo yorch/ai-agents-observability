@@ -206,10 +206,12 @@ These are the gaps we know about today. Each is also an acceptance item in
 - **IPv6 limits are per /64 with a /48 ceiling.** Unauthenticated limits (registration,
   authorize, token requests, failed sign-ins) give each IPv6 /64 its own normal budget. The
   enclosing /48 also has a ceiling of 8 times that budget (`MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER`).
+  The per-(client, IP) token budgets (requests and failures) have the same ceiling per client.
   A client rotating /64s inside one /48 is stopped at the ceiling, and a single /64 can take at
-  most its own budget from it. The residual risk: eight or more abusive /64s in one /48 can
-  exhaust the ceiling and lock the rest of that /48 out of those endpoints until it refills.
-  IPv4-mapped IPv6 clients are keyed by their IPv4 address.
+  most its own budget from it. With the default multiplier 8 a whole /48 therefore gets at most 80 registrations/hour, 480 authorize/min, 240 token requests/min per IP and 80/min per client, 160 failed token requests/15 min per client and 1600/15 min in total, and 480 failed authentications/min on `/mcp`: 8 times what one IPv4 address gets. That is a deliberate relaxation, not parity with the pre-/64 behaviour (one /48 used to be one bucket). The residual risk: eight or more abusive /64s (a /56 holds 256) in one /48 can
+  exhaust the ceiling and lock the rest of that /48 out of those endpoints for the whole window (an hour
+  for registration). IPv4-mapped, SIIT, NAT64, IPv4-compatible and Teredo addresses are keyed by their
+  embedded IPv4 address; a value that is not an IP at all shares one `unknown` bucket.
 - **Consent screen shows the host, not the full URL (decision: keep).** For `https` and
   loopback redirects the screen shows only the host (`redirectDisplayHost`). The path is
   attacker-chosen text that adds little a person can judge, while the host is what identifies
@@ -224,7 +226,7 @@ These are the gaps we know about today. Each is also an acceptance item in
   redirect needs an explicit, always-visible approval and remembered consent never skips it.
   The set is closed; adding a scheme is a code change in `packages/oauth/src/redirect.ts`.
 - **Step-up approve and deny rows record the IP and user agent** of the approving browser
-  (IP honours `TRUSTED_PROXY_COUNT`; the user agent is length-bounded and stripped of control
+  (the IP is the Nth `X-Forwarded-For` entry from the right for `TRUSTED_PROXY_COUNT` = N, the same derivation in web and mcp; it is null when the count is 0 and never comes from `X-Real-IP`; the user agent is length-bounded and stripped of control
   characters, and is untrusted data). A burst of denials by one user raises the
   `mcp_stepup_denied_burst` alert (default 3 in 15 minutes, enabled).
 - **Alert delivery is pinned to the checked address.** At send time ingest resolves the host

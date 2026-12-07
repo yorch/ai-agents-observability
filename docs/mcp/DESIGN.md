@@ -844,7 +844,7 @@ difference is listed in 11.3, and the code is the authority. The original text i
   actor is null where the actor is gone.
 - **OAuth limits.** A (user, client) pair may hold at most 10 live refresh families. A mint
   that would exceed this revokes the least recently rotated families (`family_cap`), in the
-  mint transaction. IPv6 rate-limit keys use the /64, with a /48 ceiling. `ProxyCountWatch` logs at most once per
+  mint transaction. IPv6 rate-limit keys use the /64, with a /48 ceiling that also covers the per-(client, IP) token keys; embedded-IPv4 forms key by the IPv4 address; web and mcp share one `resolveClientIp` (`packages/access`). `ProxyCountWatch` logs at most once per
   15 minutes per condition.
 - **Redirect rules.** Custom schemes must be reverse-DNS private-use schemes or one of three
   closed editor schemes (`cursor`, `vscode`, `vscode-insiders`). `localhost` stays rejected.
@@ -902,7 +902,7 @@ In short:
 - One replica; general limits and sessions are in memory and reset on restart.
 - IPv6 unauthenticated limits are per /64 with a larger /48 ceiling (default 8x,
   `MCP_RATE_IPV6_PREFIX_CEILING_MULTIPLIER`); both buckets are charged and either one exhausted
-  returns 429. Eight or more abusive /64s in one /48 can still lock the rest of it out.
+  returns 429. The per-(client, IP) token budgets get the same ceiling. With the default multiplier 8 a whole /48 therefore gets at most 80 registrations/hour, 480 authorize/min, 240 token requests/min per IP and 80/min per client, 160 failed token requests/15 min per client and 1600/15 min in total, and 480 failed authentications/min on `/mcp`: 8 times what one IPv4 address gets. That is a deliberate relaxation, not parity with the pre-/64 behaviour (one /48 used to be one bucket). Eight or more abusive /64s in one /48 can still lock the rest of it out for the whole window.
 - The consent screen shows only the host for `https` and loopback redirects. Decision: keep.
   The path is client-chosen and the redirect must match a registered URI exactly.
 - Dotless `cursor`, `vscode` and `vscode-insiders` redirect schemes stay allowed. Decision:

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type { Prisma, PrismaClient } from '@ai-agents-observability/db';
 
 // Type-only import on purpose: this package never constructs a client. The caller
@@ -53,9 +54,15 @@ export function boundUserAgent(v: string | null | undefined): string | null {
   return boundText(v, MAX_AUDIT_USER_AGENT_LENGTH);
 }
 
-/** Same treatment for the client IP string (already resolved by the web trusted-proxy logic). */
+/**
+ * The client IP for an audit row. Only a syntactically valid IPv4/IPv6 address (`node:net`
+ * `isIP`) is stored; anything else, including any other string up to the length cap, is
+ * null. Callers resolve the address with `resolveClientIp`, but this does not trust them:
+ * a forensic column must never hold an arbitrary attacker-chosen string.
+ */
 export function boundIp(v: string | null | undefined): string | null {
-  return boundText(v, MAX_AUDIT_IP_LENGTH);
+  const text = boundText(v, MAX_AUDIT_IP_LENGTH);
+  return text !== null && isIP(text) !== 0 ? text : null;
 }
 
 /** One audit row plus its `audit_log_context` side row, in the caller's transaction. */

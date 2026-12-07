@@ -13,7 +13,6 @@ import { issuerOf, type OAuthDeps, resourceOf } from './deps';
 import {
   allowListCors,
   limitIpOrResponse,
-  limitOrResponse,
   MINUTE_MS,
   NO_STORE_HEADERS,
   oauthJsonError,
@@ -76,7 +75,11 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     // higher per-IP ceiling so one IP cannot mint unlimited client_id buckets to
     // grind through guesses. Strict refresh rotation already kills a family on the
     // first replay, so no per-refresh-token cap is needed.
-    const failKey = `token:fail:${ip}:${clientKey}`;
+    //
+    // Every per-IP key, the (client, IP) ones included, goes through the `*Ip` helpers,
+    // so an IPv6 /64 key also spends a /48 ceiling: without it a /48 rotating /64s got a
+    // fresh (client, /64) budget each time, bounded only by the per-IP ceilings.
+    const failPrefix = `token:fail:${clientKey}:`;
     const failRule = {
       limit: deps.config.mcp_rate_token_failures_per_15min,
       windowMs: FAILURE_WINDOW_MS,
@@ -86,7 +89,7 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
       windowMs: FAILURE_WINDOW_MS,
     };
 
-    const clientLimited = limitOrResponse(c, deps, `token:client:${clientKey}:${ip}`, {
+    const clientLimited = limitIpOrResponse(c, deps, `token:client:${clientKey}:`, ip, {
       limit: deps.config.mcp_rate_token_per_min_client,
       windowMs: MINUTE_MS,
     });
@@ -94,12 +97,12 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
       deps.logger.warn({ client_id: clientKey, ip }, 'mcp.oauth.token_rate_limited_client');
       return clientLimited;
     }
-    const failPeek = deps.limiter.peek(failKey, failRule);
+    const ceilingMultiplier = deps.config.mcp_rate_ipv6_prefix_ceiling_multiplier;
+    const failPeek = peekIp(deps.limiter, failPrefix, ip, failRule, ceilingMultiplier);
     if (!failPeek.allowed) {
       deps.logger.warn({ client_id: clientKey, ip }, 'mcp.oauth.token_failures_limited');
       return tooManyRequests(c, failPeek.retryAfterS);
     }
-    const ceilingMultiplier = deps.config.mcp_rate_ipv6_prefix_ceiling_multiplier;
     const failIpPeek = peekIp(deps.limiter, 'token:fail-ip:', ip, failIpRule, ceilingMultiplier);
     if (!failIpPeek.allowed) {
       deps.logger.warn({ ip }, 'mcp.oauth.token_failures_limited_ip');
@@ -107,7 +110,7 @@ export function tokenRoutes(getDeps: () => Promise<OAuthDeps>): Hono {
     }
 
     const fail = (err: OAuthError): Response => {
-      deps.limiter.consume(failKey, failRule);
+      chargeIp(deps.limiter, failPrefix, ip, failRule, ceilingMultiplier);
       chargeIp(deps.limiter, 'token:fail-ip:', ip, failIpRule, ceilingMultiplier);
       deps.logger.info(
         { client_id: clientKey, error: err.code, grant_type: p.get('grant_type') ?? null },
