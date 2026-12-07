@@ -251,14 +251,24 @@ export class FakeDb {
       },
       findMany: async (args: {
         where?: Where;
-        orderBy?: Row;
+        orderBy?: Row | Row[];
         distinct?: string[];
         take?: number;
       }) => {
         let list = find(args);
         if (args.orderBy) {
-          const [[k, dir]] = Object.entries(args.orderBy) as [[string, string]];
-          list = [...list].sort((a, b) => cmpOrder(a[k], b[k]) * (dir === 'desc' ? -1 : 1));
+          const keys = (Array.isArray(args.orderBy) ? args.orderBy : [args.orderBy]).map(
+            (o) => Object.entries(o)[0] as [string, string],
+          );
+          list = [...list].sort((a, b) => {
+            for (const [k, dir] of keys) {
+              const c = cmpOrder(a[k], b[k]) * (dir === 'desc' ? -1 : 1);
+              if (c !== 0) {
+                return c;
+              }
+            }
+            return 0;
+          });
         }
         if (args.distinct) {
           const seen = new Set<unknown>();

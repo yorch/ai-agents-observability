@@ -977,7 +977,8 @@ describe('redirect URI rules at registration and authorization', () => {
     'cursor://anysphere.cursor-mcp/oauth/callback',
     'vscode://ms-vscode.mcp/cb',
     'com.example.app:/oauth2redirect',
-    'myapp://callback',
+    'com.example.my-app://callback',
+    'vscode-insiders://ms-vscode.mcp/cb',
   ])('accepts %s', async (uri) => {
     expect((await register([uri])).status).toBe(201);
   });
@@ -1003,6 +1004,9 @@ describe('redirect URI rules at registration and authorization', () => {
     ['file:', 'file:///etc/passwd'],
     ['relative', '/callback'],
     ['scheme-only custom', 'myapp:'],
+    ['dotless private-use scheme (policy: reverse-DNS only)', 'myapp://callback'],
+    ['uppercase custom scheme', 'Com.Example.App://callback'],
+    ['invisible character', 'https://app.example.com/\u200bcb'],
     ['overlong', `https://app.example.com/${'a'.repeat(2100)}`],
     ['not a string', 12345],
     ['empty string', ''],

@@ -1,7 +1,7 @@
 import { OAuthError } from '@ai-agents-observability/oauth';
 import type { Context, MiddlewareHandler } from 'hono';
 
-import { clientIp, type RateRule } from '../lib/rate-limit';
+import { clientIp, proxyCountWatch, type RateRule } from '../lib/rate-limit';
 import type { OAuthDeps } from './deps';
 
 /** Body caps. Registration JSON and token forms are tiny; anything bigger is hostile. */
@@ -96,6 +96,9 @@ export function requestIp(c: Context, deps: OAuthDeps): string {
   } catch {
     // No socket peer available.
   }
+  proxyCountWatch.check(c.req.raw.headers, deps.config.trusted_proxy_count, (obj, msg) =>
+    deps.logger.warn(obj, msg),
+  );
   return clientIp(c.req.raw.headers, deps.config.trusted_proxy_count, peer);
 }
 
