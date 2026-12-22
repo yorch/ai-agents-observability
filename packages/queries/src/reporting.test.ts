@@ -12,7 +12,7 @@ import {
 const report: ReportDigest = {
   generatedAt: '2026-08-27T00:00:00.000Z',
   metrics: [
-    { current: 12.4, label: 'Spend', prior: 10.5, unit: 'usd' },
+    { current: 12.4, label: 'Cost', prior: 10.5, unit: 'usd' },
     { current: 3, label: 'Sessions', prior: 0, unit: 'count' },
   ],
   notes: ['Only interactive runs are included.'],
@@ -27,7 +27,7 @@ describe('reporting renderers', () => {
     const markdown = reportMarkdown(report);
     expect(markdown).toContain('Trailing 7-day period, compared with the preceding 7 days.');
     expect(markdown).toContain('+3 (new)');
-    const spend = report.metrics.find((metric) => metric.label === 'Spend');
+    const spend = report.metrics.find((metric) => metric.label === 'Cost');
     expect(spend && formatReportDelta(spend)).toBe('+$1.90 (+18%)');
   });
 
