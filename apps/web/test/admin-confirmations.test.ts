@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { setOrgRoleDomain, updateJobConfigDomain } = vi.hoisted(() => ({
+const { setOrgRoleDomain, triggerJobDomain, updateJobConfigDomain } = vi.hoisted(() => ({
   setOrgRoleDomain: vi.fn(async () => ({ ok: true, value: { role: 'ORG_ADMIN' } })),
+  triggerJobDomain: vi.fn(async () => ({ ok: true, value: { message: 'Run requested.' } })),
   updateJobConfigDomain: vi.fn(async () => ({ ok: true, value: { message: 'Schedule saved.' } })),
 }));
 
@@ -14,10 +15,11 @@ vi.mock('@/lib/web-action-ctx', () => ({
 vi.mock('@ai-agents-observability/actions', async (actual) => ({
   ...(await actual<typeof import('@ai-agents-observability/actions')>()),
   setOrgRole: setOrgRoleDomain,
+  triggerJob: triggerJobDomain,
   updateJobConfig: updateJobConfigDomain,
 }));
 
-import { updateJobConfig } from '../src/app/admin/jobs/actions';
+import { triggerJob, updateJobConfig } from '../src/app/admin/jobs/actions';
 import { setOrgRole } from '../src/app/admin/org-roles/actions';
 import { submitOnce } from '../src/components/ui/ActionForm';
 import { plainJobError } from '../src/lib/admin-descriptions';
@@ -67,6 +69,31 @@ describe('job settings confirmation', () => {
     await updateJobConfig(form({ ...disable, jobName: 'refresh-caggs' }));
     await updateJobConfig(form({ ...disable, enabled: 'on' }));
     expect(updateJobConfigDomain).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('running a job now', () => {
+  it.each(['send-report-digest', 'evaluate-alerts', 'sweep-retention'])(
+    'starts %s only after a confirmation for that job',
+    async (jobName) => {
+      expect(await triggerJob(form({ jobName }))).toMatchObject({
+        confirm: { value: `run:${jobName}` },
+        ok: false,
+      });
+      expect(await triggerJob(form({ confirm: 'run:other', jobName }))).toMatchObject({
+        ok: false,
+      });
+      expect(triggerJobDomain).not.toHaveBeenCalled();
+      expect(await triggerJob(form({ confirm: `run:${jobName}`, jobName }))).toMatchObject({
+        ok: true,
+      });
+      expect(triggerJobDomain).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('runs a harmless job at once', async () => {
+    expect(await triggerJob(form({ jobName: 'refresh-caggs' }))).toMatchObject({ ok: true });
+    expect(triggerJobDomain).toHaveBeenCalledOnce();
   });
 });
 

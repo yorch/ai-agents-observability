@@ -91,11 +91,24 @@ function consequence(jobName: string, enabled: boolean): string {
   return 'This change has security or cost consequences.';
 }
 
+/** Jobs whose manual run cannot be taken back, and what it does. */
+const RUN_WARNING: Record<string, string> = {
+  'evaluate-alerts': 'This checks the alert rules and sends new alerts to every enabled channel.',
+  'send-report-digest': 'This sends the report digest to every enabled alert channel.',
+  'sweep-retention':
+    'This permanently deletes the transcripts that are past their retention period.',
+};
+
 export const triggerJob = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
-  return toResult(
-    await triggerJobDomain(await webActionCtx(user.id), {
-      jobName: String(formData.get('jobName') ?? ''),
-    }),
-  );
+  const jobName = String(formData.get('jobName') ?? '');
+  const warning = RUN_WARNING[jobName];
+  if (warning && formData.get('confirm') !== `run:${jobName}`) {
+    return {
+      confirm: { label: 'Yes, run it now', value: `run:${jobName}` },
+      error: `Not started yet. ${warning}`,
+      ok: false,
+    };
+  }
+  return toResult(await triggerJobDomain(await webActionCtx(user.id), { jobName }));
 });

@@ -1,4 +1,3 @@
-import { classifyJobMutation } from '@ai-agents-observability/actions';
 import { getJobConfigsAndRecentRuns } from '@ai-agents-observability/queries/page-queries/admin';
 import {
   getJobRunHistory,
@@ -11,7 +10,6 @@ import {
   Button,
   Card,
   Cell,
-  ConfirmButton,
   EmptyState,
   PageHeader,
   Row,
@@ -48,12 +46,6 @@ function minuteOptions(current: number) {
       </option>
     ));
 }
-
-const RUN_WARNING: Record<string, string> = {
-  'evaluate-alerts': 'Check the alert rules now? New alerts are sent to every enabled channel.',
-  'sweep-retention':
-    'Run sweep-retention now? Transcripts past their retention period are deleted permanently.',
-};
 
 export const dynamic = 'force-dynamic';
 
@@ -114,10 +106,6 @@ export default async function AdminJobsPage() {
                 cfg.runRequestedAt != null && (!run || cfg.runRequestedAt > run.startedAt);
               const configurable = CONFIGURABLE_JOBS.has(cfg.jobName);
               const schedule = `${cfg.enabled}:${cfg.runHourUtc}:${cfg.runMinuteUtc}`;
-              const warning =
-                classifyJobMutation({ jobName: cfg.jobName, kind: 'trigger' }) === 2
-                  ? RUN_WARNING[cfg.jobName]
-                  : undefined;
               return (
                 <Row key={cfg.jobName}>
                   <Cell className="w-72 py-3 align-top text-xs text-text">
@@ -129,15 +117,9 @@ export default async function AdminJobsPage() {
                       {!configurable ? null : cfg.enabled ? (
                         <ActionForm action={triggerJob}>
                           <input type="hidden" name="jobName" value={cfg.jobName} />
-                          {warning ? (
-                            <ConfirmButton size="sm" variant="primary" confirmMessage={warning}>
-                              Run now
-                            </ConfirmButton>
-                          ) : (
-                            <Button size="sm" type="submit">
-                              Run now
-                            </Button>
-                          )}
+                          <Button size="sm" type="submit">
+                            Run now
+                          </Button>
                         </ActionForm>
                       ) : (
                         <span className="text-text-3">Disabled — enable to run</span>

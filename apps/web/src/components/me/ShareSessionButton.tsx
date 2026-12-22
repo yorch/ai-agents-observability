@@ -26,14 +26,13 @@ type ActiveShare = {
 
 function formatExpiry(expiresAt: Date): string {
   const ms = expiresAt.getTime() - Date.now();
-  const hours = Math.floor(ms / 3_600_000);
-  if (hours < 1) {
+  if (ms < 3_600_000) {
     return 'expires soon';
   }
-  if (hours < 24) {
-    return `${hours}h left`;
-  }
-  return `${Math.floor(hours / 24)}d left`;
+  // Rounded to the nearest unit, so a share made a moment ago reads as the period chosen. Hours up
+  // to two days, where half a day either way would matter.
+  const hours = Math.round(ms / 3_600_000);
+  return hours < 48 ? `${hours}h left` : `${Math.round(hours / 24)}d left`;
 }
 
 /** The line under a grantee: when access ends and, for a grant the owner cannot end, why it is there. */

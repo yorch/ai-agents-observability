@@ -234,6 +234,25 @@ describe('ShareSessionButton', () => {
   });
 });
 
+it('a share made a moment ago reads as the period that was chosen', () => {
+  const note = (hours: number) =>
+    shareNote({
+      expiresAt: new Date(Date.now() + hours * 3_600_000 - 5_000),
+      grantee: 'bo',
+      id: 'g',
+      ownShare: true,
+      reason: null,
+      userWide: false,
+    });
+  expect([24 * 30, 24 * 7, 36, 24, 1].map(note)).toEqual([
+    '30d left',
+    '7d left',
+    '36h left',
+    '24h left',
+    'expires soon',
+  ]);
+});
+
 it('enumLabel turns stored enum values into words', () => {
   expect(['TIMED_OUT', 'accept_edits', 'ACTIVE'].map(enumLabel)).toEqual([
     'Timed out',
