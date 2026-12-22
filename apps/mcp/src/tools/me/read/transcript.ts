@@ -1,9 +1,8 @@
 import { getSession } from '@ai-agents-observability/queries/sessions-queries';
-import { readTranscriptTurnsPage } from '@ai-agents-observability/queries/transcript-turns';
 import { meGetSessionTranscript } from '@ai-agents-observability/schemas';
-import { fitTurnsToWire } from '../../org/transcripts';
+import { readPage } from '../../org/transcripts';
 import { defineTool, McpToolError } from '../../registry';
-import { offsetOf, text } from './shared';
+import { offsetOf } from './shared';
 
 /**
  * One page of the caller's own transcript, parsed to turns.
@@ -11,7 +10,7 @@ import { offsetOf, text } from './shared';
  * Owner only: `getSession` is scoped by user id, so another user's session is `not_found`, the
  * same answer as a missing one. The stored object was redacted before it was written. The page
  * is bounded by `max_bytes` (the pipeline reserves that many bytes from the transcript rate
- * class and refunds the unused part), and every turn's text leaves through `text()`.
+ * class and refunds the unused part), and every turn's text leaves as untrusted.
  *
  * No audit row: the catalogue marks this tool `audit: none`. Reading your own transcript is not
  * a view by someone else, and the web's own-transcript route writes none either.
@@ -41,22 +40,14 @@ export const meGetSessionTranscriptTool = defineTool(meGetSessionTranscript, asy
     throw new McpToolError('internal', 'The transcript could not be read.');
   }
 
-  const page = await readTranscriptTurnsPage(stream, { maxBytes: input.max_bytes, startIndex });
-  // The query reader sizes by raw bytes; re-fit to the escaped wire size so the output cap
-  // never has to trim (and lose the cursor). The cursor resumes at the first dropped turn.
-  const wrapped = page.turns.map((t) => ({
-    at: t.at,
-    index: t.index,
-    role: t.role,
-    text: text(t.text),
-  }));
-  const { kept, resumeAt } = fitTurnsToWire(wrapped, input.max_bytes);
-  const next = resumeAt ?? page.nextIndex;
+  const { next, page } = await readPage(stream, {
+    maxBytes: input.max_bytes,
+    signal: ctx.signal,
+    startIndex,
+  });
   return {
-    bytes: page.bytes,
+    ...page,
     next_cursor: next === null ? null : await ctx.cursor.encode({ offset: next }),
     session_id: session.sessionId,
-    truncated: page.truncated || resumeAt !== null,
-    turns: kept,
   };
 });

@@ -4,7 +4,7 @@ import { scanRedactionMarkers } from '@ai-agents-observability/redaction';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
-import { downloadAndParseTranscript } from './index-transcripts';
+import { readTranscript } from '../lib/read-transcript';
 import { type JobRunDb, withJobRun } from './job-run';
 
 // jobRun + $queryRaw come from JobRunDb (the shared job scaffold); this job also
@@ -62,26 +62,23 @@ export async function runBackfillRedaction(
     // without preemption between increments.
     const processRow = async (row: BackfillRow): Promise<void> => {
       try {
-        const messages = await downloadAndParseTranscript(
-          s3,
-          bucket,
-          row.transcript_s3_key,
-          logger,
-        );
-        if (messages === null) {
+        const lines = await readTranscript(s3, bucket, row.transcript_s3_key, logger);
+        if (lines === null) {
           skipped++;
           return;
         }
 
-        // Scan the FULL serialized message, not just text blocks: the forward
-        // redaction pipeline runs `redact()` over the entire raw JSONL line, so
-        // markers can sit in tool-call inputs/results too. Each message is the
-        // whole parsed line, so re-stringifying it reproduces that surface (a
-        // text-only scan would miss those markers and under-count classes).
-        const text = messages.map((m) => JSON.stringify(m)).join(' ');
+        // Scan each whole record, not just its text: the redaction pipeline runs `redact()`
+        // over the entire raw JSONL line, so markers can sit in tool-call inputs/results too.
+        const found = new Set<string>();
+        for (const line of lines) {
+          for (const flag of scanRedactionMarkers(JSON.stringify(line.src))) {
+            found.add(flag);
+          }
+        }
         scanned++;
 
-        const flags = scanRedactionMarkers(text);
+        const flags = [...found].sort();
         if (flags.length > 0) {
           // run-kind-exempt: redaction backfill. It writes the marker-scan
           // result for a row already identified by session_id (from the

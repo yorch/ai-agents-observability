@@ -1,3 +1,7 @@
+import {
+  DEFAULT_ORG_MAX_RETENTION_DAYS,
+  DEFAULT_TRANSCRIPT_RETENTION_DAYS,
+} from '@ai-agents-observability/schemas';
 import { z } from 'zod';
 
 const WebConfigSchema = z.object({
@@ -19,11 +23,25 @@ const WebConfigSchema = z.object({
   // normalised here. Optional: web boots without an MCP deployment, and the
   // OAuth consent and approval routes answer 404 until it is set.
   mcpPublicUrl: z.url().optional(),
+  // The two retention settings belong to ingest, which enforces them. Web reads the same
+  // variables only to show admins the effective value, so a bad one must not stop it.
+  orgMaxRetentionDays: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(DEFAULT_ORG_MAX_RETENTION_DAYS)
+    .catch(DEFAULT_ORG_MAX_RETENTION_DAYS),
   s3AccessKeyId: z.string().min(1),
   s3Bucket: z.string().min(1),
   s3Endpoint: z.string().optional(),
   s3Region: z.string().default('us-east-1'),
   s3SecretAccessKey: z.string().min(1),
+  transcriptRetentionDays: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(DEFAULT_TRANSCRIPT_RETENTION_DAYS)
+    .catch(DEFAULT_TRANSCRIPT_RETENTION_DAYS),
   // Number of trusted reverse proxies in front of the web app. When set,
   // clientIp() takes the Nth-from-right entry from X-Forwarded-For (the same
   // derivation as apps/mcp). When unset or 0, XFF is ignored; clientIp() then
@@ -55,11 +73,13 @@ export function getConfig(): WebConfig {
       isProduction: process.env.NODE_ENV === 'production',
       jiraBaseUrl: process.env.NEXT_PUBLIC_JIRA_BASE_URL,
       mcpPublicUrl: process.env.MCP_PUBLIC_URL || undefined,
+      orgMaxRetentionDays: process.env.ORG_MAX_RETENTION_DAYS,
       s3AccessKeyId: process.env.S3_ACCESS_KEY_ID,
       s3Bucket: process.env.S3_BUCKET,
       s3Endpoint: process.env.S3_ENDPOINT,
       s3Region: process.env.S3_REGION,
       s3SecretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+      transcriptRetentionDays: process.env.TRANSCRIPT_RETENTION_DAYS,
       trustedProxyCount: process.env.TRUSTED_PROXY_COUNT,
       valuePerStoryPoint: process.env.VALUE_PER_STORY_POINT,
     });

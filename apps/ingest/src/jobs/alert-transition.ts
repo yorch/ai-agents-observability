@@ -11,15 +11,16 @@ export type AlertEvaluation = {
 
 /**
  * Idempotent firing/resolving transition for one rule. Records each transition
- * exactly once: a still-firing condition does not insert a second open event, and
- * a cleared condition resolves the existing open event. Kept free of any runtime
+ * exactly once: a still-firing condition does not insert a second open event, a rise
+ * from warn to critical updates the open event, and a cleared condition resolves it. A
+ * fall back to warn changes nothing, so an alert that wavers does not notify each time. Kept free of any runtime
  * Prisma import so it is unit-testable without the generated client.
  */
 export async function applyAlertTransition(
   db: Pick<PrismaClient, 'alertEvent'>,
   ruleId: string,
   evaluation: AlertEvaluation,
-): Promise<'fired' | 'resolved' | 'noop'> {
+): Promise<'escalated' | 'fired' | 'resolved' | 'noop'> {
   const open = await db.alertEvent.findFirst({ where: { resolvedAt: null, ruleId } });
 
   if (evaluation && !open) {
@@ -31,6 +32,13 @@ export async function applyAlertTransition(
       },
     });
     return 'fired';
+  }
+  if (evaluation?.severity === 'critical' && open && open.severity !== 'critical') {
+    await db.alertEvent.update({
+      data: { details: evaluation.details as Prisma.InputJsonValue, severity: 'critical' },
+      where: { id: open.id },
+    });
+    return 'escalated';
   }
   if (!evaluation && open) {
     await db.alertEvent.update({ data: { resolvedAt: new Date() }, where: { id: open.id } });

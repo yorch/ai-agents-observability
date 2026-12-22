@@ -238,6 +238,10 @@ Current files — **six**:
 - `0006_mcp_stepup_denied_burst_rule.sql` — seeds the `mcp_stepup_denied_burst` security
   alert rule (fires on per-user bursts of `MCP_STEPUP_DENIED` rows), **enabled** by default,
   threshold 3 / windowMinutes 15, `cadence_minutes` 1440 (the job is daily; nothing reads it). Same forward-only rationale as `0002`; `0005` stays closed.
+- `0009_ingest_jobs_repair.sql` — data repairs plus one column: deletes the `__empty__`
+  placeholder rows of `transcript_index`, adds `transcript_index.indexed_at` (NULL on rows
+  that predate it, so the job indexes them once more), and turns off a `send-report-digest`
+  job that still has its seeded settings.
 - `0004_audit_action_catchup.sql` — **the repair for this file's own trap.**
   Three `AuditAction` values were added by editing the squashed init migration
   *after* this schema had shipped (`HOOK_TOKEN_REVOKED` and

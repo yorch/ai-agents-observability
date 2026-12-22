@@ -94,7 +94,7 @@ export const GET = withRouteLogging('auth.callback', async (request: Request) =>
     // immediately. Best-effort: a GitHub/API failure must not block sign-in.
     try {
       const memberships = await getProvider().fetchTeams(identity);
-      await syncLoginTeams(db, userId, memberships);
+      await syncLoginTeams(db, userId, memberships, allowedOrg);
     } catch (err) {
       // non-fatal — the org-wide sync-teams cron will reconcile later
       logger.warn({ err, reqId: getRequestId(), userId }, 'auth.callback.team_sync_failed');

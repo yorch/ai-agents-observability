@@ -2,6 +2,7 @@ import type { PrismaClient } from '@ai-agents-observability/db';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runSweepAbandoned } from '../src/jobs/sweep-abandoned';
+import { fakeTransaction } from './helpers';
 
 function asDb(mock: ReturnType<typeof makeMockDb>): PrismaClient {
   return mock as unknown as PrismaClient;
@@ -30,27 +31,19 @@ function makeMockDb() {
   const sessions: MockSession[] = [];
   const jobRuns: MockJobRun[] = [];
   let jobRunIdCounter = 1n;
-  let lockAcquired = false;
 
   return {
     _jobRuns: jobRuns,
     _sessions: sessions,
     $queryRaw: vi.fn(async (query: TemplateStringsArray, ..._values: unknown[]) => {
       const sql = query.join('?');
-      if (sql.includes('pg_try_advisory_lock')) {
+      if (sql.includes('pg_try_advisory_xact_lock')) {
         // First call acquires; subsequent ones fail (simulate single-process)
-        if (!lockAcquired) {
-          lockAcquired = true;
-          return [{ pg_try_advisory_lock: true }];
-        }
-        return [{ pg_try_advisory_lock: false }];
-      }
-      if (sql.includes('pg_advisory_unlock')) {
-        lockAcquired = false;
-        return [{ pg_advisory_unlock: true }];
+        return [{ locked: true }];
       }
       return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async (args: { data: Omit<MockJobRun, 'id'> }) => {
         const id = jobRunIdCounter++;
@@ -151,7 +144,7 @@ describe('runSweepAbandoned', () => {
     // Second run: lock was released, so re-acquire
     // Simulate a concurrent lock holder by setting lockAcquired manually
     // We test this by patching $queryRaw to always return false
-    db.$queryRaw = vi.fn(async () => [{ pg_try_advisory_lock: false }]);
+    db.$queryRaw = vi.fn(async () => [{ locked: false }]);
     const runsBefore = db._jobRuns.length;
 
     await runSweepAbandoned(asDb(db));

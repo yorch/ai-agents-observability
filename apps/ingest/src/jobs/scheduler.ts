@@ -27,6 +27,7 @@ import { runRepriceEvents } from './reprice-events';
 import { runDeletions } from './run-deletions';
 import { runSendReportDigest } from './send-report-digest';
 import { runSweepAbandoned } from './sweep-abandoned';
+import { runSweepAuthTokens } from './sweep-auth-tokens';
 import { runSweepRetention } from './sweep-retention';
 import { runSweepScratch } from './sweep-scratch';
 import { runSweepStaleHosts } from './sweep-stale-hosts';
@@ -46,6 +47,8 @@ export type SchedulerDeps = {
   // SMTP config for the email alert channel (P9-002). Undefined when SMTP is not
   // configured — email alerts then fail loud rather than delivering silently.
   emailConfig?: EmailConfig;
+  /** Limits team sync to one GitHub organisation (GITHUB_ALLOWED_ORG). */
+  githubAllowedOrg?: string;
   githubSyncToken?: string;
   // Jira issue-metadata sync (env-gated like reconcile-cost) — undefined when
   // JIRA_BASE_URL / JIRA_API_TOKEN are not configured.
@@ -85,6 +88,7 @@ const ALL_KNOWN_JOBS = new Set<string>([
   'sync-teams',
   'sync-jira',
   'sweep-abandoned',
+  'sweep-auth-tokens',
   'sweep-scratch',
   'sweep-stale-hosts',
   'run-deletions',
@@ -136,14 +140,22 @@ export async function closeInterruptedRuns(
   }
 }
 
-/** Dispatch a named job using the full deps context. */
-export async function triggerJob(deps: SchedulerDeps, jobName: string): Promise<void> {
+/**
+ * Dispatch a named job using the full deps context. `scheduled` marks a run started by its
+ * `job_config` cadence rather than by a person.
+ */
+export async function triggerJob(
+  deps: SchedulerDeps,
+  jobName: string,
+  opts: { scheduled?: boolean } = {},
+): Promise<void> {
   const {
     appBaseUrl,
     billingSource,
     bucket,
     db,
     emailConfig,
+    githubAllowedOrg,
     githubSyncToken,
     jiraConfig,
     judge,
@@ -156,7 +168,7 @@ export async function triggerJob(deps: SchedulerDeps, jobName: string): Promise<
   } = deps;
   switch (jobName) {
     case 'sync-teams':
-      await runSyncTeams(db, githubSyncToken, logger);
+      await runSyncTeams(db, githubSyncToken, githubAllowedOrg, logger);
       break;
     // Gated Jira issue-metadata sync — no-ops unless Jira credentials are configured.
     case 'sync-jira':
@@ -169,11 +181,14 @@ export async function triggerJob(deps: SchedulerDeps, jobName: string): Promise<
     case 'sweep-abandoned':
       await runSweepAbandoned(db, logger);
       break;
+    case 'sweep-auth-tokens':
+      await runSweepAuthTokens(db, logger);
+      break;
     case 'sweep-stale-hosts':
       await runSweepStaleHosts(db, logger);
       break;
     case 'send-report-digest':
-      await runSendReportDigest(db, logger, appBaseUrl, emailConfig);
+      await runSendReportDigest(db, logger, appBaseUrl, emailConfig, opts);
       break;
     case 'sweep-scratch':
       await runSweepScratch(logger);
@@ -344,7 +359,7 @@ export async function triggerJob(deps: SchedulerDeps, jobName: string): Promise<
 }
 
 export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
-  const { db, githubSyncToken, logger } = deps;
+  const { db, logger } = deps;
 
   let stopping = false;
   const timers: ReturnType<typeof setInterval>[] = [];
@@ -363,7 +378,7 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
         if (stopping) {
           return;
         }
-        await triggerJob(deps, jobName).catch((err) => {
+        await triggerJob(deps, jobName, { scheduled: kind === 'scheduled' }).catch((err) => {
           logger?.error({ err, jobName }, `Scheduler: ${kind} job error`);
         });
       }
@@ -397,8 +412,9 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
           ('refresh-caggs',         true, 4, 0),
           -- P13-009: off by default. Enabling it is an operator decision taken
           -- in /admin/jobs, not a consequence of deploying.
-          ('judge-sessions',        false, 6, 30)
-          ,('send-report-digest',   true, 8, 0)
+          ('judge-sessions',        false, 6, 30),
+          -- Off by default: it posts to every alert channel. Weekly once enabled.
+          ('send-report-digest',    false, 8, 0)
         ON CONFLICT (job_name) DO NOTHING
       `;
       logger?.info('Scheduler: seeded job_config defaults');
@@ -598,7 +614,7 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
 
   every(
     60 * 60 * 1_000,
-    guarded(() => runSyncTeams(db, githubSyncToken, logger), 'sync-teams'),
+    guarded(() => triggerJob(deps, 'sync-teams'), 'sync-teams'),
   );
 
   every(
@@ -623,6 +639,11 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
   every(
     6 * 60 * 60 * 1_000,
     guarded(() => triggerJob(deps, 'run-deletions'), 'run-deletions'),
+  );
+
+  every(
+    6 * 60 * 60 * 1_000,
+    guarded(() => triggerJob(deps, 'sweep-auth-tokens'), 'sweep-auth-tokens'),
   );
 
   // Jira issue-metadata sync — gated on Jira credentials. Every 6h; the job
@@ -650,7 +671,7 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
       reconcileCostSource: deps.billingSource ? 'vendor' : 'null',
       syncJira: deps.jiraConfig !== undefined,
     },
-    'Job scheduler started (DB-poll every 60s for the job_config cadences: sweep-retention, index-transcripts, compute-effectiveness, compute-trajectory-scores, compute-subject-scores, link-turn-events, compute-cost-attribution, evaluate-alerts, judge-sessions; fixed: sync-teams 1h, sweep-abandoned 10m, sweep-scratch 1h, sweep-stale-hosts 1h, run-deletions 6h; sync-jira 6h when configured; reconcile-cost daily when enabled)',
+    'Job scheduler started (DB-poll every 60s for the job_config cadences: sweep-retention, index-transcripts, compute-effectiveness, compute-trajectory-scores, compute-subject-scores, link-turn-events, compute-cost-attribution, evaluate-alerts, judge-sessions; fixed: sync-teams 1h, sweep-abandoned 10m, sweep-scratch 1h, sweep-stale-hosts 1h, run-deletions 6h, sweep-auth-tokens 6h; sync-jira 6h when configured; reconcile-cost daily when enabled)',
   );
 
   return {

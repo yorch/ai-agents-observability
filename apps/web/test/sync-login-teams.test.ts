@@ -56,6 +56,20 @@ describe('syncLoginTeams', () => {
     expect(where.teamId).toEqual({ notIn: ['team-1'] });
   });
 
+  it('keeps teams of other organisations out when one is configured', async () => {
+    const { db, teamMemberUpdateMany } = mockDb();
+    const other = membership({ org: 'someone-else', team_github_id: 2 });
+    await syncLoginTeams(db, 'u1', [membership({ org: 'Acme' }), other], 'acme');
+    expect(db.team.upsert).toHaveBeenCalledTimes(1);
+    expect(db.team.upsert.mock.calls[0]?.[0].where).toEqual({ githubId: 1n });
+
+    // Only foreign teams left: the user has left every team here.
+    db.team.upsert.mockClear();
+    await syncLoginTeams(db, 'u1', [other], 'acme');
+    expect(db.team.upsert).not.toHaveBeenCalled();
+    expect(teamMemberUpdateMany.mock.lastCall?.[0].where.teamId).toEqual({ notIn: [] });
+  });
+
   // Regression: departure used to set `leftAt` alone. Because the upsert's update
   // branch clears `leftAt` and deliberately leaves `roleInTeam` untouched, a lead
   // who left and later rejoined as an ordinary GitHub member had team-lead

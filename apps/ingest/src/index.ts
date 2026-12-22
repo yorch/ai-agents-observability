@@ -18,7 +18,9 @@ const config = loadConfig();
 
 const logger = createLogger(config);
 
-const db = createClient(config.database_url);
+// Each running job holds one connection for its lock (jobs/job-run.ts) on top of the ones it
+// works through, so the driver default of 10 is too tight when several run at once.
+const db = createClient(config.database_url, { max: 20 });
 
 const s3 = new S3Client({
   credentials: {
@@ -153,6 +155,7 @@ const scheduler = startScheduler({
   db,
   ...(billingSource ? { billingSource } : {}),
   ...(emailConfig ? { emailConfig } : {}),
+  ...(config.github_allowed_org ? { githubAllowedOrg: config.github_allowed_org } : {}),
   ...(config.github_sync_token ? { githubSyncToken: config.github_sync_token } : {}),
   ...(jiraConfig ? { jiraConfig } : {}),
   ...(judge ? { judge } : {}),

@@ -18,6 +18,7 @@ import {
   linkageForSession,
   TOOL_USE_IDS_METADATA_KEY,
 } from '../src/lib/turn-linkage';
+import { fakeTransaction } from './helpers';
 
 const SESSION = '00000000-0000-4000-8000-00000000a001';
 const OTHER_SESSION = '00000000-0000-4000-8000-00000000a002';
@@ -168,11 +169,8 @@ function makeDb(
     $queryRaw: vi.fn(async (arg: unknown) => {
       const text = sqlText(arg);
       executed.push(text);
-      if (text.includes('pg_try_advisory_lock')) {
-        return [{ pg_try_advisory_lock: true }];
-      }
-      if (text.includes('pg_advisory_unlock')) {
-        return [{ pg_advisory_unlock: true }];
+      if (text.includes('pg_try_advisory_xact_lock')) {
+        return [{ locked: true }];
       }
       if (text.includes('timescaledb_information.chunks')) {
         return [
@@ -199,6 +197,7 @@ function makeDb(
       }
       return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async () => ({ id: 1n })),
       update: vi.fn(async () => ({})),

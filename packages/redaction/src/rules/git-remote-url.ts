@@ -8,7 +8,7 @@ import type { RedactionRule } from './types';
 // `[` / `]` exclusions below then stop this rule from re-matching (and
 // clobbering) that `[REDACTED:…]` marker. Only the userinfo is redacted —
 // scheme, host, and path are preserved so the remote stays identifiable.
-const RE = /\b(https?:\/\/)[^/\s:@[\]]+(?::[^/\s@[\]]+)?@/gi;
+const RE = /\b(https?:\/\/)[^/\s:@"\\[\]]+(?::[^/\s@"\\[\]]+)?@/gi;
 
 export const gitRemoteUrlRule: RedactionRule = {
   apply(text) {

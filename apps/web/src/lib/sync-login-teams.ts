@@ -14,7 +14,8 @@ import type { PrismaClient } from '@ai-agents-observability/db';
 export async function syncLoginTeams(
   db: PrismaClient,
   userId: string,
-  memberships: TeamMembership[],
+  allMemberships: TeamMembership[],
+  allowedOrg?: string,
 ): Promise<void> {
   // An empty membership list is ambiguous: the user may genuinely be on no
   // teams, but it also results from a token-less provider (e.g. NoopProvider in
@@ -22,9 +23,16 @@ export async function syncLoginTeams(
   // authoritative would soft-delete every membership and lock the user out of
   // /team/*, so bail before any destructive reconciliation — org-wide departure
   // handling is owned by the sync-teams cron.
-  if (memberships.length === 0) {
+  if (allMemberships.length === 0) {
     return;
   }
+
+  // With a single-org gate, teams of the user's other organisations are none of ours: storing
+  // them would show their names to colleagues here. A list with nothing left is not ambiguous
+  // like an empty one, so departures are still reconciled.
+  const memberships = allowedOrg
+    ? allMemberships.filter((m) => m.org.toLowerCase() === allowedOrg.toLowerCase())
+    : allMemberships;
 
   const now = new Date();
   const teamIds: string[] = [];
@@ -69,7 +77,7 @@ export async function syncLoginTeams(
   }
 
   // Reconcile departures: soft-delete this user's active memberships for teams
-  // we did NOT just observe. `teamIds` is non-empty here, so `notIn` is safe.
+  // we did NOT just observe.
   //
   // The role is cleared alongside `leftAt`, and that pairing is load-bearing.
   // The upsert above deliberately does not touch `roleInTeam` on rejoin (see the

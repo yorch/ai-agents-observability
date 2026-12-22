@@ -194,6 +194,14 @@ describe.skipIf(!RUN_DB_TESTS)('runRepriceEvents (against a real Timescale)', ()
     }
   });
 
+  it('a rerun repairs a session total that an earlier apply left behind', async () => {
+    await prisma.session.update({ data: { totalCostUsd: 999 }, where: { sessionId } });
+    await runRepriceEvents(prisma as unknown as RepriceDb, registry, { apply: true, logger });
+    expectNoJobErrors();
+    const session = await prisma.session.findUnique({ where: { sessionId } });
+    expect(Number(session?.totalCostUsd)).toBeCloseTo(2 * EXPECTED, 6);
+  });
+
   it('leaves a model with no price row alone, and reports it', async () => {
     const empty: PriceTableRegistry = {
       forAgentParam: () => ({ generated_at: TABLE.generated_at, prices: {}, version: 'empty' }),

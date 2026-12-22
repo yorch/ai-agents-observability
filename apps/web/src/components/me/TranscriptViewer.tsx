@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CaretRightIcon } from '@/components/icons';
 import { TranscriptStatsBar } from '@/components/me/TranscriptStatsBar';
 import {
@@ -13,7 +13,12 @@ import { cx } from '@/components/ui/cx';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Field';
 import { Segmented, SegmentedButton } from '@/components/ui/Segmented';
-import { computeStats, type ParsedLine, parseTranscriptLine } from '@/lib/transcript-parser';
+import {
+  computeStats,
+  createLineSplitter,
+  createTranscriptParser,
+  type ParsedLine,
+} from '@/lib/transcript-parser';
 
 // ── Legacy types for raw mode rendering ──────────────────────────────────────
 
@@ -265,20 +270,19 @@ export function TranscriptViewer({
   // Bumped by Retry to re-run the fetch effect.
   const [attempt, setAttempt] = useState(0);
 
-  const toolNameMapRef = useRef<Map<string, string>>(new Map());
-
   const url = apiUrl ?? `/api/me/transcripts/${sessionId}`;
 
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    toolNameMapRef.current = new Map();
     setParsedLines([]);
     setLoading(true);
     setError(null);
     setErrorStatus(null);
     setVisibleCount(WINDOW_STEP);
 
+    const parser = createTranscriptParser();
+    const splitter = createLineSplitter();
     (async () => {
       try {
         const res = await fetch(url, { signal: controller.signal });
@@ -289,19 +293,14 @@ export function TranscriptViewer({
         if (!reader) {
           const text = await res.text();
           if (!cancelled) {
-            const lines = text
-              .trim()
-              .split('\n')
-              .filter(Boolean)
-              .map((l) => parseTranscriptLine(l, toolNameMapRef.current));
-            setParsedLines(lines);
+            const lines = text.split('\n').flatMap((l) => parser.line(l));
+            setParsedLines([...lines, ...parser.end()]);
             setLoading(false);
           }
           return;
         }
 
         const decoder = new TextDecoder();
-        let buf = '';
         let pending: ParsedLine[] = [];
         const flush = () => {
           if (pending.length > 0) {
@@ -319,24 +318,17 @@ export function TranscriptViewer({
           if (done) {
             break;
           }
-          buf += decoder.decode(value, { stream: true });
-          let nl = buf.indexOf('\n');
-          while (nl !== -1) {
-            const raw = buf.slice(0, nl);
-            buf = buf.slice(nl + 1);
-            if (raw.trim()) {
-              pending.push(parseTranscriptLine(raw, toolNameMapRef.current));
-            }
-            nl = buf.indexOf('\n');
+          for (const raw of splitter.push(decoder.decode(value, { stream: true }))) {
+            pending.push(...parser.line(raw));
           }
           if (pending.length >= 200) {
             flush();
           }
         }
-        buf += decoder.decode();
-        if (buf.trim()) {
-          pending.push(parseTranscriptLine(buf, toolNameMapRef.current));
+        for (const raw of [...splitter.push(decoder.decode()), ...splitter.end()]) {
+          pending.push(...parser.line(raw));
         }
+        pending.push(...parser.end());
         flush();
         if (!cancelled) {
           setLoading(false);
@@ -361,7 +353,10 @@ export function TranscriptViewer({
 
   const modeFiltered = useMemo(
     () =>
-      viewMode === 'conversation' ? parsedLines.filter((l) => l.kind !== 'metadata') : parsedLines,
+      viewMode === 'conversation'
+        ? parsedLines.filter((l) => l.kind !== 'metadata')
+        : // One record can stand for a call and its result; the raw view shows records.
+          parsedLines.filter((l, i) => l.src !== parsedLines[i - 1]?.src),
     [parsedLines, viewMode],
   );
 

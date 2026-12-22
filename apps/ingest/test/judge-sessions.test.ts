@@ -13,6 +13,7 @@ import {
 } from '../src/jobs/judge-sessions';
 import { AnthropicJudgeClient, type JudgeModelClient } from '../src/lib/judge-client';
 import { judgeRationaleKey, purgeJudgeRationales } from '../src/lib/judge-rationales';
+import { fakeTransaction } from './helpers';
 
 /**
  * The guardrails are the acceptance criteria of P13-009, so they are what this
@@ -128,11 +129,8 @@ function makeMockDb(sessions: SessionFixture[], hooks: { onSelect?: () => void }
     $queryRaw: vi.fn(async (arg0: unknown) => {
       const { text, values } = introspect(arg0);
 
-      if (text.includes('pg_try_advisory_lock')) {
-        return [{ pg_try_advisory_lock: true }];
-      }
-      if (text.includes('pg_advisory_unlock')) {
-        return [{ pg_advisory_unlock: true }];
+      if (text.includes('pg_try_advisory_xact_lock')) {
+        return [{ locked: true }];
       }
 
       // Fetch-time re-check (matched first: its SQL also contains "FROM
@@ -168,7 +166,7 @@ function makeMockDb(sessions: SessionFixture[], hooks: { onSelect?: () => void }
 
       return [];
     }),
-    $transaction: vi.fn(async (statements: Promise<unknown>[]) => Promise.all(statements)),
+    $transaction: vi.fn(fakeTransaction),
     auditLog: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => {
         if (auditShouldFail) {

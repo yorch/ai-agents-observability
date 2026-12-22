@@ -13,6 +13,7 @@ const ANTHROPIC_VERSION = '2023-06-01';
 // collects the whole month regardless, so there's no reason to risk a value the
 // API might reject.
 const MAX_PAGES = 40;
+const BILLING_TIMEOUT_MS = 30_000;
 
 export type AnthropicBillingConfig = {
   // Admin API key, `sk-ant-admin...` (sent as x-api-key).
@@ -99,6 +100,7 @@ export class AnthropicBillingSource implements BillingSource {
           'anthropic-version': ANTHROPIC_VERSION,
           'x-api-key': this.adminKey,
         },
+        signal: AbortSignal.timeout(BILLING_TIMEOUT_MS),
       });
       if (!res.ok) {
         const body = await res.text().catch(() => '');

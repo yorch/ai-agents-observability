@@ -52,6 +52,7 @@
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/github": "workspace:*",
         "@ai-agents-observability/oauth": "workspace:*",
+        "@ai-agents-observability/queries": "workspace:*",
         "@ai-agents-observability/redaction": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
         "@aws-sdk/client-s3": "catalog:",

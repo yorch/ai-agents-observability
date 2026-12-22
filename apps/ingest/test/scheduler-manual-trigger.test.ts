@@ -2,6 +2,7 @@ import type { PrismaClient } from '@ai-agents-observability/db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startScheduler } from '../src/jobs/scheduler';
+import { fakeTransaction } from './helpers';
 
 /**
  * The scheduler's manual-trigger path, which had no test at all.
@@ -30,7 +31,8 @@ function makeDeps(configs: Array<Record<string, unknown>>) {
 
   const db = {
     $executeRaw: vi.fn(async () => 0),
-    $queryRaw: vi.fn(async () => [{ pg_try_advisory_lock: true }]),
+    $queryRaw: vi.fn(async () => [{ locked: true }]),
+    $transaction: vi.fn(fakeTransaction),
     jobConfig: {
       findMany: vi.fn(async () => configs),
       update: jobConfigUpdate,

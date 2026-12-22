@@ -43,7 +43,10 @@ the seed.
   cannot be read (callers fail closed).
 - **Pure helpers**: `pagination.ts`, `time.ts`, `stats.ts`, `scores.ts`,
   `effectiveness.ts`, `visibility.ts`, `grant-policy.ts`, `attribution-coverage.ts`,
-  `transcript-parser.ts`, `transcript-turns.ts`.
+  `transcript-parser.ts`, `transcript-turns.ts`. The parser is the only one: the web viewer,
+  the MCP transcript tools and the ingest jobs all use it, and it recognises every agent by
+  the shape of the record. A turn's index is `transcript_index.message_idx`, so changing how
+  many lines a record parses into needs a re-index.
 - **Transcript storage read**: `src/s3.ts` (`getS3Client`, `streamTranscript`). The S3
   config is an argument, not read from the environment.
 - **Price source seam** (`src/price-source.ts`): `setPriceSource` / the price-table

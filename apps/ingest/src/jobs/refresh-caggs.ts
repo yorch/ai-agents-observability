@@ -3,10 +3,10 @@ import type { Logger } from 'pino';
 
 import { type JobRunDb, withJobRun } from './job-run';
 
-// withJobRun's surface plus the raw path the CALL goes through. Deliberately
-// NOT JobRawDb: this job must never see `$transaction`, because
-// `refresh_continuous_aggregate` does its own transaction control and errors
-// out if it is called inside one.
+// withJobRun's surface plus the raw path the CALL goes through. The CALL must run on the
+// plain client, never inside `$transaction`: `refresh_continuous_aggregate` does its own
+// transaction control and errors out if it is called inside one. (The transaction that
+// withJobRun holds for its lock is on another connection.)
 export type RefreshCaggsDb = JobRunDb & {
   $executeRawUnsafe: PrismaClient['$executeRawUnsafe'];
 };

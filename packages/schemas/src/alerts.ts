@@ -21,12 +21,77 @@ export type AlertRuleType =
 
 export type AlertSeverity = 'warn' | 'critical';
 
-// Spend-spike: compare the recent window's spend to the prior baseline window's
-// daily stddev. Fire above WARN sigma, escalate to critical above CRITICAL sigma.
+// Spend-spike: compare the recent window's average day with the prior baseline window's
+// days. Fire above WARN sigma, escalate to critical above CRITICAL sigma.
 export const SPEND_SPIKE_WINDOW_DAYS = 7;
 export const SPEND_SPIKE_BASELINE_DAYS = 14;
 export const SPEND_SPIKE_WARN_SIGMA = 2;
 export const SPEND_SPIKE_CRITICAL_SIGMA = 3;
+/** Baseline days needed after the first day with any spend; fewer say nothing about "usual". */
+export const SPEND_SPIKE_MIN_BASELINE_DAYS = 7;
+
+export type SpendSpike = {
+  /** Mean spend per baseline day. */
+  avgCost: number;
+  /** Mean spend per day in the recent window. */
+  currentCost: number;
+  severity: AlertSeverity;
+  sigma: number;
+  stddev: number;
+};
+
+/** First UTC day (inclusive) and end (exclusive) of the days {@link detectSpendSpike} reads. */
+export function spendSpikeRange(now: Date): { end: Date; start: Date } {
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const days = SPEND_SPIKE_WINDOW_DAYS + SPEND_SPIKE_BASELINE_DAYS;
+  return { end, start: new Date(end.getTime() - days * 86_400_000) };
+}
+
+/**
+ * The org spend-spike decision, shared by the alert and the dashboard banner. Both sides are
+ * per day: comparing the window's total with a baseline day fires on perfectly steady spend.
+ *
+ * `daily` holds spend per UTC day (`YYYY-MM-DD`) in {@link spendSpikeRange}. Only complete days
+ * count, so today's partial spend cannot hide a rise. A day without a row spent nothing, except
+ * before the first day with spend, which is when recording started.
+ */
+export function detectSpendSpike(
+  daily: ReadonlyArray<{ cost: number; day: string }>,
+  now: Date,
+): SpendSpike | null {
+  const { start } = spendSpikeRange(now);
+  const costs = new Map(daily.map((d) => [d.day, d.cost]));
+  const series = Array.from(
+    { length: SPEND_SPIKE_WINDOW_DAYS + SPEND_SPIKE_BASELINE_DAYS },
+    (_, i) => costs.get(new Date(start.getTime() + i * 86_400_000).toISOString().slice(0, 10)) ?? 0,
+  );
+  const window = series.slice(SPEND_SPIKE_BASELINE_DAYS);
+  const first = series.findIndex((cost) => cost > 0);
+  const baseline = first === -1 ? [] : series.slice(first, SPEND_SPIKE_BASELINE_DAYS);
+  if (baseline.length < SPEND_SPIKE_MIN_BASELINE_DAYS) {
+    return null;
+  }
+  const mean = (xs: number[]) => xs.reduce((sum, x) => sum + x, 0) / xs.length;
+  const avgCost = mean(baseline);
+  const currentCost = mean(window);
+  const stddev = Math.sqrt(
+    baseline.reduce((sum, x) => sum + (x - avgCost) ** 2, 0) / (baseline.length - 1),
+  );
+  if (avgCost <= 0 || stddev <= 0) {
+    return null;
+  }
+  const sigma = (currentCost - avgCost) / stddev;
+  if (sigma <= SPEND_SPIKE_WARN_SIGMA) {
+    return null;
+  }
+  return {
+    avgCost,
+    currentCost,
+    severity: sigma > SPEND_SPIKE_CRITICAL_SIGMA ? 'critical' : 'warn',
+    sigma,
+    stddev,
+  };
+}
 
 // High-error-rate: tool errors / tool calls over the recent window, only once a
 // minimum call volume is reached (avoids noise on tiny samples). Its own window

@@ -14,11 +14,11 @@ describe('orphan sweep', () => {
     });
     store.objects.set('transcripts/fresh', { body: new Uint8Array(), lastModified: minutesAgo(1) });
     const jobRun = { create: vi.fn(async () => ({ id: 1n })), update: vi.fn(async () => ({})) };
+    const lock = { $queryRaw: vi.fn(async () => [{ locked: true }]) };
     const db = {
-      $queryRaw: vi
-        .fn()
-        .mockResolvedValueOnce([{ pg_try_advisory_lock: true }])
-        .mockResolvedValue([]),
+      $executeRaw: vi.fn(async () => 0),
+      $queryRaw: vi.fn(async () => []),
+      $transaction: async (fn: (tx: typeof lock) => Promise<void>) => fn(lock),
       jobRun,
       session: { findMany: vi.fn(async () => []) },
     };

@@ -15,6 +15,7 @@ import {
   savePendingErasure,
 } from '../lib/pending-erasure';
 import { deleteObjects, type S3Deps, type SseRequest } from '../lib/s3';
+import { withJobRun } from './job-run';
 import { refreshCaggs } from './refresh-caggs';
 
 /** The request stays queued; the next run erases the user once another admin exists. */
@@ -175,7 +176,7 @@ async function finishErasures(db: PrismaClient, s3: S3Deps, logger?: Logger): Pr
  * One failing request does not stop the others, but any failure marks the run `error`:
  * docs/slos.md treats every failure of this job as a P1.
  *
- * Uses pg advisory lock to prevent concurrent runs.
+ * `withJobRun` prevents concurrent runs.
  */
 export async function runDeletions(
   db: PrismaClient,
@@ -185,25 +186,9 @@ export async function runDeletions(
   sse?: SseRequest,
 ): Promise<void> {
   const jobName = 'run-deletions';
-  const startedAt = new Date();
   const s3Deps: S3Deps = { bucket, client: s3 };
 
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await db.jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     // Nothing stops a user asking twice, and the second row goes with the user.
     const pending = await db.deletionRequest.findMany({
       distinct: ['userId'],
@@ -233,24 +218,6 @@ export async function runDeletions(
       throw new Error(failures.join('; '));
     }
 
-    await db.jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
     logger?.info({ deleted, jobName, total: pending.length }, 'Deletion job complete');
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Deletion job failed');
-    if (jobRunId !== undefined) {
-      await db.jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }

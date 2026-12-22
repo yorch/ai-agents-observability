@@ -1,4 +1,3 @@
-import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import {
   classifySessionShape,
@@ -168,23 +167,7 @@ async function processEffectivenessBatch(
  */
 export async function runComputeEffectiveness(db: DbWithRaw, logger?: Logger): Promise<void> {
   const jobName = 'compute-effectiveness';
-  const startedAt = new Date();
-
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await (db as Pick<PrismaClient, 'jobRun'>).jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     let cursor = NIL_UUID;
     let total = 0;
     let updated = 0;
@@ -226,26 +209,8 @@ export async function runComputeEffectiveness(db: DbWithRaw, logger?: Logger): P
       cursor = last.session_id;
     }
 
-    await (db as Pick<PrismaClient, 'jobRun'>).jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
     logger?.info({ jobName, total, updated }, 'Effectiveness computation complete');
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Effectiveness computation failed');
-    if (jobRunId !== undefined) {
-      await (db as Pick<PrismaClient, 'jobRun'>).jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }
 
 /**
@@ -339,23 +304,7 @@ export async function runComputeEffectivenessBackfill(
   batchSize: number = BACKFILL_BATCH_SIZE,
 ): Promise<void> {
   const jobName = 'compute-effectiveness-backfill';
-  const startedAt = new Date();
-
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await (db as Pick<PrismaClient, 'jobRun'>).jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     let cursor = NIL_UUID;
     let totalUpdated = 0;
     let batches = 0;
@@ -388,24 +337,6 @@ export async function runComputeEffectivenessBackfill(
       cursor = last.session_id;
     }
 
-    await (db as Pick<PrismaClient, 'jobRun'>).jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
     logger?.info({ batches, jobName, updated: totalUpdated }, 'Effectiveness backfill complete');
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Effectiveness backfill failed');
-    if (jobRunId !== undefined) {
-      await (db as Pick<PrismaClient, 'jobRun'>).jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }

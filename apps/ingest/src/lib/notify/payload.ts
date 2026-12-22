@@ -86,7 +86,7 @@ function teamSpendSpikeList(details: Record<string, unknown>): string {
 function describe(ruleType: string, details: Record<string, unknown>): string {
   switch (ruleType) {
     case 'spend_spike':
-      return `Org spend spiked ${num(details, 'sigma').toFixed(1)}σ above the ${num(details, 'windowDays')}-day baseline ($${num(details, 'currentCost').toFixed(2)} vs $${num(details, 'avgCost').toFixed(2)}/period avg).`;
+      return `Org spend averaged $${num(details, 'currentCost').toFixed(2)}/day over the last ${num(details, 'windowDays')} days, ${num(details, 'sigma').toFixed(1)}σ above the usual $${num(details, 'avgCost').toFixed(2)}/day.`;
     case 'high_error_rate':
       return `Tool error rate is ${(num(details, 'errorRate') * 100).toFixed(1)}% (${num(details, 'errors')} errors / ${num(details, 'calls')} calls).`;
     case 'unknown_model_surge':
