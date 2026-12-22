@@ -2,6 +2,19 @@
 
 import { type DbOrTx, inTx, type Tx, writeAudit } from './db';
 
+/** Marks a single access token revoked on its own; it does not revoke the family. */
+export const ACCESS_REVOKED_REASON = 'access_revoked';
+
+/**
+ * Rows that mean "the whole family is revoked". A row revoked with NO reason still counts
+ * (a future revokedAt-only writer must not silently stop killing the family): SQL's NOT IN
+ * would drop NULLs, so say so explicitly.
+ */
+export const FAMILY_REVOKED_WHERE = {
+  OR: [{ revokedReason: null }, { revokedReason: { notIn: [ACCESS_REVOKED_REASON] } }],
+  revokedAt: { not: null },
+};
+
 /** Revoke every row (refresh and access) of one family. Returns rows changed. */
 export async function revokeFamilyRows(
   tx: Tx,
@@ -120,6 +133,14 @@ export async function revokeFamily(
     if (!owned) {
       return false;
     }
+    // Wait for an in-flight refresh of this client: it holds the consent row until it
+    // commits (tokens.ts `assertUserAndConsentActive`). The updates below then see the row
+    // it minted; otherwise that row would stay unrevoked, count as another live family, and
+    // keep the consent. Consent before tokens, the same lock order as every mint.
+    await tx.$queryRaw`
+      SELECT 1 FROM oauth_consents
+       WHERE user_id = ${input.userId}::uuid AND client_id = ${owned.clientId}::uuid
+         FOR NO KEY UPDATE`;
     await revokeFamilyRows(tx, input.familyId, input.reason ?? 'user_revoked', now);
     // The last live family of a client takes the stored consent with it, so the client
     // does not keep a pre-ticked consent the user believes they removed. Other live
@@ -158,16 +179,31 @@ export type ActiveFamily = {
   lastUsedAt: Date | null;
 };
 
-/** Live refresh families for the Connections page: unrevoked, unexpired, newest first. */
+/**
+ * Live refresh families for the Connections page: unrevoked, unexpired, newest first. A
+ * family with ANY family-level revoked row is dead to `verifyAccessToken` and to refresh
+ * (`isFamilyRevoked`), so it is not listed, even if one of its rows escaped the revocation.
+ */
 export async function listActiveFamilies(
   db: DbOrTx,
   userId: string,
   now: Date = new Date(),
 ): Promise<ActiveFamily[]> {
-  const rows = await db.oAuthToken.findMany({
+  const candidates = await db.oAuthToken.findMany({
     orderBy: { issuedAt: 'desc' },
     where: { expiresAt: { gt: now }, kind: 'REFRESH', revokedAt: null, usedAt: null, userId },
   });
+  const dead = candidates.length
+    ? await db.oAuthToken.findMany({
+        select: { familyId: true },
+        where: {
+          familyId: { in: [...new Set(candidates.map((r) => r.familyId))] },
+          ...FAMILY_REVOKED_WHERE,
+        },
+      })
+    : [];
+  const deadIds = new Set(dead.map((r) => r.familyId));
+  const rows = candidates.filter((r) => !deadIds.has(r.familyId));
   // Refresh rows never record use; the signal is on the family's access rows.
   const used = rows.length
     ? await db.oAuthToken.findMany({

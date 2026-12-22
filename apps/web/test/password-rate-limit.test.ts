@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   issueRefreshToken: vi.fn(),
   requestId: '917ae065-bc20-4c85-8fe1-028bcb440839',
   setAuthCookies: vi.fn(),
-  userFindUnique: vi.fn(),
+  userFindMany: vi.fn(),
   userUpdate: vi.fn(),
   verifyPassword: vi.fn(),
 }));
@@ -16,15 +16,6 @@ vi.mock('@ai-agents-observability/auth', () => ({
   issueAccessToken: mocks.issueAccessToken,
   issueRefreshToken: mocks.issueRefreshToken,
   verifyPassword: mocks.verifyPassword,
-}));
-
-vi.mock('@ai-agents-observability/db', () => ({
-  createClient: vi.fn(() => ({})),
-  Prisma: {
-    empty: { strings: [''], values: [] },
-    sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values }),
-  },
-  withInteractiveOnly: <T>(c: T): T => c,
 }));
 
 vi.mock('next/headers', () => ({
@@ -48,7 +39,7 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/prisma', () => ({
   getPrisma: () => ({
     user: {
-      findUnique: mocks.userFindUnique,
+      findMany: mocks.userFindMany,
       update: mocks.userUpdate,
     },
   }),
@@ -68,60 +59,16 @@ vi.mock('@/lib/session-cookie', () => ({
   setAuthCookies: mocks.setAuthCookies,
 }));
 
-// Real in-process rate limiter — state is cleared in beforeEach via __clearAll.
-vi.mock('@/lib/login-rate-limit', () => {
-  const failures = new Map<string, { count: number; firstTs: number }>();
-  const WINDOW_MS = 15 * 60 * 1_000;
-  const MAX_FAILURES = 5;
-  const MAX_TRACKED = 10_000;
-  function evictStale(): void {
-    const cutoff = Date.now() - WINDOW_MS;
-    for (const [key, entry] of failures) {
-      if (entry.firstTs < cutoff) {
-        failures.delete(key);
-      }
-    }
-  }
-  function rateKey(ip: string | null, email: string): string {
-    return `${ip ?? 'unknown'}:${email.toLowerCase()}`;
-  }
-  return {
-    __clearAll: (): void => {
-      failures.clear();
-    },
-    checkLoginRateLimit: (ip: string | null, email: string): number | null => {
-      evictStale();
-      if (failures.size >= MAX_TRACKED) {
-        evictStale();
-      }
-      const entry = failures.get(rateKey(ip, email));
-      if (entry && entry.count >= MAX_FAILURES) {
-        return Math.ceil((entry.firstTs + WINDOW_MS - Date.now()) / 1_000);
-      }
-      return null;
-    },
-    recordLoginFailure: (ip: string | null, email: string): void => {
-      const key = rateKey(ip, email);
-      const entry = failures.get(key);
-      if (entry) {
-        entry.count += 1;
-      } else {
-        failures.set(key, { count: 1, firstTs: Date.now() });
-      }
-    },
-    resetLoginRateLimit: (ip: string | null, email: string): void => {
-      failures.delete(rateKey(ip, email));
-    },
-  };
-});
-
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const EMAIL = 'user@example.com';
 const PASSWORD = 'correct-horse-battery-staple';
 
 function makeRequest(ip: string, email: string = EMAIL, password: string = PASSWORD): Request {
-  const headers = new Headers();
+  const headers = new Headers({
+    'content-type': 'application/json',
+    'sec-fetch-site': 'same-origin',
+  });
   if (ip) {
     headers.set('x-forwarded-for', ip);
   }
@@ -155,7 +102,9 @@ beforeEach(async () => {
   __clearAll();
 
   // Default mocks: valid user, password verifies, token issuance succeeds.
-  mocks.userFindUnique.mockResolvedValue(VALID_USER);
+  mocks.userFindMany.mockImplementation(async ({ where }) => [
+    { ...VALID_USER, email: where.email.equals },
+  ]);
   mocks.userUpdate.mockResolvedValue(VALID_USER);
   mocks.ensureVisibilityPolicy.mockResolvedValue(undefined);
   mocks.verifyPassword.mockResolvedValue(true);
@@ -170,7 +119,9 @@ describe('password login rate limiting', () => {
   it('allows 5 failed attempts then returns 429 on the 6th', async () => {
     // Simulate invalid credentials for every attempt.
     mocks.verifyPassword.mockResolvedValue(false);
-    mocks.userFindUnique.mockResolvedValue(VALID_USER);
+    mocks.userFindMany.mockImplementation(async ({ where }) => [
+      { ...VALID_USER, email: where.email.equals },
+    ]);
 
     const { POST } = await import('../src/app/api/auth/password/route.js');
 
@@ -243,5 +194,104 @@ describe('password login rate limiting', () => {
     // A different email from the same IP should still be able to attempt.
     const res = await POST(makeRequest('1.2.3.4', 'other@example.com'));
     expect(res.status).toBe(401);
+  });
+
+  // Checked before the password and counted after it, the limit let a parallel burst through whole.
+  it('answers at most 5 of a parallel burst', async () => {
+    mocks.verifyPassword.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return false;
+    });
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const burst = await Promise.all(Array.from({ length: 30 }, () => POST(makeRequest('1.2.3.4'))));
+    expect(burst.filter((r) => r.status === 401)).toHaveLength(5);
+    expect(burst.filter((r) => r.status === 429)).toHaveLength(25);
+    expect(mocks.verifyPassword).toHaveBeenCalledTimes(5);
+  });
+
+  it('runs at most 4 password checks at once and turns the overflow away uncounted', async () => {
+    let running = 0;
+    let peak = 0;
+    mocks.verifyPassword.mockImplementation(async () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return false;
+    });
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const burst = await Promise.all(
+      Array.from({ length: 50 }, (_, i) => POST(makeRequest(`10.0.0.${i}`, `u${i}@example.com`))),
+    );
+    expect(peak).toBe(4);
+    const busy = burst.filter((r) => r.status === 503);
+    expect(busy).toHaveLength(50 - 4 - 32);
+    expect(busy[0]?.headers.get('Retry-After')).toBe('2');
+    // The queue drains: a later attempt is served.
+    expect((await POST(makeRequest('10.0.0.49', 'u49@example.com'))).status).toBe(401);
+  });
+
+  it('does not count an attempt that failed for another reason', async () => {
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    mocks.userFindMany.mockRejectedValue(new Error('db down'));
+    for (let i = 0; i < 8; i++) {
+      await expect(POST(makeRequest('1.2.3.4'))).rejects.toThrow('db down');
+    }
+  });
+
+  it('limits one account to 20 failures from rotating addresses, in any letter case', async () => {
+    mocks.verifyPassword.mockResolvedValue(false);
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    for (let i = 0; i < 20; i++) {
+      const email = i % 2 ? 'user@example.com' : 'User@Example.com';
+      expect((await POST(makeRequest(`10.0.0.${i}`, email))).status).toBe(401);
+    }
+    expect((await POST(makeRequest('10.0.1.1'))).status).toBe(429);
+  });
+
+  // One client changing the email on every request used to fill every slot and the whole queue.
+  it('lets one address hold at most 8 attempts, so others can still sign in', async () => {
+    mocks.verifyPassword.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return false;
+    });
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const flood = Array.from({ length: 60 }, (_, i) =>
+      // Every address of one IPv6 /64 is the same client.
+      POST(makeRequest(`2001:db8:1:2::${i + 1}`, `u${i}@example.com`)),
+    );
+    const colleague = POST(makeRequest('10.0.0.1', 'colleague@example.com'));
+    const burst = await Promise.all(flood);
+    expect(burst.filter((r) => r.status === 401)).toHaveLength(8);
+    expect(burst.filter((r) => r.status === 429)).toHaveLength(52);
+    expect((await colleague).status).toBe(401);
+    // The slots are given back.
+    expect((await POST(makeRequest('2001:db8:1:2::1', 'again@example.com'))).status).toBe(401);
+  });
+
+  it('limits one address to 100 failures across accounts, which a success does not clear', async () => {
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const attempt = (i: number) => POST(makeRequest('1.2.3.4', `u${i}@example.com`));
+    mocks.verifyPassword.mockResolvedValue(false);
+    for (let i = 0; i < 99; i++) {
+      expect((await attempt(i)).status).toBe(401);
+    }
+    mocks.verifyPassword.mockResolvedValue(true);
+    expect((await POST(makeRequest('1.2.3.4', 'own@example.com'))).status).toBe(200);
+    mocks.verifyPassword.mockResolvedValue(false);
+    expect((await attempt(99)).status).toBe(401);
+    expect((await attempt(100)).status).toBe(429);
+    expect((await POST(makeRequest('5.6.7.8', 'u100@example.com'))).status).toBe(401);
+  });
+
+  it('refuses a cross-site or non-JSON sign-in before looking at the credentials', async () => {
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const cross = makeRequest('1.2.3.4');
+    cross.headers.set('sec-fetch-site', 'cross-site');
+    expect((await POST(cross)).status).toBe(403);
+    const form = makeRequest('1.2.3.4');
+    form.headers.set('content-type', 'text/plain');
+    expect((await POST(form)).status).toBe(415);
+    expect(mocks.userFindMany).not.toHaveBeenCalled();
   });
 });

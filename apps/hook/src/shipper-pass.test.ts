@@ -64,6 +64,9 @@ function serve(statusFor: (id: string, requestNumber: number) => number): string
   server = Bun.serve({
     fetch(req) {
       const id = new URL(req.url).pathname.split('/').pop() ?? '';
+      if (id === 'health' || id === 'readyz') {
+        return new Response('ok');
+      }
       seen.push(id);
       const status = statusFor(id, seen.length);
       return new Response('{}', { status });
@@ -134,6 +137,68 @@ describe('the persisted retry time', () => {
   });
 });
 
+describe('an answer that says nothing about the transcript', () => {
+  const answers: [string, () => Response][] = [
+    ['502 from a proxy', () => new Response('<html>', { status: 502 })],
+    ['503 (storage down, or a restart)', () => new Response('{}', { status: 503 })],
+    ['405 from another server', () => new Response('<html>', { status: 405 })],
+    ['a redirect to a login page', () => Response.redirect('/login', 302)],
+    ['an HTML 200', () => new Response('<html>sign in</html>')],
+  ];
+  for (const [name, answer] of answers) {
+    it(`keeps the marker, with no attempt counted: ${name}`, async () => {
+      mark(A);
+      let login = 0;
+      server = Bun.serve({
+        fetch(req) {
+          const { pathname } = new URL(req.url);
+          if (pathname === '/login') {
+            login += 1;
+            return new Response('<html>sign in</html>');
+          }
+          return pathname === '/health' ? new Response('ok') : answer();
+        },
+        port: 0,
+      });
+      setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
+      for (let sweep = 0; sweep < 12; sweep++) {
+        await shipPass({ mode: 'resident' });
+      }
+      expect(readMarker(A).attempts).toBeUndefined();
+      expect(login).toBe(0);
+    });
+  }
+});
+
+describe('a 500 while /health answers', () => {
+  for (const [postgres, attempts] of [
+    ['error', undefined],
+    ['ok', 1],
+  ] as const) {
+    it(`with postgres ${postgres} in /readyz: attempts ${attempts}`, async () => {
+      const id = newSessionId();
+      mark(id);
+      server = Bun.serve({
+        fetch(req) {
+          const { pathname } = new URL(req.url);
+          if (pathname === '/health') {
+            return new Response('ok');
+          }
+          return pathname === '/readyz'
+            ? Response.json({ checks: { postgres, s3: 'ok' }, ok: postgres === 'ok' })
+            : new Response('{}', { status: 500 });
+        },
+        port: 0,
+      });
+      setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
+      for (let sweep = 0; sweep < (attempts ?? 12); sweep++) {
+        await shipPass({ mode: 'resident' });
+      }
+      expect(readMarker(id).attempts).toBe(attempts);
+    });
+  }
+});
+
 describe('a Stop landing while a failed upload is being recorded', () => {
   it('is not overwritten by the failure record (recordRetryableFailure skips a rewritten marker)', async () => {
     const id = newSessionId();
@@ -144,7 +209,10 @@ describe('a Stop landing while a failed upload is being recorded', () => {
       JSON.stringify({ ...readMarker(id), updated_at: '2026-01-01T00:00:00.000Z' }),
     );
     server = Bun.serve({
-      fetch() {
+      fetch(req) {
+        if (new URL(req.url).pathname === '/health') {
+          return new Response('ok');
+        }
         // The agent's next Stop lands while the server is busy failing this upload.
         writeShipMarker(id, join(home, 'projects', `${id}.jsonl`), false);
         return new Response('boom', { status: 500 });

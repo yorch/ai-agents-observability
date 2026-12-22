@@ -7,6 +7,7 @@ import {
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
   asUntrusted,
+  isUuid,
   type Panel,
   type ReportOutput,
   type SessionSummary,
@@ -27,6 +28,12 @@ type ReportOutputT = z.infer<typeof ReportOutput>;
  */
 
 export const MAX_PANEL_ROWS = 50;
+/**
+ * Cap for a series whose length the query already bounds (90 days, 7 x 24 hours, a fixed
+ * grid of cost/duration cells). Cutting one of these at 50 would drop the newest days or
+ * most of the week, so they are returned whole; this is only a backstop.
+ */
+export const MAX_SERIES_ROWS = 400;
 
 // ── ranges ───────────────────────────────────────────────────────────────────
 
@@ -140,8 +147,23 @@ function flattenScalars(obj: Record<string, unknown>, prefix = ''): [string, unk
   return out;
 }
 
+/** Join the hints that are present, within the `labelString` limit. */
+function joinHints(...hints: (string | undefined)[]): { hint?: string } {
+  const hint = hints.filter(Boolean).join(' ').slice(0, 200);
+  return hint ? { hint } : {};
+}
+
+/** Said whenever rows are left out: `truncated` alone does not tell how much is missing. */
+const cutHint = (total: number, max: number) =>
+  total > max ? `Showing the first ${max} of ${total} rows.` : undefined;
+
 /** An array of plain objects, rendered with the union of their scalar keys. */
-function rowsPanel(view: string, rows: unknown[], hint?: string): PanelT {
+function rowsPanel(
+  view: string,
+  rows: unknown[],
+  hint?: string,
+  maxRows: number = MAX_PANEL_ROWS,
+): PanelT {
   const objects = rows.filter(isPlainObject);
   const flat = objects.map((o) => new Map(flattenScalars(o)));
   const keys: string[] = [];
@@ -156,8 +178,8 @@ function rowsPanel(view: string, rows: unknown[], hint?: string): PanelT {
       }
     }
   }
-  const capped = flat.slice(0, MAX_PANEL_ROWS);
-  const truncated = flat.length > MAX_PANEL_ROWS;
+  const capped = flat.slice(0, maxRows);
+  const truncated = flat.length > maxRows;
   const columns = keys.slice(0, 40).map((k) => ({
     key: cleanKey(k),
     label: cleanKey(k),
@@ -165,7 +187,7 @@ function rowsPanel(view: string, rows: unknown[], hint?: string): PanelT {
   }));
   return {
     columns,
-    ...(hint ? { hint } : {}),
+    ...joinHints(cutHint(flat.length, maxRows), hint),
     rows: capped.map((row) => keys.slice(0, 40).map((k) => toCell(row.get(k)))),
     truncated,
     view: cleanKey(view),
@@ -179,7 +201,7 @@ function keyValuePanel(view: string, obj: Record<string, unknown>, hint?: string
       { key: 'metric', label: 'metric', unit: 'text' },
       { key: 'value', label: 'value', unit: 'text' },
     ],
-    ...(hint ? { hint } : {}),
+    ...joinHints(cutHint(entries.length, MAX_PANEL_ROWS), hint),
     rows: entries.slice(0, MAX_PANEL_ROWS).map(([k, v]) => [asUntrusted(k), toCell(v)]),
     truncated: entries.length > MAX_PANEL_ROWS,
     view: cleanKey(view),
@@ -213,6 +235,41 @@ export function toPanel(view: string, data: unknown, hint?: string): PanelT {
   return rowsPanel(`${view}`, main, hint ?? note ?? `Section: ${mainKey}`.slice(0, 200));
 }
 
+/** A bounded series as one panel, returned whole (see `MAX_SERIES_ROWS`). */
+export function toSeriesPanel(view: string, data: unknown[], hint?: string): PanelT {
+  return rowsPanel(view, data, hint, MAX_SERIES_ROWS);
+}
+
+/**
+ * `toPanel`, plus what it leaves out: when the result is an object with a list, its totals
+ * and its other lists come back as `extra_panels`.
+ */
+export function toPanelWithExtras(
+  view: string,
+  data: unknown,
+  hint?: string,
+): PanelT & { extra_panels?: PanelT[] } {
+  if (!isPlainObject(data)) {
+    return toPanel(view, data, hint);
+  }
+  const all = toPanels(view, data);
+  const lists = all.filter((p) => p.view.startsWith(`${cleanKey(view)}.`));
+  const main = lists.reduce<PanelT | undefined>(
+    (best, p) => (best && best.rows.length >= p.rows.length ? best : p),
+    undefined,
+  );
+  if (!main) {
+    return toPanel(view, data, hint);
+  }
+  const extra = all.filter((p) => p !== main);
+  return {
+    ...main,
+    ...joinHints(main.hint, hint, extra.length > 0 ? 'More in extra_panels.' : undefined),
+    view: cleanKey(view),
+    ...(extra.length > 0 ? { extra_panels: extra } : {}),
+  };
+}
+
 /** Panels for an object whose scalar part and each list are separately useful. */
 export function toPanels(view: string, data: Record<string, unknown>): PanelT[] {
   const scalars = Object.fromEntries(flattenScalars(data));
@@ -234,12 +291,8 @@ export function emptyPanel(view: string, hint?: string): PanelT {
 
 // ── sessions ─────────────────────────────────────────────────────────────────
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** A malformed id and a missing one answer the same way (404 parity). */
-export function isUuid(value: string): boolean {
-  return UUID_RE.test(value);
-}
+export { isUuid };
 
 export type SessionRowForSummary = {
   agentType: string;
@@ -414,10 +467,10 @@ export function reportOutput(
   ];
   if (digest.analytics) {
     panels.push(
-      toPanel('trends', digest.analytics.trends),
-      toPanel('concurrency', digest.analytics.concurrency),
-      toPanel('heatmap', digest.analytics.heatmap),
-      toPanel('cost_duration', digest.analytics.scatter),
+      toSeriesPanel('trends', digest.analytics.trends),
+      toSeriesPanel('concurrency', digest.analytics.concurrency),
+      toSeriesPanel('heatmap', digest.analytics.heatmap),
+      toSeriesPanel('cost_duration', digest.analytics.scatter),
     );
   }
   return { format, json: panels, range };

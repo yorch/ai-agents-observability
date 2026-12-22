@@ -607,11 +607,19 @@ maybe('on-demand mode, compiled binary', () => {
         setup: (m) => m.setIngest('http://127.0.0.1:1'),
       },
       {
-        attempts: 1,
-        name: '503 from ingest (a real server response: counted)',
+        attempts: 0,
+        name: '503 (a proxy in front of an ingest that is down: an outage)',
         retryTimeSet: true,
         setup: (_m, i) => {
           i.opts.eventsStatus = 503;
+        },
+      },
+      {
+        attempts: 1,
+        name: '500 from an ingest whose /health answers (the batch may be at fault: counted)',
+        retryTimeSet: true,
+        setup: (_m, i) => {
+          i.opts.eventsStatus = 500;
         },
       },
     ];

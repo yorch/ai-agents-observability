@@ -2,15 +2,25 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react';
 import type { ShareResult } from '@/app/me/sessions/[id]/actions';
-import { revokeShare, shareSession } from '@/app/me/sessions/[id]/actions';
+import { lookupShareRecipient, revokeShare, shareSession } from '@/app/me/sessions/[id]/actions';
 import { ArrowRightIcon } from '@/components/icons';
+import { submitKeepingFields } from '@/components/ui/ActionForm';
 import { Button } from '@/components/ui/Button';
 import { confirmSubmit } from '@/components/ui/ConfirmButton';
 import { Input, Select } from '@/components/ui/Field';
 import { useActionResult } from '@/lib/use-action-result';
 import { useFocusTrap } from '@/lib/use-focus-trap';
+import { shareConfirmMessage } from './share-confirm';
 
-type ActiveShare = { expiresAt: Date; granteeEmail: string | null; id: string };
+type ActiveShare = {
+  expiresAt: Date;
+  grantee: string | null;
+  id: string;
+  /** False for an investigation grant an administrator approved: shown, but not revocable. */
+  ownShare: boolean;
+  /** The grant covers every session of the owner, not only this one. */
+  userWide: boolean;
+};
 
 function formatExpiry(expiresAt: Date): string {
   const ms = expiresAt.getTime() - Date.now();
@@ -24,6 +34,55 @@ function formatExpiry(expiresAt: Date): string {
   return `${Math.floor(hours / 24)}d left`;
 }
 
+/** The line under a grantee: when access ends and, for a grant the owner cannot end, why it is there. */
+export function shareNote(share: ActiveShare): string {
+  const parts = [formatExpiry(share.expiresAt)];
+  if (share.userWide) {
+    parts.push('all your sessions');
+  }
+  if (!share.ownShare) {
+    parts.push('approved by an administrator');
+  }
+  return parts.join(' · ');
+}
+
+/** The new-share form. A rejected share keeps what was typed, so a typo can be corrected. */
+export function ShareForm({
+  isPending,
+  onShare,
+  sessionId,
+}: {
+  isPending: boolean;
+  onShare: (formData: FormData) => void;
+  sessionId: string;
+}) {
+  return (
+    // `action` stays so a submit made before hydration is replayed, not a GET.
+    <form action={onShare} onSubmit={(e) => submitKeepingFields(e, onShare)} className="space-y-2">
+      <input type="hidden" name="sessionId" value={sessionId} />
+      <Input
+        size="sm"
+        className="w-full"
+        type="email"
+        name="email"
+        required
+        aria-label="Recipient email"
+        placeholder="colleague@example.com"
+      />
+      <div className="flex items-center gap-2">
+        <Select size="sm" className="flex-1" name="days" defaultValue="7" aria-label="Expiry">
+          <option value="1">Expires in 1 day</option>
+          <option value="7">Expires in 7 days</option>
+          <option value="30">Expires in 30 days</option>
+        </Select>
+        <Button size="sm" type="submit" disabled={isPending}>
+          {isPending ? '…' : 'Share'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function ShareSessionButton({
   activeShares,
   sessionId,
@@ -33,7 +92,10 @@ export function ShareSessionButton({
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastShared, setLastShared] = useState<{ email: string } | null>(null);
+  const [lastShared, setLastShared] = useState<{
+    email: string;
+    recipientLogin: string | null;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const [isPending, startTransition] = useTransition();
   // Revoke submits programmatically so its outcome lands next to the row that
@@ -63,11 +125,20 @@ export function ShareSessionButton({
   function handleShare(formData: FormData) {
     setError(null);
     startTransition(async () => {
+      const recipient = await lookupShareRecipient(formData);
+      if ('error' in recipient) {
+        setError(recipient.error);
+        return;
+      }
+      if (!window.confirm(shareConfirmMessage(formData, recipient))) {
+        return;
+      }
+      formData.set('recipientId', recipient.recipientId);
       const result: ShareResult = await shareSession(formData);
       if ('error' in result) {
         setError(result.error);
       } else {
-        setLastShared({ email: result.email });
+        setLastShared({ email: result.email, recipientLogin: result.recipientLogin });
       }
     });
   }
@@ -130,25 +201,27 @@ export function ShareSessionButton({
               {activeShares.map((share) => (
                 <div key={share.id} className="flex items-center justify-between gap-2 py-0.5">
                   <div className="min-w-0">
-                    <p className="truncate text-xs text-text">{share.granteeEmail ?? '—'}</p>
-                    <p className="text-[10px] text-text-3">{formatExpiry(share.expiresAt)}</p>
+                    <p className="truncate text-xs text-text">{share.grantee ?? '—'}</p>
+                    <p className="text-[10px] text-text-3">{shareNote(share)}</p>
                   </div>
-                  <form action={handleRevoke}>
-                    <input type="hidden" name="grantId" value={share.id} />
-                    <input type="hidden" name="sessionId" value={sessionId} />
-                    <button
-                      type="submit"
-                      disabled={revoke.isPending}
-                      title="Revoke access"
-                      aria-label={`Revoke access for ${share.granteeEmail ?? 'this user'}`}
-                      onClick={confirmSubmit(
-                        `Revoke access for ${share.granteeEmail ?? 'this user'}?`,
-                      )}
-                      className="rounded px-1.5 py-1 text-[10px] text-text-3 transition-colors hover:text-crit disabled:opacity-50"
-                    >
-                      Revoke
-                    </button>
-                  </form>
+                  {share.ownShare && (
+                    <form action={handleRevoke}>
+                      <input type="hidden" name="grantId" value={share.id} />
+                      <input type="hidden" name="sessionId" value={sessionId} />
+                      <button
+                        type="submit"
+                        disabled={revoke.isPending}
+                        title="Revoke access"
+                        aria-label={`Revoke access for ${share.grantee ?? 'this user'}`}
+                        onClick={confirmSubmit(
+                          `Revoke access for ${share.grantee ?? 'this user'}?`,
+                        )}
+                        className="rounded px-1.5 py-1 text-[10px] text-text-3 transition-colors hover:text-crit disabled:opacity-50"
+                      >
+                        Revoke
+                      </button>
+                    </form>
+                  )}
                 </div>
               ))}
               {revoke.error && (
@@ -171,6 +244,7 @@ export function ShareSessionButton({
                   success and the error below were the two that did not. */}
               <p role="status" className="text-xs text-good">
                 Shared with {lastShared.email}
+                {lastShared.recipientLogin && ` (@${lastShared.recipientLogin})`}
               </p>
               {error && (
                 <p role="alert" className="text-xs text-crit">
@@ -210,34 +284,7 @@ export function ShareSessionButton({
                   {error}
                 </p>
               )}
-              <form action={handleShare} className="space-y-2">
-                <input type="hidden" name="sessionId" value={sessionId} />
-                <Input
-                  size="sm"
-                  className="w-full"
-                  type="email"
-                  name="email"
-                  required
-                  aria-label="Recipient email"
-                  placeholder="colleague@example.com"
-                />
-                <div className="flex items-center gap-2">
-                  <Select
-                    size="sm"
-                    className="flex-1"
-                    name="days"
-                    defaultValue="7"
-                    aria-label="Expiry"
-                  >
-                    <option value="1">Expires in 1 day</option>
-                    <option value="7">Expires in 7 days</option>
-                    <option value="30">Expires in 30 days</option>
-                  </Select>
-                  <Button size="sm" type="submit" disabled={isPending}>
-                    {isPending ? '…' : 'Share'}
-                  </Button>
-                </div>
-              </form>
+              <ShareForm isPending={isPending} onShare={handleShare} sessionId={sessionId} />
             </div>
           )}
         </div>

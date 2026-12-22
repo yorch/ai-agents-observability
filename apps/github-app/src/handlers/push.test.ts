@@ -9,10 +9,19 @@ const config = { commit_link_grace_hours: 24 } as Config;
 
 type SessionFixture = { lastEventAt: Date; sessionId: string; startedAt: Date };
 
+const REPO_ROW = {
+  defaultBranch: 'main',
+  firstSeenAt: new Date(0),
+  githubId: 123n,
+  githubName: 'widget',
+  githubOwner: 'acme',
+  id: 'repo-id',
+};
+
 function makeDb(sessions: SessionFixture[] = []) {
   return {
     repo: {
-      findFirst: vi.fn().mockResolvedValue({ defaultBranch: 'main', id: 'repo-id' }),
+      findMany: vi.fn().mockResolvedValue([REPO_ROW]),
       update: vi.fn().mockResolvedValue({}),
     },
     session: {
@@ -34,7 +43,7 @@ function payload(overrides: Partial<PushPayload> = {}): PushPayload {
       },
     ],
     ref: 'refs/heads/main',
-    repository: { default_branch: 'main', full_name: 'acme/widget' },
+    repository: { default_branch: 'main', full_name: 'acme/widget', id: 123 },
     ...overrides,
   };
 }
@@ -150,7 +159,7 @@ describe('handlePush', () => {
     await handlePush(
       payload({
         ref: 'refs/heads/trunk',
-        repository: { default_branch: 'trunk', full_name: 'acme/widget' },
+        repository: { default_branch: 'trunk', full_name: 'acme/widget', id: 123 },
       }),
       db as never,
       config,

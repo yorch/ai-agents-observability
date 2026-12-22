@@ -3,12 +3,12 @@ import { meRevokeCliToken } from '@ai-agents-observability/schemas';
 
 import type { ToolCtx } from '../../registry';
 import { defineTool, hashBeforeImage, McpToolError, unwrapAction } from '../../registry';
-import { requireUuid } from './shared';
+import { requireUuid, ut } from './shared';
 
 async function ownToken(ctx: ToolCtx, tokenId: string) {
   requireUuid(tokenId, 'token_id');
   const row = await ctx.db.authToken.findFirst({
-    select: { revokedAt: true },
+    select: { createdAt: true, revokedAt: true },
     where: { id: tokenId, kind: 'HOOK', userId: ctx.principal.userId },
   });
   if (!row) {
@@ -42,7 +42,14 @@ export const revokeCliTokenTool = defineTool(
       }
       return {
         beforeHash: await image(row),
-        diff: [{ after: true, before: false, field: 'revoked' }],
+        diff: [
+          {
+            after: ut(row.createdAt.toISOString()),
+            before: ut(row.createdAt.toISOString()),
+            field: 'token_created_at',
+          },
+          { after: true, before: false, field: 'revoked' },
+        ],
         targets: [input.token_id],
         will_change:
           'Revoke this CLI token. The CLI stops sending telemetry until it is re-authenticated in the browser.',

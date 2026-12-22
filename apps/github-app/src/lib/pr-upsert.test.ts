@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { extractJiraKey, type PrUpsertDb, upsertPullRequest } from './pr-upsert';
+import { extractJiraKey, type PrUpsertDb, prState, upsertPullRequest } from './pr-upsert';
 
 const repoPayload = {
   full_name: 'acme/widget',
@@ -25,13 +25,27 @@ const prPayload = {
   user: { login: 'author' },
 };
 
+const REPO_ROW = {
+  defaultBranch: 'main',
+  firstSeenAt: new Date(0),
+  githubId: 123n,
+  githubName: 'widget',
+  githubOwner: 'acme',
+  id: 'repo-id',
+};
+
 function makeDb(overrides = {}): PrUpsertDb {
   return {
+    // An untracked PR in a known repo; override for the other cases. Ordering and
+    // repo identity are covered against Postgres in test/pr-loop.db.test.ts.
     pullRequest: {
-      upsert: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockResolvedValue({}),
+      findUnique: vi.fn().mockResolvedValue(null),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     repo: {
-      upsert: vi.fn().mockResolvedValue({ id: 'repo-id' }),
+      findMany: vi.fn().mockResolvedValue([REPO_ROW]),
+      update: vi.fn().mockResolvedValue({}),
     },
     user: {
       findUnique: vi.fn().mockResolvedValue({ id: 'user-id' }),
@@ -55,29 +69,24 @@ describe('extractJiraKey', () => {
 });
 
 describe('upsertPullRequest', () => {
-  it('upserts the repo and pull request with mapped webhook fields', async () => {
+  it('creates the pull request with mapped webhook fields', async () => {
     const db = makeDb();
 
     await upsertPullRequest(db, repoPayload, prPayload, 'OPEN');
 
-    expect(db.repo.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: { defaultBranch: null, githubId: 123n, githubName: 'widget', githubOwner: 'acme' },
-        where: { githubOwner_githubName: { githubName: 'widget', githubOwner: 'acme' } },
-      }),
-    );
     expect(db.user.findUnique).toHaveBeenCalledWith({ where: { githubLogin: 'author' } });
-    expect(db.pullRequest.upsert).toHaveBeenCalledWith(
+    expect(db.pullRequest.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({
+        data: expect.objectContaining({
           authorGithubLogin: 'author',
           authorUserId: 'user-id',
           jiraKey: 'OBS-42',
           labels: ['enhancement'],
+          prNumber: 7,
+          repoId: 'repo-id',
           reviewerLogins: ['reviewer'],
           state: 'OPEN',
         }),
-        where: { repoId_prNumber: { prNumber: 7, repoId: 'repo-id' } },
       }),
     );
   });
@@ -88,9 +97,9 @@ describe('upsertPullRequest', () => {
     await upsertPullRequest(db, repoPayload, { ...prPayload, user: null }, 'CLOSED');
 
     expect(db.user.findUnique).not.toHaveBeenCalled();
-    expect(db.pullRequest.upsert).toHaveBeenCalledWith(
+    expect(db.pullRequest.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({
+        data: expect.objectContaining({
           authorGithubLogin: 'ghost',
           authorUserId: null,
           state: 'CLOSED',
@@ -108,8 +117,8 @@ describe('upsertPullRequest', () => {
       { ...prPayload, head: { ref: 'feature/no-ticket' }, title: 'OBS-77: add widget' },
       'OPEN',
     );
-    expect(db.pullRequest.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ create: expect.objectContaining({ jiraKey: 'OBS-77' }) }),
+    expect(db.pullRequest.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ jiraKey: 'OBS-77' }) }),
     );
 
     await upsertPullRequest(
@@ -123,22 +132,20 @@ describe('upsertPullRequest', () => {
       },
       'OPEN',
     );
-    expect(db.pullRequest.upsert).toHaveBeenLastCalledWith(
-      expect.objectContaining({ create: expect.objectContaining({ jiraKey: 'OBS-88' }) }),
+    expect(db.pullRequest.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ jiraKey: 'OBS-88' }) }),
     );
   });
 
   it('records the repo default branch when the payload carries it', async () => {
     const db = makeDb();
 
-    await upsertPullRequest(db, { ...repoPayload, default_branch: 'main' }, prPayload, 'OPEN');
+    await upsertPullRequest(db, { ...repoPayload, default_branch: 'trunk' }, prPayload, 'OPEN');
 
-    expect(db.repo.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({ defaultBranch: 'main' }),
-        update: expect.objectContaining({ defaultBranch: 'main' }),
-      }),
-    );
+    expect(db.repo.update).toHaveBeenCalledWith({
+      data: { defaultBranch: 'trunk' },
+      where: { id: 'repo-id' },
+    });
   });
 
   it('does not overwrite diff stats when the payload omits them (abbreviated PR objects)', async () => {
@@ -150,28 +157,51 @@ describe('upsertPullRequest', () => {
 
     await upsertPullRequest(db, repoPayload, slim as typeof prPayload, 'OPEN');
 
-    const call = (db.pullRequest.upsert as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
-      update: Record<string, unknown>;
+    const call = (db.pullRequest.updateMany as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
+      data: Record<string, unknown>;
     };
-    expect(call.update).not.toHaveProperty('linesAdded');
-    expect(call.update).not.toHaveProperty('linesRemoved');
-    expect(call.update).not.toHaveProperty('filesChanged');
+    expect(call.data).not.toHaveProperty('linesAdded');
+    expect(call.data).not.toHaveProperty('linesRemoved');
+    expect(call.data).not.toHaveProperty('filesChanged');
   });
 
   it('retries once on a unique-constraint race', async () => {
     const db = makeDb({
-      repo: {
-        upsert: vi
-          .fn()
-          .mockRejectedValueOnce(Object.assign(new Error('race'), { code: 'P2002' }))
-          .mockResolvedValueOnce({ id: 'repo-id' }),
+      pullRequest: {
+        create: vi.fn().mockRejectedValue(Object.assign(new Error('race'), { code: 'P2002' })),
+        findUnique: vi.fn().mockResolvedValue(null),
+        updateMany: vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 }),
       },
     });
 
     const result = await upsertPullRequest(db, repoPayload, prPayload, 'OPEN');
 
-    expect(result).toEqual({ prNumber: 7, repoId: 'repo-id' });
-    expect(db.repo.upsert).toHaveBeenCalledTimes(2);
-    expect(db.pullRequest.upsert).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ applied: true, prNumber: 7, repoId: 'repo-id' });
+    expect(db.pullRequest.create).toHaveBeenCalledTimes(1);
+    expect(db.pullRequest.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a payload the tracked row has already moved past', async () => {
+    const db = makeDb({
+      pullRequest: {
+        create: vi.fn(),
+        findUnique: vi.fn().mockResolvedValue({ prNumber: 7 }),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    });
+
+    const result = await upsertPullRequest(db, repoPayload, prPayload, 'OPEN');
+
+    expect(result.applied).toBe(false);
+    expect(db.pullRequest.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('prState', () => {
+  it('derives the state from full and abbreviated PR objects', () => {
+    expect(prState({ merged: false, state: 'open' })).toBe('OPEN');
+    expect(prState({ merged: false, state: 'closed' })).toBe('CLOSED');
+    expect(prState({ merged: true, state: 'closed' })).toBe('MERGED');
+    expect(prState({ merged_at: '2026-01-01T00:00:00Z', state: 'closed' })).toBe('MERGED');
   });
 });

@@ -1,5 +1,7 @@
+import { countFailedChecks } from '@ai-agents-observability/db';
 import { parseRepoFullName } from '@ai-agents-observability/github';
 import type { Logger } from 'pino';
+import { resolveRepo } from '../lib/resolve-repo';
 import type { AppDb } from '../types';
 
 // The check_run payload shape we consume — kept structural (not the full
@@ -16,10 +18,8 @@ export type CheckRunPayload = {
     started_at: string | null;
     status: string;
   };
-  repository?: { full_name?: string };
+  repository?: { full_name?: string; id?: number };
 };
-
-const FAILING_CONCLUSIONS = ['failure', 'action_required'];
 
 /**
  * check_run webhook → per-run outcome rows in pr_check_runs (created/updated in
@@ -36,12 +36,12 @@ export async function handleCheckRun(
 ): Promise<void> {
   const checkRun = payload.check_run;
   const repoFullName = payload.repository?.full_name;
-  if (!checkRun || !repoFullName) {
+  const repoGithubId = payload.repository?.id;
+  if (!checkRun || !repoFullName || !repoGithubId) {
     return;
   }
 
-  const parsed = parseRepoFullName(repoFullName);
-  if (!parsed) {
+  if (!parseRepoFullName(repoFullName)) {
     logger.warn({ repoFullName }, 'check_run: unexpected repository full_name format');
     return;
   }
@@ -52,10 +52,11 @@ export async function handleCheckRun(
   }
 
   // Resolve repo once — all PRs in this check_run belong to the same repo.
-  const repo = await db.repo.findFirst({
-    select: { id: true },
-    where: { githubName: parsed.name, githubOwner: parsed.owner },
-  });
+  const repo = await resolveRepo(
+    db,
+    { full_name: repoFullName, id: repoGithubId },
+    { create: false },
+  );
   if (!repo) {
     return;
   }
@@ -66,38 +67,37 @@ export async function handleCheckRun(
   });
 
   for (const { prNumber } of tracked) {
-    await db.pRCheckRun.upsert({
-      create: {
-        completedAt: checkRun.completed_at ? new Date(checkRun.completed_at) : null,
-        conclusion: checkRun.conclusion,
-        githubId: BigInt(checkRun.id),
-        headSha: checkRun.head_sha ?? null,
-        name: checkRun.name,
-        prNumber,
-        repoId: repo.id,
-        startedAt: checkRun.started_at ? new Date(checkRun.started_at) : null,
-        status: checkRun.status,
-      },
-      update: {
-        completedAt: checkRun.completed_at ? new Date(checkRun.completed_at) : null,
-        conclusion: checkRun.conclusion,
-        status: checkRun.status,
-      },
-      where: {
-        repoId_prNumber_githubId: {
-          githubId: BigInt(checkRun.id),
-          prNumber,
-          repoId: repo.id,
+    const run = { githubId: BigInt(checkRun.id), prNumber, repoId: repo.id };
+    const outcome = {
+      completedAt: checkRun.completed_at ? new Date(checkRun.completed_at) : null,
+      conclusion: checkRun.conclusion,
+      status: checkRun.status,
+    };
+    const { count: created } = await db.pRCheckRun.createMany({
+      data: [
+        {
+          ...run,
+          ...outcome,
+          headSha: checkRun.head_sha ?? null,
+          name: checkRun.name,
+          startedAt: checkRun.started_at ? new Date(checkRun.started_at) : null,
         },
-      },
+      ],
+      skipDuplicates: true,
     });
+    if (created === 0) {
+      // Deliveries can apply out of order: an `in_progress` that arrives after
+      // `completed` must not erase the conclusion.
+      await db.pRCheckRun.updateMany({
+        data: outcome,
+        where: checkRun.status === 'completed' ? run : { ...run, status: { not: 'completed' } },
+      });
+    }
 
     // Recompute (not increment) once a conclusion exists, so the counter always
     // equals the number of failing runs regardless of redeliveries.
     if (checkRun.conclusion !== null) {
-      const failures = await db.pRCheckRun.count({
-        where: { conclusion: { in: FAILING_CONCLUSIONS }, prNumber, repoId: repo.id },
-      });
+      const failures = await countFailedChecks(db, repo.id, prNumber);
       await db.pRRollup.updateMany({
         data: { checkFailuresCount: failures },
         where: { prNumber, repoId: repo.id },

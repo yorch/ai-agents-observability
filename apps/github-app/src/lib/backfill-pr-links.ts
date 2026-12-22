@@ -2,6 +2,23 @@ import type { PrismaClient } from '@ai-agents-observability/db';
 
 type BackfillDb = Pick<PrismaClient, 'session' | 'sessionPRLink' | 'pullRequest'>;
 
+type HeadPayload = { ref: string; repo?: { id: number } | null };
+
+/**
+ * The PR's head branch if sessions may be matched to it by name, else null.
+ *
+ * Sessions record a branch of the base repo. A fork's `main` is a different
+ * branch with the same name, and matching it would attach every recent session
+ * on our own `main` to a stranger's PR. `head.repo` is null once the fork is
+ * deleted. Work on the default branch itself is never one PR's work either.
+ */
+export function matchableHeadBranch(
+  head: HeadPayload,
+  repo: { default_branch?: string | null | undefined; id: number },
+): string | null {
+  return head.repo?.id === repo.id && head.ref !== repo.default_branch ? head.ref : null;
+}
+
 type SessionIdRow = { sessionId: string };
 
 export type BackfillOptions = {
@@ -19,7 +36,8 @@ export async function backfillPRLinks(
   db: BackfillDb,
   repoId: string,
   prNumber: number,
-  headBranch: string,
+  // Null when the branch name says nothing about the PR (fork, default branch).
+  headBranch: string | null,
   prOpenedAt: Date | null,
   options: BackfillOptions = {},
 ): Promise<number> {
@@ -34,9 +52,12 @@ export async function backfillPRLinks(
   // Match on branch name OR on the session's start commit being one of the
   // PR's commits — the SHA path survives branch renames and rebases that the
   // exact-string branch match misses.
-  const matchers: object[] = [{ gitBranch: headBranch }];
+  const matchers: object[] = headBranch === null ? [] : [{ gitBranch: headBranch }];
   if (commitShas.length > 0) {
     matchers.push({ gitCommit: { in: commitShas } });
+  }
+  if (matchers.length === 0) {
+    return 0;
   }
 
   const sessions = (await db.session.findMany({

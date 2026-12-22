@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "octokit": "catalog:",
-    "@octokit/webhooks": "catalog:",
     "@octokit/plugin-enterprise-compatibility": "catalog:"
   },
   "devDependencies": {

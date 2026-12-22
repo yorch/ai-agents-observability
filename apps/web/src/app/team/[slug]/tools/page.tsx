@@ -2,8 +2,9 @@ import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, cx, EmptyState, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtUsdOrDash } from '@/lib/fmt';
+import { fmtDurationOrDash, fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import {
   getTeamSkillUsage,
   getTeamToolCategoryBreakdown,
@@ -23,7 +24,7 @@ export default async function TeamToolsPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug } = await params;
+  const { slug } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -87,7 +88,7 @@ export default async function TeamToolsPage({
               { align: 'right', label: 'Calls', mono: true },
               { align: 'right', label: 'Denied', mono: true },
               { align: 'right', label: 'Deny %', mono: true },
-              { align: 'right', label: 'Avg ms', mono: true },
+              { align: 'right', label: 'Avg duration', mono: true },
               { align: 'right', label: 'Users', mono: true },
               // P14-004: two lenses on the same dollars, never a total.
               { align: 'right', label: 'Turn share', mono: true },
@@ -112,7 +113,7 @@ export default async function TeamToolsPage({
                   {r.denyRate > 0 ? `${(r.denyRate * 100).toFixed(1)}%` : '—'}
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">
-                  {r.avgDurationMs !== null ? r.avgDurationMs : '—'}
+                  {fmtDurationOrDash(r.avgDurationMs)}
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">{r.distinctUsers}</td>
                 <td className="py-2 text-right font-mono text-text-2">
@@ -152,7 +153,7 @@ export default async function TeamToolsPage({
                 <td className="py-2 text-right font-mono text-text-2">{r.callCount}</td>
                 <td className="py-2 text-right font-mono text-text-2">{r.distinctUsers}</td>
                 <td className="py-2 text-right font-mono text-text-2">
-                  {r.avgSessionCostUsd !== null ? `$${r.avgSessionCostUsd.toFixed(3)}` : '—'}
+                  {r.avgSessionCostUsd !== null ? fmtUsdSession(r.avgSessionCostUsd) : '—'}
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">
                   {fmtUsdOrDash(r.attributedCostUsd)}

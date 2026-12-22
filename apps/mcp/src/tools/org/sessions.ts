@@ -27,6 +27,7 @@ import {
   orgGetSessionTranscript,
   orgSearchSessions,
   orgSearchTranscripts,
+  parseDayBound,
 } from '@ai-agents-observability/schemas';
 
 import { defineTool, McpToolError, type ToolCtx } from '../registry';
@@ -249,29 +250,53 @@ export const orgGetSessionTranscriptTool = defineTool(
 
 const JIRA_KEY = /^[A-Za-z][A-Za-z0-9]+-\d+$/;
 const SEARCH_PAGE_SIZE = 50;
+const SEARCH_FILTERS = [
+  'agent_type',
+  'band',
+  'cursor',
+  'from',
+  'query',
+  'repo',
+  'shape',
+  'to',
+] as const;
 
 export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, input) => {
-  if (!canViewIndividuals(ctx.principal.orgRole)) {
-    // Aggregates only, as web: individual rows are never reachable below ORG_ADMIN.
+  const admin = canViewIndividuals(ctx.principal.orgRole);
+  // Individual rows name their owner, so they also need the scope every other tool that
+  // reads one person's session needs; `org:read` alone was consented to as aggregates.
+  if (!admin || !ctx.principal.channel.scopes.has('org:sessions')) {
+    // The totals are not filtered. Answering a filtered question with them would mislead,
+    // and filtering them could narrow a count to one person.
+    if (SEARCH_FILTERS.some((k) => input[k] !== undefined)) {
+      throw new McpToolError(
+        'invalid_input',
+        admin
+          ? 'Filters apply to individual sessions, which need the org:sessions permission. Call without filters for org totals.'
+          : 'Filters apply to individual sessions, which only an org admin can list. Call without filters for org totals.',
+      );
+    }
     const facets = await getOrgSearchFacets();
+    const rows = [
+      ...facets.agentFacets.map((f) => ({
+        facet: 'agent',
+        sessions: f._count._all,
+        value: f.agentType,
+      })),
+      ...facets.shapeFacets.map((f) => ({
+        facet: 'shape',
+        sessions: f._count._all,
+        value: f.shapeLabel,
+      })),
+    ];
     return {
-      aggregates: toPanel('search_facets', [
-        ...facets.agentFacets.map((f) => ({
-          facet: 'agent',
-          sessions: f._count._all,
-          value: f.agentType,
-        })),
-        ...facets.shapeFacets.map((f) => ({
-          facet: 'shape',
-          sessions: f._count._all,
-          value: f.shapeLabel,
-        })),
-      ]),
+      aggregates: toPanel(
+        'search_facets',
+        rows,
+        admin ? 'Individual sessions need the org:sessions permission.' : undefined,
+      ),
       mode: 'aggregate' as const,
     };
-  }
-  if (input.status || input.mode) {
-    throw new McpToolError('invalid_input', 'status and mode filters are not supported here.');
   }
   if (input.query !== undefined && !JIRA_KEY.test(input.query)) {
     throw new McpToolError(
@@ -297,20 +322,20 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
     }
     repoId = repo.id;
   }
-  const date = (v: string | undefined) => {
+  const date = (v: string | undefined, bound: 'start' | 'end') => {
     if (v === undefined) {
       return undefined;
     }
-    const d = new Date(v);
-    if (Number.isNaN(d.getTime())) {
+    const d = parseDayBound(v, bound);
+    if (!d) {
       throw new McpToolError('invalid_input', 'from and to must be ISO dates.');
     }
     return d;
   };
   const base: SessionSearchFilters = {
     agentTypes: input.agent_type ? [input.agent_type] : undefined,
-    dateFrom: date(input.from),
-    dateTo: date(input.to),
+    dateFrom: date(input.from, 'start'),
+    dateTo: date(input.to, 'end'),
     frictionBand: input.band,
     jiraKey: input.query,
     repoId,

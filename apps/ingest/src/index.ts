@@ -18,7 +18,9 @@ const config = loadConfig();
 
 const logger = createLogger(config);
 
-const db = createClient(config.database_url);
+// Each running job holds one connection for its lock (jobs/job-run.ts) on top of the ones it
+// works through, so the driver default of 10 is too tight when several run at once.
+const db = createClient(config.database_url, { max: 20 });
 
 const s3 = new S3Client({
   credentials: {
@@ -147,12 +149,13 @@ const judge =
       }
     : undefined;
 
-startScheduler({
+const scheduler = startScheduler({
   billingReconciliationEnabled: config.billing_reconciliation_enabled,
   bucket: config.s3_bucket,
   db,
   ...(billingSource ? { billingSource } : {}),
   ...(emailConfig ? { emailConfig } : {}),
+  ...(config.github_allowed_org ? { githubAllowedOrg: config.github_allowed_org } : {}),
   ...(config.github_sync_token ? { githubSyncToken: config.github_sync_token } : {}),
   ...(jiraConfig ? { jiraConfig } : {}),
   ...(judge ? { judge } : {}),
@@ -161,18 +164,37 @@ startScheduler({
   orgMaxRetentionDays: config.org_max_retention_days,
   priceTables: buildPriceTableRegistry(),
   s3,
+  ...(sseRequest ? { sse: sseRequest } : {}),
   transcriptRetentionDays: config.transcript_retention_days,
 });
 
-process.on('SIGTERM', () => {
-  logger.info('SIGTERM received, starting graceful shutdown');
+// Container runtimes send SIGKILL about 10 s after the first signal, so finish before that.
+const SHUTDOWN_GRACE_MS = 8_000;
 
-  server.stop(false);
-
-  const timeout = setTimeout(() => {
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  logger.info({ signal }, 'starting graceful shutdown');
+  setTimeout(() => {
     logger.warn('graceful shutdown timeout exceeded, forcing exit');
     process.exit(1);
-  }, 10_000);
+  }, SHUTDOWN_GRACE_MS + 1_000).unref();
 
-  timeout.unref();
-});
+  // An idle keep-alive connection can hold server.stop() open, so it gets the same limit.
+  const [jobsDone] = await Promise.all([
+    scheduler.stop(SHUTDOWN_GRACE_MS),
+    Promise.race([server.stop(false), Bun.sleep(SHUTDOWN_GRACE_MS)]),
+  ]);
+  if (!jobsDone) {
+    // Their job_runs rows are closed as errors on the next start (closeInterruptedRuns).
+    logger.warn('jobs still running at shutdown were interrupted');
+  }
+  await db.$disconnect();
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));

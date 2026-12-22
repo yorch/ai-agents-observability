@@ -24,11 +24,12 @@ import {
   SessionDetail,
   SessionSummary,
   sessionFilterFields,
+  sessionIdInput,
   sessionIncludeInput,
   TargetResult,
   TEAM_ROLES,
   TranscriptPage,
-  uuidInput,
+  uuidOf,
   writeResult,
 } from '../common';
 import { SCOPES } from '../scopes';
@@ -73,6 +74,12 @@ export const meListSessions = read({
     ...sessionFilterFields,
     cursor: cursorInput,
     limit: limitInput(50),
+    repo: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe('Text contained in the repository owner or in its name. Not owner/name.'),
   }),
   name: 'me_list_sessions',
   output: pageOf(SessionSummary).extend({ repo_facets: z.array(untrusted()).optional() }),
@@ -83,7 +90,7 @@ export const meListSessions = read({
 export const meGetSession = read({
   access: 'owner',
   description: 'Detail for one of your sessions. `include` selects optional sections.',
-  input: z.object({ include: sessionIncludeInput, session_id: uuidInput }),
+  input: z.object({ include: sessionIncludeInput, session_id: sessionIdInput }),
   name: 'me_get_session',
   output: SessionDetail,
   scopes: ['me:read'],
@@ -94,7 +101,7 @@ export const meGetSessionTranscript = read({
   access: 'owner',
   description:
     'A redacted page of your own session transcript, parsed to turns (at most 64 KiB per page).',
-  input: z.object({ cursor: cursorInput, max_bytes: maxBytesInput, session_id: uuidInput }),
+  input: z.object({ cursor: cursorInput, max_bytes: maxBytesInput, session_id: sessionIdInput }),
   name: 'me_get_session_transcript',
   output: TranscriptPage,
   rate: 'transcript',
@@ -105,7 +112,10 @@ export const meGetSessionTranscript = read({
 export const meSearchTranscripts = read({
   access: 'any',
   description: 'Full-text search across your own transcripts. Returns excerpts.',
-  input: z.object({ limit: limitInput(20, 10), query: z.string().min(1).max(200) }),
+  input: z.object({
+    limit: limitInput(20, 10),
+    query: z.string().min(1).max(200).describe('Words to search for.'),
+  }),
   name: 'me_search_transcripts',
   output: z.object({ items: z.array(SearchExcerpt), truncated: z.boolean() }),
   rate: 'expensive',
@@ -133,7 +143,7 @@ export const meGetInsights = read({
   access: 'any',
   description:
     'One of your insights panels (skills, tools, models, cache, effectiveness and so on).',
-  input: z.object({ range: RangeSchema, view: z.enum(ME_INSIGHT_VIEWS) }),
+  input: z.object({ range: RangeSchema, view: z.enum(ME_INSIGHT_VIEWS).describe('Which panel.') }),
   name: 'me_get_insights',
   output: Panel,
   rate: 'expensive',
@@ -146,7 +156,11 @@ export const TREND_VIEWS = ['trends', 'heatmap', 'concurrency', 'cost_duration']
 export const meGetTrends = read({
   access: 'any',
   description: 'Your trend series: trends, heatmap, concurrency or cost versus duration.',
-  input: z.object({ range: RangeSchema, repo: repoInput.optional(), view: z.enum(TREND_VIEWS) }),
+  input: z.object({
+    range: RangeSchema,
+    repo: repoInput.optional(),
+    view: z.enum(TREND_VIEWS).describe('Which series.'),
+  }),
   name: 'me_get_trends',
   output: Panel,
   rate: 'expensive',
@@ -171,7 +185,7 @@ export const meListPullRequests = read({
   input: z.object({
     cursor: cursorInput,
     limit: limitInput(50),
-    state: z.enum(PR_STATES).optional(),
+    state: z.enum(PR_STATES).optional().describe('Only pull requests in this state.'),
   }),
   name: 'me_list_pull_requests',
   output: pageOf(PullRequestRollup),
@@ -182,7 +196,10 @@ export const meListPullRequests = read({
 export const meGetPullRequest = read({
   access: 'any',
   description: 'One pull request with the sessions linked to it.',
-  input: z.object({ number: z.number().int().min(1), repo: repoInput }),
+  input: z.object({
+    number: z.number().int().min(1).describe('Pull request number.'),
+    repo: repoInput,
+  }),
   name: 'me_get_pull_request',
   output: z.object({
     pull_request: PullRequestRollup,
@@ -261,7 +278,10 @@ export const meUpdateProfile = write({
   description:
     'Change your display name (at most 5 changes per day). The email address cannot be changed over MCP.',
   idempotent: true,
-  input: z.object({ ...confirmFields, display_name: z.string().trim().min(1).max(120) }),
+  input: z.object({
+    ...confirmFields,
+    display_name: z.string().trim().min(1).max(120).describe('The new name.'),
+  }),
   name: 'me_update_profile',
   output: writeResult(z.object({ display_name: untrusted() })),
   scopes: ['me:write'],
@@ -277,11 +297,11 @@ export const meSubmitSessionFeedback = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    note: z.string().max(2000).optional(),
-    rubric_shape: z.enum(RUBRIC_SHAPE_VALUES).optional(),
-    sentiment: z.enum(SENTIMENTS).optional(),
-    session_id: uuidInput,
-    task_outcome: z.enum(RUBRIC_OUTCOME_VALUES).optional(),
+    note: z.string().max(2000).optional().describe('Free-text note.'),
+    rubric_shape: z.enum(RUBRIC_SHAPE_VALUES).optional().describe('What kind of session it was.'),
+    sentiment: z.enum(SENTIMENTS).optional().describe('Thumbs up or down.'),
+    session_id: sessionIdInput,
+    task_outcome: z.enum(RUBRIC_OUTCOME_VALUES).optional().describe('Did the task get done?'),
   }),
   name: 'me_submit_session_feedback',
   output: writeResult(TargetResult),
@@ -292,9 +312,9 @@ export const meSubmitSessionFeedback = write({
 
 const prLinkInput = z.object({
   ...confirmFields,
-  number: z.number().int().min(1),
+  number: z.number().int().min(1).describe('Pull request number.'),
   repo: repoInput,
-  session_id: uuidInput,
+  session_id: sessionIdInput,
 });
 
 export const meLinkSessionPullRequest = write({
@@ -333,11 +353,23 @@ export const meUpdatePrivacySettings = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    allowJudgeAnalysis: z.boolean().optional(),
-    shareMetadataWithOrg: z.boolean().optional(),
-    shareMetadataWithTeam: z.boolean().optional(),
-    shareTranscriptsWithOrg: z.boolean().optional(),
-    shareTranscriptsWithTeam: z.boolean().optional(),
+    allowJudgeAnalysis: z
+      .boolean()
+      .optional()
+      .describe('Let the model judge read your transcripts to score sessions.'),
+    shareMetadataWithOrg: z.boolean().optional().describe('Count your sessions in org views.'),
+    shareMetadataWithTeam: z
+      .boolean()
+      .optional()
+      .describe('Show your sessions to the leads of your teams.'),
+    shareTranscriptsWithOrg: z
+      .boolean()
+      .optional()
+      .describe('Let org admins read your transcripts.'),
+    shareTranscriptsWithTeam: z
+      .boolean()
+      .optional()
+      .describe('Let the leads of your teams read your transcripts.'),
   }),
   name: 'me_update_privacy_settings',
   output: writeResult(PrivacySettings),
@@ -354,9 +386,17 @@ export const meShareSession = write({
   idempotent: false,
   input: z.object({
     ...confirmFields,
-    days: z.union([z.literal(1), z.literal(7), z.literal(30)]),
-    recipient_email: z.string().email().max(320),
-    session_id: uuidInput,
+    days: z
+      .union([z.literal(1), z.literal(7), z.literal(30)])
+      .describe('How long the share lasts.'),
+    recipient_email: z
+      .string()
+      .email()
+      .max(320)
+      .describe(
+        'Email of the account to share with: someone else who already has an account here.',
+      ),
+    session_id: sessionIdInput,
   }),
   name: 'me_share_session',
   output: writeResult(z.object({ expires_at: isoDateTime(), grant_id: idString() })),
@@ -374,9 +414,9 @@ export const meRevokeSessionShare = write({
   input: z
     .object({
       ...confirmFields,
-      grant_id: uuidInput.optional(),
-      grantee_user_id: uuidInput.optional(),
-      session_id: uuidInput,
+      grant_id: uuidOf('The share, as returned by me_share_session or in shares').optional(),
+      grantee_user_id: uuidOf('User id of the recipient, instead of grant_id').optional(),
+      session_id: sessionIdInput,
     })
     .refine((v) => (v.grant_id === undefined) !== (v.grantee_user_id === undefined), {
       message: 'Provide exactly one of grant_id or grantee_user_id',
@@ -395,7 +435,7 @@ export const meRevokeCliToken = write({
     'Revoke one of your CLI tokens. The CLI stops sending telemetry until re-authenticated in the browser.',
   destructive: true,
   idempotent: true,
-  input: z.object({ ...confirmFields, token_id: uuidInput }),
+  input: z.object({ ...confirmFields, token_id: uuidOf('Token id from me_list_cli_tokens') }),
   name: 'me_revoke_cli_token',
   output: writeResult(TargetResult),
   scopes: ['me:destructive'],
@@ -413,8 +453,10 @@ export const meRequestAccountDeletion = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    confirm_phrase: z.literal(DELETE_CONFIRM_PHRASE),
-    reason: z.string().max(500).optional(),
+    confirm_phrase: z
+      .literal(DELETE_CONFIRM_PHRASE)
+      .describe('The exact phrase, typed by the user.'),
+    reason: z.string().max(500).optional().describe('Optional reason, kept with the request.'),
   }),
   name: 'me_request_account_deletion',
   output: writeResult(z.object({ queued_at: isoDateTime() })),

@@ -4,9 +4,10 @@ import type { NextConfig } from 'next';
 import { buildCsp } from './src/lib/security-headers';
 
 // Baseline security headers applied to every route. The reverse proxy (Traefik,
-// nginx, or a CDN) can tighten these further — e.g. submit the domain to the
-// HSTS preload list, or narrow CSP by switching script-src to a nonce-based
-// policy generated per-request in middleware. The CSP below allows
+// nginx, or a CDN) can tighten these further. HSTS covers this host only:
+// `includeSubDomains; preload` commits every other host on the operator's domain
+// to HTTPS, so it is theirs to add at the proxy. CSP can be narrowed by switching
+// script-src to a nonce-based policy generated per-request in middleware. The CSP below allows
 // 'unsafe-inline' on script-src and style-src because Next.js injects inline
 // hydration scripts and the theme-toggle script in layout.tsx uses
 // dangerouslySetInnerHTML; a nonce-based CSP would remove that allowance but is
@@ -15,7 +16,7 @@ async function headers() {
   return [
     {
       headers: [
-        { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains; preload' },
+        { key: 'Strict-Transport-Security', value: 'max-age=31536000' },
         { key: 'X-Frame-Options', value: 'DENY' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
@@ -29,8 +30,15 @@ async function headers() {
 }
 
 const nextConfig: NextConfig = {
-  experimental: { useTypeScriptCli: true },
+  // `next dev` would otherwise write its own blocks into the tracked AGENTS.md on every start.
+  // `experimental.agentUpgrade` below is the second of the two.
+  agentRules: false,
+  experimental: { agentUpgrade: false, useTypeScriptCli: true },
   headers,
+  // The app never uses next/image. Without this, /_next/image is still served
+  // and decodes images with sharp: an unauthenticated native-code surface that
+  // has had RCE advisories.
+  images: { unoptimized: true },
   output: 'standalone',
   // Prisma's generated client is gitignored and created at build time.
   // Next.js's file tracer doesn't reliably pick up generated code, so we

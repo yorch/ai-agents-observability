@@ -364,13 +364,14 @@ function McpSection({ rows }: { rows: McpUsageRow[] }) {
         const serverRows = rows.filter((r) => r.mcpServer === server);
         const totalCalls = serverRows.reduce((s, r) => s + r.callCount, 0);
         const totalErrors = serverRows.reduce((s, r) => s + r.errorCount, 0);
+        const totalKnown = serverRows.reduce((s, r) => s + r.knownCount, 0);
         return (
           <div key={server} className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-mono font-medium text-text">{server}</span>
               <span className="text-text-3">
-                {totalCalls} {totalCalls === 1 ? 'call' : 'calls'} · {pct(totalErrors, totalCalls)}{' '}
-                errors
+                {totalCalls} {totalCalls === 1 ? 'call' : 'calls'} ·{' '}
+                {totalKnown > 0 ? `${pct(totalErrors, totalKnown)} errors` : 'errors not reported'}
               </span>
             </div>
             {serverRows
@@ -665,7 +666,11 @@ function ToolPerfSection({
                   r.errorCount > 0 ? 'text-crit' : 'text-text-3'
                 }`}
               >
-                {r.errorCount > 0 ? `${r.errorCount} (${pct(r.errorCount, r.callCount)})` : '—'}
+                {r.knownCount === 0
+                  ? 'not reported'
+                  : r.errorCount > 0
+                    ? `${r.errorCount} (${pct(r.errorCount, r.knownCount)})`
+                    : '—'}
               </Cell>
               <Cell
                 num

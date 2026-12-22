@@ -48,7 +48,7 @@ describe('accepts real payloads', () => {
       action: 'opened',
       installation: null,
       pull_request: { head: { ref: 'feat/x' }, number: 1 },
-      repository: { full_name: 'acme/backend' },
+      repository: { full_name: 'acme/backend', id: 1 },
     };
     expect(PullRequestPayloadSchema.safeParse(payload).success).toBe(true);
   });
@@ -58,7 +58,7 @@ describe('accepts real payloads', () => {
       a_field_github_added_last_tuesday: { nested: true },
       action: 'opened',
       pull_request: { head: { ref: 'feat/x' }, number: 1, something_new: 42 },
-      repository: { full_name: 'acme/backend' },
+      repository: { full_name: 'acme/backend', id: 1 },
     };
     expect(PullRequestPayloadSchema.safeParse(payload).success).toBe(true);
   });
@@ -72,7 +72,7 @@ describe('rejects a body routed to the wrong handler', () => {
     const push = {
       commits: [{ id: 'abc123', timestamp: '2026-09-07T00:00:00Z' }],
       ref: 'refs/heads/main',
-      repository: { default_branch: 'main', full_name: 'acme/backend' },
+      repository: { default_branch: 'main', full_name: 'acme/backend', id: 1 },
     };
     expect(PullRequestReviewPayloadSchema.safeParse(push).success).toBe(false);
   });
@@ -95,7 +95,7 @@ describe('rejects a body routed to the wrong handler', () => {
     const payload = {
       action: 'submitted',
       pull_request: { number: 7 },
-      repository: { full_name: 'acme/backend' },
+      repository: { full_name: 'acme/backend', id: 1 },
       review: {},
     };
     expect(PullRequestReviewPayloadSchema.safeParse(payload).success).toBe(false);
@@ -106,7 +106,7 @@ describe('rejects a body routed to the wrong handler', () => {
     const payload = {
       action: 'opened',
       pull_request: { number: 1 },
-      repository: { full_name: 'acme/backend' },
+      repository: { full_name: 'acme/backend', id: 1 },
     };
     expect(PullRequestPayloadSchema.safeParse(payload).success).toBe(false);
   });
@@ -117,7 +117,7 @@ describe('push', () => {
     const push = {
       commits: [{ author: { username: 'dev' }, id: 'abc123', timestamp: '2026-09-07T00:00:00Z' }],
       ref: 'refs/heads/main',
-      repository: { default_branch: 'main', full_name: 'acme/backend' },
+      repository: { default_branch: 'main', full_name: 'acme/backend', id: 1 },
     };
     expect(PushPayloadSchema.safeParse(push).success).toBe(true);
   });
@@ -126,7 +126,7 @@ describe('push', () => {
     const push = {
       commits: [{ author: null, id: 'abc123' }],
       ref: 'refs/heads/main',
-      repository: { full_name: 'acme/backend' },
+      repository: { full_name: 'acme/backend', id: 1 },
     };
     expect(PushPayloadSchema.safeParse(push).success).toBe(true);
   });

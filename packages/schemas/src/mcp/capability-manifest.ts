@@ -45,6 +45,9 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
   'action:admin/retention/actions.ts#setTeamRetention': t('admin_set_team_retention'),
   'action:admin/team-roles/actions.ts#setTeamRole': t('admin_set_team_role'),
   'action:me/sessions/[id]/actions.ts#linkSessionPR': t('me_link_session_pull_request'),
+  'action:me/sessions/[id]/actions.ts#lookupShareRecipient': x(
+    'the web confirm step before a share; an MCP preview deliberately does not say whose address it is',
+  ),
   'action:me/sessions/[id]/actions.ts#revokeShare': t('me_revoke_session_share'),
   'action:me/sessions/[id]/actions.ts#shareSession': t('me_share_session'),
   'action:me/sessions/[id]/actions.ts#submitSessionFeedback': t('me_submit_session_feedback'),

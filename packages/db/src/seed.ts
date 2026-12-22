@@ -152,7 +152,8 @@ const TOOL_NAMES = [
   { value: 'Grep', weight: 9 },
   { value: 'Glob', weight: 5 },
   { value: 'Write', weight: 3 },
-  // Claude Code's real subagent-spawning tool is named 'Task', not 'Agent' — see
+  // Claude Code's subagent-spawning tool: 'Task' in the versions this data imitates,
+  // 'Agent' in current ones; both map to the same category — see
   // apps/hook/src/lib/payload.ts and the fixtures in
   // apps/hook/src/adapters/claude-code-mapping.test.ts. Seeding the real name
   // keeps this on the same path toolCategory() uses in production.
@@ -323,7 +324,7 @@ function hitlSessionFields(opts: {
     frictionScore: faker.datatype.boolean({ probability: 0.7 })
       ? faker.number.float({ fractionDigits: 2, max: 1.0, min: 0.0 })
       : null,
-    gitRemoteUrl: repoName ? `git@github.com:${EXT_ORG}/${repoName}.git` : null,
+    gitRemoteUrl: repoName ? `git@github.com:${SEED_ORG}/${repoName}.git` : null,
     hostHash: faker.string.alphanumeric({ casing: 'lower', length: 16 }),
     interruptCount: faker.number.int({ max: Math.max(1, Math.ceil(userMessageCount / 4)), min: 0 }),
     jiraKey:
@@ -345,12 +346,21 @@ const SEED_PW_PASSWORD = 'demo1234';
 const SEED_ADMIN_EMAIL = 'admin@example.com';
 const SEED_ADMIN_PASSWORD = 'admin1234';
 
+// ── GitHub organization of the seeded teams and repos ─────────────────────────
+//
+// `sync-teams` stores a team as `<org>/<slug>`, so the seed does too: a flat slug hid
+// that the team pages could not open a real team.
+
+const SEED_ORG = 'demo-platform';
+const PLATFORM_TEAM_SLUG = `${SEED_ORG}/platform`;
+const PLATFORM_TEAM_GITHUB_ID = BigInt(1_234_567);
+
 // ── Extra teams for multi-team demo ──────────────────────────────────────────
 
 const EXTRA_TEAMS = [
   {
     githubId: BigInt(3_000_001),
-    githubSlug: 'demo-frontend',
+    githubSlug: `${SEED_ORG}/frontend`,
     name: 'Frontend Team',
     repo: {
       cwdSuffix: 'projects/frontend-app',
@@ -374,7 +384,7 @@ const EXTRA_TEAMS = [
   },
   {
     githubId: BigInt(3_000_002),
-    githubSlug: 'demo-backend',
+    githubSlug: `${SEED_ORG}/backend`,
     name: 'Backend Team',
     repo: { cwdSuffix: 'projects/backend-api', githubId: BigInt(555_777_002), name: 'backend-api' },
     users: [
@@ -777,8 +787,11 @@ async function insertEvents(
         min: toolName === 'Bash' ? 30 : 5,
       });
       const turnNum = eventTurn(e);
-      // Non-zero exit + interrupt correlate with an errored tool call.
-      const exitStatus = wasDenied || faker.datatype.boolean({ probability: 0.05 }) ? 1 : 0;
+      // Non-zero exit + interrupt correlate with an errored tool call. Codex reports
+      // an outcome for only some calls, and the seeded ones carry none, so that
+      // "not reported" is something a reviewer sees.
+      const failed = wasDenied || faker.datatype.boolean({ probability: 0.05 });
+      const exitStatus = agentType === 'CODEX' ? null : failed ? 1 : 0;
       const wasInterrupted = faker.datatype.boolean({ probability: 0.03 });
       // Skill invocation (skill_name/slash_command) and the mcp__server__tool
       // decomposition into mcp_server/mcp_tool are both Claude Code payload
@@ -957,6 +970,8 @@ async function basicSeed() {
   }
   const existingPw = await db.user.findUnique({ where: { email: SEED_PW_EMAIL } });
   if (existingPw) {
+    await db.$executeRaw`DELETE FROM events WHERE user_id = ${existingPw.id}::uuid`;
+    await db.session.deleteMany({ where: { userId: existingPw.id } });
     await db.auditLog.deleteMany({ where: { actorUserId: existingPw.id } });
     await db.user.delete({ where: { id: existingPw.id } });
   }
@@ -967,19 +982,17 @@ async function basicSeed() {
     await db.auditLog.deleteMany({ where: { actorUserId: existingAdmin.id } });
     await db.user.delete({ where: { id: existingAdmin.id } });
   }
-  await db.repo.deleteMany({ where: { githubOwner: 'demo-platform' } });
+  await db.repo.deleteMany({ where: { githubOwner: SEED_ORG } });
   if (existing) {
     await db.auditLog.deleteMany({ where: { actorUserId: existing.id } });
     await db.user.delete({ where: { id: existing.id } });
   }
-  const existingTeam = await db.team.findUnique({ where: { githubSlug: 'demo-platform' } });
-  if (existingTeam) {
-    await db.team.delete({ where: { id: existingTeam.id } });
-  }
+  // By GitHub id: a database seeded by an older version has the team under another slug.
+  await db.team.deleteMany({ where: { githubId: PLATFORM_TEAM_GITHUB_ID } });
   const team = await db.team.create({
     data: {
-      githubId: BigInt(1234567),
-      githubSlug: 'demo-platform',
+      githubId: PLATFORM_TEAM_GITHUB_ID,
+      githubSlug: PLATFORM_TEAM_SLUG,
       name: 'Platform Team',
       syncedAt: new Date(),
     },
@@ -1147,19 +1160,31 @@ async function basicSeed() {
           `;
           continue;
         }
-        const eventType = faker.helpers.arrayElement([
-          'PreToolUse',
-          'PostToolUse',
-          'UserPromptSubmit',
-          'SessionStart',
-        ]);
+        if (e % 3 === 1) {
+          await db.$executeRaw`
+            INSERT INTO events (
+              event_id, session_id, user_id, ts, agent_type, event_type, mode
+            ) VALUES (
+              ${eventId}::uuid, ${session.sessionId}::uuid, ${user.id}::uuid, ${ts},
+              'CLAUDE_CODE', 'UserPromptSubmit',
+              'normal'
+            )
+            ON CONFLICT (session_id, event_id, ts) DO NOTHING
+          `;
+          continue;
+        }
+        const toolName = pickToolName('CLAUDE_CODE');
         await db.$executeRaw`
           INSERT INTO events (
-            event_id, session_id, user_id, ts, agent_type, event_type, mode
+            event_id, session_id, user_id, ts, agent_type, event_type,
+            tool_name, tool_category, tool_duration_ms, tool_exit_status, mode, tool_use_id
           ) VALUES (
             ${eventId}::uuid, ${session.sessionId}::uuid, ${user.id}::uuid, ${ts},
-            'CLAUDE_CODE', ${eventType},
-            'normal'
+            'CLAUDE_CODE', 'PostToolUse',
+            ${toolName}, ${toolCategory('CLAUDE_CODE', toolName)},
+            ${faker.number.int({ max: 3000, min: 20 })},
+            ${faker.datatype.boolean({ probability: 0.05 }) ? 1 : 0},
+            'normal', ${seedToolUseId('CLAUDE_CODE')}
           )
           ON CONFLICT (session_id, event_id, ts) DO NOTHING
         `;
@@ -1356,8 +1381,6 @@ async function basicSeed() {
 }
 
 // ── Extensive seed ────────────────────────────────────────────────────────────
-
-const EXT_ORG = 'demo-platform';
 
 const EXT_DEVS = [
   {
@@ -1758,13 +1781,14 @@ async function extensiveSeed() {
       await db.auditLog.deleteMany({ where: { actorUserId: { in: extraIds } } });
       await db.user.deleteMany({ where: { id: { in: extraIds } } });
     }
-    await db.repo.deleteMany({ where: { githubOwner: teamDef.githubSlug } });
-    await db.team.deleteMany({ where: { githubSlug: teamDef.githubSlug } });
+    // By GitHub id: an older seed used another owner and slug for the same rows.
+    await db.repo.deleteMany({ where: { githubId: teamDef.repo.githubId } });
+    await db.team.deleteMany({ where: { githubId: teamDef.githubId } });
   }
 
   // ── Cleanup: ext-only repos (basic will handle demo-platform repo + team) ──────────
   await db.repo.deleteMany({
-    where: { githubName: { in: ['api-service', 'infra-scripts'] }, githubOwner: EXT_ORG },
+    where: { githubName: { in: ['api-service', 'infra-scripts'] }, githubOwner: SEED_ORG },
   });
 
   // ── Build on top of basic seed ────────────────────────────────────────────────
@@ -1772,9 +1796,9 @@ async function extensiveSeed() {
   const now = Date.now();
 
   // ── Look up entities created by basic ─────────────────────────────────────────
-  const team = await db.team.findUniqueOrThrow({ where: { githubSlug: EXT_ORG } });
+  const team = await db.team.findUniqueOrThrow({ where: { githubSlug: PLATFORM_TEAM_SLUG } });
   const demoAppRepo = await db.repo.findFirstOrThrow({
-    where: { githubName: 'demo-app', githubOwner: EXT_ORG },
+    where: { githubName: 'demo-app', githubOwner: SEED_ORG },
   });
   const adminUser = await db.user.findUniqueOrThrow({ where: { email: SEED_ADMIN_EMAIL } });
 
@@ -1797,7 +1821,7 @@ async function extensiveSeed() {
         defaultBranch: 'main',
         githubId: teamDef.repo.githubId,
         githubName: teamDef.repo.name,
-        githubOwner: teamDef.githubSlug,
+        githubOwner: SEED_ORG,
         owningTeamId: extraTeam.id,
       },
     });
@@ -1944,7 +1968,7 @@ async function extensiveSeed() {
         defaultBranch: 'main',
         githubId: r.githubId,
         githubName: r.name,
-        githubOwner: EXT_ORG,
+        githubOwner: SEED_ORG,
         owningTeamId: team.id,
       },
     });
@@ -2882,8 +2906,20 @@ async function seedAlertRuntime(adminUserId: string): Promise<void> {
       acknowledged: false,
       details: {
         teams: [
-          { avgCost: 45.2, currentCost: 88.5, sigma: 2.9, stddev: 15.0, teamSlug: 'platform' },
-          { avgCost: 32.1, currentCost: 65.5, sigma: 2.7, stddev: 12.4, teamSlug: 'frontend' },
+          {
+            avgCost: 45.2,
+            currentCost: 88.5,
+            sigma: 2.9,
+            stddev: 15.0,
+            teamSlug: PLATFORM_TEAM_SLUG,
+          },
+          {
+            avgCost: 32.1,
+            currentCost: 65.5,
+            sigma: 2.7,
+            stddev: 12.4,
+            teamSlug: `${SEED_ORG}/frontend`,
+          },
         ],
         windowDays: 7,
       },
@@ -3307,6 +3343,8 @@ async function finalizeTelemetry() {
     WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
   `);
 
+  await seedCompanionEvents();
+
   // 2. Transcript pointers on a realistic fraction of sessions that lack one. The
   //    showcase transcript is a real S3 upload; these are synthetic pointers so
   //    the transcript-dependent COUNTs (secret-exposure denominator) are coherent.
@@ -3338,7 +3376,7 @@ async function finalizeTelemetry() {
   `);
 
   // 4. Materialize the continuous aggregates the org cost rollups now read
-  //    (getWeeklyCostTrend / getCostByTeam / getCostPerDeveloper). A cagg created
+  //    (getWeeklyCostTrend / getCostByTeam). A cagg created
   //    WITH NO DATA is otherwise empty until the hourly policy runs. Refresh can't
   //    run inside a txn; guarded so a non-Timescale dev DB doesn't fail the seed.
   for (const cagg of ['daily_cost_by_user', 'daily_cost_by_model', 'daily_tool_usage']) {
@@ -3356,6 +3394,86 @@ async function finalizeTelemetry() {
   //    redistributes those dollars for display without re-entering it.
   const attributed = await attributeToolCosts();
   console.log(`    ${attributed} tool events attributed`);
+}
+
+/**
+ * The rows every agent emits around the ones seeded above.
+ *
+ * Production writes a tool call twice, and its `PreToolUse` row carries the same tool
+ * block as its `PostToolUse`. A seed with only the second half hides every query that
+ * counts rows instead of calls, so each completed call gets its first half here, for
+ * whichever inserter wrote it. Ids are derived from the source row, so a re-run adds
+ * nothing.
+ */
+async function seedCompanionEvents() {
+  const preColumns = `session_id, user_id, agent_type, run_kind, mode, turn_number,
+    tool_name, tool_category, tool_input_bytes, tool_target_hash, tool_action,
+    mcp_server, mcp_tool, subagent_type, skill_name, skill_path, slash_command`;
+
+  // The first half of every completed call: no exit status, duration or output yet.
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, ts, event_type, tool_use_id, ${preColumns})
+    SELECT md5(event_id::text || ':pre')::uuid,
+           ts - make_interval(secs => COALESCE(tool_duration_ms, 0) / 1000.0),
+           'PreToolUse', tool_use_id, ${preColumns}
+    FROM events
+    WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+
+  // Claude Code calls that failed before failures were captured: a PreToolUse and
+  // nothing after it. Every install that predates that capture has these.
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, ts, event_type, tool_use_id, ${preColumns})
+    SELECT md5(event_id::text || ':lost')::uuid, ts + INTERVAL '1 second', 'PreToolUse',
+           'toolu_' || left(md5(event_id::text || ':lost'), 24), ${preColumns}
+    FROM events
+    WHERE event_type = 'PostToolUse' AND tool_use_id IS NOT NULL
+      AND run_kind = 'INTERACTIVE'
+      AND ('x' || left(md5(event_id::text), 4))::bit(16)::int % 40 = 0
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+
+  // A subagent finishing, a session ending, and an occasional context compaction.
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, session_id, user_id, ts, agent_type, event_type, run_kind, mode)
+    SELECT md5(event_id::text || ':substop')::uuid, session_id, user_id, ts, agent_type,
+           'SubagentStop', run_kind, mode
+    FROM events
+    WHERE event_type = 'PostToolUse' AND subagent_type IS NOT NULL
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, session_id, user_id, ts, agent_type, event_type, run_kind, mode)
+    SELECT md5(s.session_id::text || k.event_type)::uuid, s.session_id, s.user_id,
+           CASE k.event_type WHEN 'SessionEnd' THEN s.ended_at
+                ELSE s.started_at + (s.ended_at - s.started_at) / 2 END,
+           s.agent_type::text, k.event_type, s.run_kind::text, s.mode
+    FROM sessions s
+    CROSS JOIN (VALUES ('SessionEnd'), ('PreCompact')) AS k(event_type)
+    WHERE s.ended_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id)
+      AND (k.event_type = 'SessionEnd'
+           OR ('x' || left(md5(s.session_id::text), 4))::bit(16)::int % 20 = 0)
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+
+  // Session counters describe the session's own events, as ingest derives them. The
+  // literals the inserters used would contradict every per-tool view of the same data.
+  await db.$executeRawUnsafe(`
+    UPDATE sessions s SET tool_call_count = c.calls, tool_error_count = c.errors
+    FROM (
+      SELECT session_id,
+             COUNT(*) AS calls,
+             COUNT(*) FILTER (
+               WHERE tool_exit_status <> 0 AND tool_was_denied IS DISTINCT FROM true
+             ) AS errors
+      FROM events
+      WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
+      GROUP BY session_id
+    ) c
+    WHERE s.session_id = c.session_id
+  `);
 }
 
 // ── Non-interactive runs (P13-002) ────────────────────────────────────────────

@@ -1,6 +1,11 @@
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, EmptyState } from '@/components/ui';
-import { getKnowledgeTopics, type KnowledgeTopicRow } from '@/lib/knowledge-queries';
+import {
+  getKnowledgeTopics,
+  type KnowledgeTopicRow,
+  MIN_CLUSTER_SESSIONS,
+  MIN_CLUSTER_USERS,
+} from '@/lib/knowledge-queries';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
@@ -11,11 +16,9 @@ export const dynamic = 'force-dynamic';
 // sessions across many people keep hitting is a documentation / onboarding /
 // tooling signal — the module 40 devs asked to explain has a docs problem.
 //
-// Privacy: aggregate and visibility-scoped in the query; small-n suppression here
-// hides any topic that too few distinct people touched, so the view can never be
+// Privacy: aggregate and visibility-scoped in the query; the query also
+// leaves out any topic that too few distinct people touched, so the view can never be
 // used to infer that a specific person asked about something.
-const MIN_SESSIONS = 3;
-const MIN_USERS = 2;
 
 export default async function OrgKnowledgePage({
   searchParams,
@@ -27,12 +30,7 @@ export default async function OrgKnowledgePage({
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
   const since = daysAgo(range);
-  const { topics, totalSessions } = await getKnowledgeTopics(since);
-
-  const visible = topics.filter((t) => t.sessionCount >= MIN_SESSIONS && t.userCount >= MIN_USERS);
-  const suppressed = topics.filter(
-    (t) => t.sessionCount > 0 && (t.sessionCount < MIN_SESSIONS || t.userCount < MIN_USERS),
-  ).length;
+  const { suppressed, topics: visible, totalSessions } = await getKnowledgeTopics(since);
 
   return (
     <div className="space-y-6">
@@ -64,8 +62,8 @@ export default async function OrgKnowledgePage({
             </div>
             {visible.length === 0 ? (
               <CardEmpty>
-                No topic cleared the small-n threshold ({MIN_SESSIONS}+ sessions across {MIN_USERS}+
-                developers) in this period.
+                No topic cleared the small-n threshold ({MIN_CLUSTER_SESSIONS}+ sessions across{' '}
+                {MIN_CLUSTER_USERS}+ developers) in this period.
               </CardEmpty>
             ) : (
               <div className="space-y-2.5">
@@ -79,7 +77,8 @@ export default async function OrgKnowledgePage({
           <p className="text-xs text-text-3">
             Topics are matched by a fixed keyword taxonomy over user prompts — directional, not
             exact. Counts are aggregate and visibility-scoped to org-metadata sharers; topics
-            touched by fewer than {MIN_SESSIONS} sessions or {MIN_USERS} developers are suppressed
+            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_CLUSTER_USERS} developers
+            are suppressed
             {suppressed > 0 ? ` (${suppressed} hidden this window)` : ''}. No conversation content
             is shown — drill-down into any individual transcript still goes through the audited
             search and session paths.

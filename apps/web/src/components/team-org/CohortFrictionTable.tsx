@@ -4,25 +4,11 @@ import type { CohortFrictionRow } from '@/lib/cohort-queries';
 import { frictionBadge } from '@/lib/effectiveness';
 import { fmtFriction } from '@/lib/fmt';
 
-// Small-n suppression mirrors the effectiveness aggregates elsewhere on
-// /org/dashboard: a cohort must have enough distinct devs and enough scored
-// sessions before its median is shown, so a single new hire's friction score
-// is never individually re-identifiable.
-const MIN_COHORT_USERS = 3;
-const MIN_COHORT_SCORED_SESSIONS = 5;
-
 // Org cohort friction divergence — median friction per first-seen-month
 // cohort, so a lead can see whether newer cohorts ramp to the same
 // effectiveness as veterans. Server component (pure render); the query is
-// already visibility-scoped to org-metadata sharers.
+// already visibility-scoped to org-metadata sharers and leaves out small cohorts.
 export function CohortFrictionTable({ rows }: { rows: CohortFrictionRow[] }) {
-  const qualifying = rows.filter(
-    (r) =>
-      r.userCount >= MIN_COHORT_USERS &&
-      r.scoredSessions >= MIN_COHORT_SCORED_SESSIONS &&
-      r.medianFriction !== null,
-  );
-
   return (
     <Card title="Cohort friction divergence" contentClassName="space-y-3">
       <p className="text-xs text-text-2">
@@ -30,7 +16,7 @@ export function CohortFrictionTable({ rows }: { rows: CohortFrictionRow[] }) {
         or enablement gap. Aggregate, ≥3 devs per cohort.
       </p>
 
-      {qualifying.length === 0 ? (
+      {rows.length === 0 ? (
         <CardEmpty>Not enough data per cohort to compare.</CardEmpty>
       ) : (
         <Table
@@ -41,9 +27,8 @@ export function CohortFrictionTable({ rows }: { rows: CohortFrictionRow[] }) {
             { label: 'Scale 0–1' },
           ]}
         >
-          {qualifying.map((r) => {
-            // Non-null: filtered above.
-            const median = r.medianFriction as number;
+          {rows.map((r) => {
+            const median = r.medianFriction;
             const badge = frictionBadge(median);
             return (
               <Row key={r.cohortMonth}>

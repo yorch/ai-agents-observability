@@ -2,6 +2,7 @@ import { approveGrant, revokeGrant } from '@ai-agents-observability/actions';
 import { adminApproveGrants, adminRevokeGrant } from '@ai-agents-observability/schemas';
 
 import {
+  type DiffEntry,
   defineTool,
   hashBeforeImage,
   McpToolError,
@@ -22,7 +23,6 @@ type GrantRow = {
   targetUserId?: string | null;
   targetSessionId?: string | null;
   justification?: string;
-  grantee?: { githubLogin: string | null; displayName: string | null } | null;
 };
 
 function grantState(g: GrantRow) {
@@ -35,27 +35,79 @@ function grantState(g: GrantRow) {
   };
 }
 
-const clip = (value: string, max: number) =>
-  value.length <= max ? value : `${value.slice(0, max)}...`;
-const quote = (value: string | null | undefined, max = 60) =>
-  JSON.stringify(clip((value ?? '').replace(/\s+/g, ' '), max));
+/** `"login" (user <id>)`. The name is recorded text, so the id is what identifies the person. */
+type Person = {
+  id: string;
+  displayName: string | null;
+  email: string | null;
+  githubLogin: string | null;
+};
+const PERSON_SELECT = { displayName: true, email: true, githubLogin: true, id: true } as const;
+const personText = (id: string, u: Person | undefined): string =>
+  u
+    ? `${JSON.stringify(u.githubLogin ?? u.email ?? u.displayName ?? 'unnamed')} (user ${id})`
+    : `user ${id}, who no longer exists`;
 
-/** `who gains <scope> access to <target> for N hours, because "<justification>"`. */
-async function describeGrant(ctx: ToolCtx, g: GrantRow, hours: number): Promise<string> {
-  const who = quote(g.grantee?.githubLogin ?? g.grantee?.displayName ?? g.granteeUserId);
-  let target = 'an unspecified target';
-  if (g.targetSessionId) {
-    target = `session ${g.targetSessionId}`;
-  } else if (g.targetUserId) {
-    const u = isUuid(g.targetUserId)
-      ? await ctx.db.user.findUnique({
-          select: { displayName: true, githubLogin: true },
-          where: { id: g.targetUserId },
-        })
-      : null;
-    target = `all sessions of ${quote(u?.githubLogin ?? u?.displayName ?? g.targetUserId)}`;
-  }
-  return `${who} gains ${g.scope} access to ${target} for ${hours}h; reason ${quote(g.justification, 200)}`;
+const SESSION_REASON = 'owner of the one session named by a grant request, for an ORG_ADMIN';
+
+/**
+ * WHO gains access to WHAT and why (review F10), one diff entry per fact, so an approver
+ * reads each one in full: nothing here is clipped.
+ */
+async function describeGrants(
+  ctx: ToolCtx,
+  grants: readonly GrantRow[],
+  change: 'approve' | 'revoke',
+): Promise<DiffEntry[]> {
+  const sessionIds = grants.flatMap((g) => (g.targetSessionId ? [g.targetSessionId] : []));
+  const sessions =
+    sessionIds.length === 0
+      ? []
+      : await ctx.allRunsDb(SESSION_REASON).session.findMany({
+          select: { sessionId: true, userId: true },
+          where: { sessionId: { in: sessionIds } },
+        });
+  const ownerOf = new Map(sessions.map((x) => [x.sessionId, x.userId]));
+  const userIds = new Set([
+    ...grants.map((g) => g.granteeUserId),
+    ...grants.flatMap((g) => (g.targetUserId ? [g.targetUserId] : [])),
+    ...ownerOf.values(),
+  ]);
+  const users: Person[] = await ctx.db.user.findMany({
+    select: PERSON_SELECT,
+    where: { id: { in: [...userIds] } },
+  });
+  const byId = new Map(users.map((u) => [u.id, u]));
+  const person = (id: string) => personText(id, byId.get(id));
+
+  const target = (g: GrantRow): string => {
+    if (g.targetSessionId) {
+      const owner = ownerOf.get(g.targetSessionId);
+      return owner
+        ? `session ${g.targetSessionId} of ${person(owner)}`
+        : `session ${g.targetSessionId}, which does not exist`;
+    }
+    if (g.targetUserId) {
+      return byId.has(g.targetUserId)
+        ? `all sessions of ${person(g.targetUserId)}`
+        : `${person(g.targetUserId)}${change === 'approve' ? '; this request will be closed, not approved' : ''}`;
+    }
+    return 'an unspecified target';
+  };
+  return grants.flatMap((g, i) => {
+    const label = grants.length === 1 ? 'grant' : `grant ${i + 1} of ${grants.length}`;
+    const fact = (name: string, value: string | null) =>
+      change === 'approve'
+        ? entry(`${label}: ${name}`, null, text(value))
+        : entry(`${label}: ${name}`, text(value), null);
+    return [
+      fact('person', person(g.granteeUserId)),
+      fact('access to', target(g)),
+      fact('scope', g.scope),
+      fact('reason they gave', g.justification ?? null),
+      fact('id', g.id),
+    ];
+  });
 }
 
 const SELF_REFUSAL = 'You cannot approve your own access request; ask another admin.';
@@ -68,7 +120,6 @@ async function loadGrants(ctx: ToolCtx, ids: readonly string[]): Promise<GrantRo
   }
   await lockRows(ctx, 'access_grants', unique);
   const rows = await ctx.db.accessGrant.findMany({
-    include: { grantee: { select: { displayName: true, githubLogin: true } } },
     where: { id: { in: unique } },
   });
   if (rows.length !== unique.length) {
@@ -84,6 +135,7 @@ const approve = defineTool(
     const approved: string[] = [];
     const skipped: { id: string; reason: string }[] = [];
     let firstRefusal: McpToolError | null = null;
+    let closed = false;
     for (const id of [...new Set(input.grant_ids)].sort()) {
       const outcome = await approveGrant(actionCtx, { hours: input.hours, id });
       if (outcome.ok) {
@@ -95,6 +147,17 @@ const approve = defineTool(
       if (outcome.code === 'self_action_refused') {
         skipped.push({ id, reason: 'self_approval_refused' });
       } else if (outcome.code === 'conflict') {
+        // A request whose target user was erased is closed by the domain (revoked, with an
+        // audit row) and reported as a conflict. That is a change to keep, not a refusal.
+        const now = await ctx.db.accessGrant.findUnique({
+          select: { grantedAt: true, revokedAt: true },
+          where: { id },
+        });
+        if (now && now.grantedAt === null && now.revokedAt !== null) {
+          closed = true;
+          skipped.push({ id, reason: 'target_missing' });
+          continue;
+        }
         skipped.push({ id, reason: 'not_pending' });
       } else {
         // forbidden / audit_unavailable / anything unexpected: abort and roll back.
@@ -102,7 +165,7 @@ const approve = defineTool(
       }
       firstRefusal ??= toolErrorFromAction(outcome.code);
     }
-    if (approved.length === 0 && firstRefusal) {
+    if (approved.length === 0 && !closed && firstRefusal) {
       throw firstRefusal;
     }
     return applied(ctx, { approved, skipped });
@@ -127,17 +190,7 @@ const approve = defineTool(
           entry('grants_approved', 0, grants.length),
           entry('expires_at', null, text(expires)),
           entry('hours', null, input.hours),
-          // WHO gains access to WHAT (review F10): grantee login, the target person or
-          // session, the scope and the stated justification, each quoted and truncated.
-          ...(await Promise.all(
-            grants.map(async (g) =>
-              entry(
-                `grant ${g.id}`,
-                text('pending'),
-                text(await describeGrant(ctx, g, input.hours)),
-              ),
-            ),
-          )),
+          ...(await describeGrants(ctx, grants, 'approve')),
         ],
         targets: grants.map((g) => g.id),
         will_change: `Give each listed person transcript access to the stated target for ${input.hours} hours`,
@@ -163,7 +216,7 @@ const revoke = defineTool(
       }
       return {
         beforeHash: await hashBeforeImage(grantState(grant)),
-        diff: [entry('revoked', false, true), entry('scope', text(grant.scope), text(grant.scope))],
+        diff: [entry('revoked', false, true), ...(await describeGrants(ctx, [grant], 'revoke'))],
         targets: [grant.id],
         will_change: 'Revoke this access grant immediately',
       };

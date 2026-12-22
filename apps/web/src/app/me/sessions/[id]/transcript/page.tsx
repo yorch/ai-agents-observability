@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { TranscriptPanel } from '@/components/me/TranscriptPanel';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
+import { pageParams } from '@/lib/route-params';
 import { getSession } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +16,7 @@ export default async function TranscriptPage({ params }: { params: Promise<PageP
     return redirectToLogin();
   }
 
-  const { id } = await params;
+  const { id } = await pageParams(params);
   const session = await getSession(user.id, id);
   if (!session) {
     notFound();

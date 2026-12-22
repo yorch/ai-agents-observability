@@ -41,15 +41,26 @@ curl http://localhost:4001/health
 
 4. **PR bot comment permission missing?** — The GitHub App needs `Pull requests: Read & Write`. Check App permissions in GitHub settings.
 
-5. **Handler crash?** — If `apps/github-app` exits on a malformed event, GitHub retries with exponential backoff. The retry will succeed once the service is restarted.
+5. **Handler failed, or the service died mid-way?** — GitHub shows these as delivered, because the service answers 202 before it processes. Look for `webhook.handler.error` and `webhook.delivery.stale` in the logs, a `webhook_deliveries_stale` gauge above 0, or list them:
 
-6. **Rate limited by GitHub API?** — Log lines will include `X-RateLimit-Remaining: 0`. Wait for the reset window or use a different installation token.
+   ```sql
+   SELECT delivery_id, event_type, action, repo, status, received_at, error_text
+   FROM webhook_deliveries
+   WHERE status = 'error'
+      OR (status = 'received' AND received_at < now() - interval '15 minutes')
+   ORDER BY received_at DESC;
+   ```
+
+6. **Service does not start?** — `GITHUB_APP_PRIVATE_KEY must be the base64 of the .pem file` means the key cannot be parsed. See [github-app-setup.md](../github-app-setup.md) §5.
+
+7. **Rate limited by GitHub API?** — Log lines will include `X-RateLimit-Remaining: 0`. Wait for the reset window or use a different installation token.
 
 ## Mitigate
 
 - Fix the webhook secret and restart `apps/github-app`.
 - For local dev: restart the smee relay and the github-app service.
-- Trigger a manual redelivery from GitHub App → Recent Deliveries → Redeliver.
+- **Redeliver what was lost.** GitHub never redelivers by itself, and only lets you do it for 3 days: GitHub App → Advanced → Recent Deliveries → Redeliver. A redelivery keeps its delivery id. The service runs it again if the first attempt failed (`error`), was abandoned (`received` for over 15 minutes) or never arrived; it answers `duplicate: true` if it was already processed. An old delivery does not undo a merge.
+- If PR rollups look wrong (cost, sessions, CI failures), restart `apps/github-app`. It recomputes every rollup that disagrees with its sessions and check runs at startup, and those of PRs merged in the last 30 days every 15 minutes (`pr.rollup.refreshed` in the logs).
 - If session→PR linking is stale, run or wait for the PR-link backfill path in `apps/github-app/src/lib/backfill-pr-links.ts`.
 
 ## Escalate

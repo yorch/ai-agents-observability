@@ -10,6 +10,8 @@ import type { GrantScope } from '@ai-agents-observability/db';
 import { revalidatePath } from 'next/cache';
 
 import { withActionResult } from '@/lib/action-result';
+import { resolveGrantTarget } from '@/lib/grant-target';
+import { getPrisma } from '@/lib/prisma';
 import { requireGrantRequester, requireOrgAdmin } from '@/lib/roles';
 import { toActionResult, webActionCtx } from '@/lib/web-action-ctx';
 
@@ -25,11 +27,23 @@ function parseHours(formData: FormData): number | null {
  */
 export const requestGrant = withActionResult(async (formData) => {
   const { user } = await requireGrantRequester();
+  const scope = String(formData.get('scope') ?? '');
+  const target = await resolveGrantTarget(getPrisma(), {
+    scope,
+    session: String(formData.get('targetSession') ?? ''),
+    user: String(formData.get('targetUser') ?? ''),
+  });
+  if (!target.ok) {
+    return target;
+  }
+  const reason = String(formData.get('justification') ?? '').trim();
   const outcome = await requestGrantDomain(await webActionCtx(user.id), {
-    justification: String(formData.get('justification') ?? ''),
-    scope: String(formData.get('scope') ?? '') as GrantScope,
-    targetSessionId: String(formData.get('targetSessionId') ?? ''),
-    targetUserId: String(formData.get('targetUserId') ?? ''),
+    // The login goes on the record as typed: the requester, whose own list shows
+    // only an id, and the approving admin can both tell who was meant.
+    justification: target.login && reason ? `[@${target.login}] ${reason}` : reason,
+    scope: scope as GrantScope,
+    targetSessionId: target.targetSessionId,
+    targetUserId: target.targetUserId,
   });
   const result = toActionResult(outcome, () => 'Request submitted.');
   if (result.ok) {
@@ -55,11 +69,14 @@ export const approveGrant = withActionResult(async (formData) => {
   return result;
 });
 
-/** R8: approve every pending grant except the actor's own, with one bounded window. */
+/** R8: approve every listed pending grant except the actor's own, with one bounded window. */
 export const approveAllPending = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   const outcome = await approveAllPendingDomain(await webActionCtx(user.id), {
     hours: parseHours(formData),
+    // Only what the admin was shown: a request filed after the page rendered
+    // waits for the next look.
+    ids: formData.getAll('id').map(String),
   });
   const result = toActionResult(outcome, (v) =>
     v.skippedOwn > 0

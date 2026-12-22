@@ -15,6 +15,7 @@ import {
 } from '../lib/paths';
 import { openQueue } from '../lib/queue';
 import { openQueueReader } from '../lib/queue-reader';
+import { corruptQueueFiles, isCorrupt, recoveryDebris, salvagedMode } from '../lib/queue-recovery';
 import { collatedDir } from '../lib/transcript-collate';
 
 export async function runPurge(args: string[]): Promise<number> {
@@ -25,7 +26,7 @@ export async function runPurge(args: string[]): Promise<number> {
     process.stdout.write(
       [
         'This will permanently delete all local telemetry data:',
-        `  event queue:    ${queuePath()} (+ -wal/-shm)`,
+        `  event queue:    ${queuePath()} (+ -wal/-shm, and any damaged copy kept beside it)`,
         `  ship queue:     ${shipQueueDir()}`,
         `  log file:       ${logPath()}`,
         `  staged uploads: ${collatedDir()}`,
@@ -65,6 +66,9 @@ export async function runPurge(args: string[]): Promise<number> {
     }
     await stopLeaseHolderIfAny();
   } catch (err) {
+    if (isCorrupt(err)) {
+      priorMode = salvagedMode();
+    }
     process.stderr.write(
       `Warning: could not stop the running drainer: ${(err as Error).message}\n`,
     );
@@ -100,6 +104,9 @@ export async function runPurge(args: string[]): Promise<number> {
   // local telemetry data", and a stale -wal can be replayed into a fresh DB.
   tryRemove(`${queuePath()}-wal`);
   tryRemove(`${queuePath()}-shm`);
+  for (const file of [...corruptQueueFiles(), ...recoveryDebris()]) {
+    tryRemove(file);
+  }
   tryRemove(shipQueueDir(), true);
   tryRemove(logPath());
   tryRemove(`${logPath()}.1`); // the rotated generation (lib/log.ts)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -107,7 +107,7 @@ describe('omp adapter', () => {
 
   it('names both documented config roots in the install snippet', () => {
     const snippet = ompAdapter.installConfig().renderSnippet('/usr/local/bin/aiot');
-    expect(snippet).toContain('.omp/agent/hooks');
+    expect(snippet).toContain('.omp/agent/extensions');
     expect(snippet).toContain('.oh-omp');
   });
 
@@ -129,6 +129,27 @@ describe('omp adapter', () => {
     const snippet = ompAdapter.installConfig().renderSnippet('/usr/local/bin/aiot');
     expect(snippet).toContain('omp-hooks');
     expect(snippet).toContain("'hook', kind, '--agent', 'omp'");
+  });
+});
+
+describe('selectAdapter with an unknown agent', () => {
+  it('falls back to Claude Code but says so in the log', () => {
+    const home = mkdtempSync(join(tmpdir(), 'unknown-agent-'));
+    const before = process.env.AIOT_HOME;
+    process.env.AIOT_HOME = home;
+    try {
+      expect(selectAdapter('codx').agentType).toBe('CLAUDE_CODE');
+      const text = readFileSync(join(home, 'hook.log'), 'utf8');
+      expect(text).toContain('hook.unknown_agent');
+      expect(text).toContain('codx');
+    } finally {
+      if (before === undefined) {
+        delete process.env.AIOT_HOME;
+      } else {
+        process.env.AIOT_HOME = before;
+      }
+      rmSync(home, { force: true, recursive: true });
+    }
   });
 });
 

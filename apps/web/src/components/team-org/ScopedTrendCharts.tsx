@@ -8,27 +8,34 @@ import { WeeklyDigestTable } from './WeeklyDigestTable';
 
 const MIN_POINTS = 2;
 
-/** A compact, aggregate-only 90-day view of when sessions were active. */
-function ActivityCalendar({ points }: { points: ScopedTrendPoint[] }) {
+/** The days a view covers, as passed to the queries that produced its points. */
+export type TrendPeriod = { end: Date; start: Date };
+
+const DAY_MS = 86_400_000;
+
+/**
+ * A compact, aggregate-only view of when sessions were active. It draws exactly
+ * the selected period: a day outside it was never queried, so showing it as
+ * "0 sessions" would be a false statement.
+ */
+function ActivityCalendar({ period, points }: { period: TrendPeriod; points: ScopedTrendPoint[] }) {
   const byDay = new Map(points.map((point) => [point.day.toISOString().slice(0, 10), point]));
-  const end = new Date();
-  end.setUTCHours(0, 0, 0, 0);
-  const start = new Date(end);
-  start.setUTCDate(start.getUTCDate() - 90);
+  const first = Math.floor(period.start.getTime() / DAY_MS);
+  const last = Math.floor(period.end.getTime() / DAY_MS);
   const max = Math.max(...points.map((point) => point.sessionCount), 1);
-  const days = Array.from({ length: 91 }, (_, index) => {
-    const day = new Date(start);
-    day.setUTCDate(start.getUTCDate() + index);
-    return day;
-  });
+  const days = Array.from(
+    { length: Math.max(1, last - first + 1) },
+    (_, index) => new Date((first + index) * DAY_MS),
+  );
 
   return (
     <Card title="Activity calendar" caption="Sessions by day · darker cells indicate more activity">
+      {/* biome-ignore lint/a11y/useSemanticElements: a chart is not a form fieldset */}
       <div
         className="grid gap-1"
         style={{ gridTemplateColumns: 'repeat(13, minmax(0, 1fr))' }}
-        role="img"
-        aria-label="90-day activity calendar"
+        role="group"
+        aria-label={`Activity calendar, ${days.length} days`}
       >
         {days.map((day) => {
           const key = day.toISOString().slice(0, 10);
@@ -93,8 +100,11 @@ export function ScopedTrendCharts({
   concurrency = [],
   heatmap = [],
   drilldownHref,
+  period,
   timezone = 'UTC',
 }: {
+  /** The window `points` was queried for. */
+  period: TrendPeriod;
   points: ScopedTrendPoint[];
   scatter?: CostDurationPoint[];
   aggregateScatter?: boolean;
@@ -151,6 +161,7 @@ export function ScopedTrendCharts({
             }))}
             series={['Sessions']}
             format={(value) => value.toLocaleString()}
+            integer
           />
         )}
       </Card>
@@ -182,7 +193,7 @@ export function ScopedTrendCharts({
           </details>
         )}
       </Card>
-      <ActivityCalendar points={points} />
+      <ActivityCalendar period={period} points={points} />
       <ActivityHeatmap cells={heatmap} timezone={timezone} />
       <WeeklyDigestTable className="lg:col-span-2" points={points} />
       {drilldownHref && !scatter && (
@@ -211,6 +222,7 @@ function ConcurrencyCharts({ points }: { points: ConcurrencyPoint[] }) {
             }))}
             series={['Peak concurrent sessions']}
             format={(value) => value.toLocaleString()}
+            integer
           />
         )}
         <p className="mt-3 text-xs text-text-3">

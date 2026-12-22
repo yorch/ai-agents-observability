@@ -24,6 +24,7 @@ export function cspDirectives(dev: boolean = process.env.NODE_ENV === 'developme
     "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
+    "form-action 'self'",
     "frame-ancestors 'none'",
   ];
 }
@@ -34,13 +35,15 @@ export function buildCsp(dev?: boolean): string {
 }
 
 /**
- * The policy for the OAuth consent/approval routes: the global directives PLUS
- * `frame-ancestors 'none'` (already part of the global list; ensured here so the
- * clickjacking guarantee survives a future edit of the shared list). Deliberately
- * NO `form-action`: browsers apply it to the redirect after a form POST, which
+ * The policy for the OAuth consent/approval routes: the global directives with
+ * `frame-ancestors 'none'` ensured (already part of the global list; repeated so the
+ * clickjacking guarantee survives a future edit of the shared list) and WITHOUT
+ * `form-action`: browsers apply it to the redirect after a form POST, which
  * would block the custom-scheme and loopback redirects (DESIGN 1.5).
  */
 export function buildOAuthCsp(dev?: boolean): string {
-  const rest = cspDirectives(dev).filter((d) => !d.startsWith('frame-ancestors'));
+  const rest = cspDirectives(dev).filter(
+    (d) => !d.startsWith('frame-ancestors') && !d.startsWith('form-action'),
+  );
   return [...rest, "frame-ancestors 'none'"].join('; ');
 }

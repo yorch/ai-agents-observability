@@ -342,8 +342,7 @@ describe('claudeCodeAdapter usage read degrades instead of throwing', () => {
 
   it('only expands the stop hook', () => {
     writeFileSync(transcript, assistantLine('a1', '2026-08-20T10:00:05.000Z', USAGE));
-    // SubagentStop reads no transcript: subagent turns are sidechain entries in
-    // the SAME file, so the main Stop's incremental read already covers them.
+    // SubagentStop's usage is in another file and is read by `tail`, behind its event.
     expect(claudeCodeAdapter.mapBatch?.('subagent-stop', stopPayload()) ?? null).toBeNull();
     expect(claudeCodeAdapter.mapBatch?.('pre-tool-use', stopPayload()) ?? null).toBeNull();
   });
@@ -388,6 +387,7 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
 
   const cursor = () =>
     JSON.parse(readFileSync(join(agentStateDir('claude-code'), `${SESSION_ID}.json`), 'utf8')) as {
+      messageIds: string[];
       offset: number;
       path: string;
       turns: number;
@@ -457,7 +457,12 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     expect(first.events).toHaveLength(2);
     expect(runTail().chunks).toHaveLength(0); // the cursor is at the end: nothing to yield
     expect(batch()).toBeNull(); // and a Stop after it finds nothing new either
-    expect(cursor()).toEqual({ offset: statSync(transcript).size, path: transcript, turns: 3 });
+    expect(cursor()).toEqual({
+      messageIds: [],
+      offset: statSync(transcript).size,
+      path: transcript,
+      turns: 3,
+    });
   });
 
   it('commits an exact cursor after every chunk, and a later run resumes from it', () => {
@@ -479,7 +484,12 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     const through10 = Buffer.byteLength(
       `${lines.slice(0, lines.indexOf(nonBlank[9] as string) + 1).join('\n')}\n`,
     );
-    expect(cursor()).toEqual({ offset: through10, path: transcript, turns: 10 });
+    expect(cursor()).toEqual({
+      messageIds: [],
+      offset: through10,
+      path: transcript,
+      turns: 10,
+    });
 
     const rest = runTail({ chunkSize: 10 });
     expect(rest.events.map((e) => e.turn_number)).toEqual(
@@ -623,5 +633,181 @@ describe('claudeCodeAdapter turns minted at SessionEnd versus at Stop', () => {
       scratchpad_dir: BASE.scratchpad_dir,
       source: 'claude-jsonl',
     });
+  });
+});
+
+/** One line of an API message: Claude Code writes one per content block, usage repeated. */
+function blockLine(
+  uuid: string,
+  messageId: string,
+  ts: string,
+  block: Record<string, unknown>,
+  usage: Record<string, number> = USAGE,
+  extra: Record<string, unknown> = {},
+): string {
+  return `${JSON.stringify({
+    cwd: '/home/dev/proj',
+    message: { content: [block], id: messageId, model: MODEL, role: 'assistant', usage },
+    sessionId: SESSION_ID,
+    timestamp: ts,
+    type: 'assistant',
+    uuid,
+    ...extra,
+  })}\n`;
+}
+const text = { text: 'working on it', type: 'text' };
+const toolUse = (id: string) => ({ id, input: { command: 'ls' }, name: 'Bash', type: 'tool_use' });
+
+/** Pull a tail dry the way hook-entry does, committing after every chunk. */
+function drainTail(kind: string, payload: Record<string, unknown>, chunkSize = 500) {
+  const chunks: ConformantEvent[][] = [];
+  const gen = claudeCodeAdapter.tail?.(kind, payload, { chunkSize, shouldStop: () => false });
+  for (const chunk of gen ?? []) {
+    chunks.push(chunk.events);
+    chunk.commit();
+  }
+  return chunks;
+}
+
+// One API message is several transcript lines, each repeating the message's usage.
+// Billing every line multiplied a session's tokens and cost.
+describe('claudeCodeAdapter: one turn per API message', () => {
+  const T = '2026-08-20T10:00:0';
+  // Two messages: thinking + text + two tools (their results interleaved), then text.
+  const LINES = [
+    userLine('u1', `${T}0.000Z`),
+    blockLine('a1', 'msg_1', `${T}1.000Z`, { thinking: '', type: 'thinking' }),
+    blockLine('a2', 'msg_1', `${T}2.000Z`, toolUse('toolu_1')),
+    userLine('r1', `${T}3.000Z`),
+    blockLine('a3', 'msg_1', `${T}4.000Z`, toolUse('toolu_2')),
+    userLine('r2', `${T}5.000Z`),
+    blockLine('a4', 'msg_2', `${T}6.000Z`, text),
+  ];
+
+  it('bills the message once, on its first line, with every tool id it issued', () => {
+    writeFileSync(transcript, LINES.join(''));
+    const events = batch() ?? [];
+    expect(events.map((e) => e.turn_number)).toEqual([1, 2]);
+    expect(events.map((e) => e.llm?.output_tokens)).toEqual([420, 420]);
+    expect(events[0]?.ts).toBe(`${T}1.000Z`);
+    expect(events[0]?.metadata.tool_use_ids).toEqual(['toolu_1', 'toolu_2']);
+    for (const e of events) {
+      expect(conformanceErrors(e)).toEqual([]);
+    }
+  });
+
+  it('bills it once when its lines are split across two Stops', () => {
+    writeFileSync(transcript, LINES.slice(0, 3).join(''));
+    expect(batch()).toHaveLength(1);
+    writeFileSync(transcript, LINES.join(''));
+    const second = batch() ?? [];
+    expect(second.map((e) => e.turn_number)).toEqual([2]);
+  });
+
+  it('takes the largest count when the lines disagree', () => {
+    writeFileSync(
+      transcript,
+      blockLine('a1', 'msg_1', `${T}1.000Z`, text, { ...USAGE, output_tokens: 3 }) +
+        blockLine('a2', 'msg_1', `${T}2.000Z`, text, { ...USAGE, output_tokens: 99 }),
+    );
+    expect(batch()?.map((e) => e.llm?.output_tokens)).toEqual([99]);
+  });
+
+  it('SessionEnd chunks never split a message, and match the Stop path', () => {
+    writeFileSync(transcript, LINES.join(''));
+    const fromStop = batchWithoutCommit() ?? [];
+    const chunks = drainTail('session-end', stopPayload(), 1);
+    expect(chunks.map((c) => c.length)).toEqual([1, 1]);
+    expect(chunks.flat().map((e) => [e.event_id, e.turn_number, e.metadata.tool_use_ids])).toEqual(
+      fromStop.map((e) => [e.event_id, e.turn_number, e.metadata.tool_use_ids]),
+    );
+  });
+
+  it('re-reads from the top under a cursor that counted lines as turns', () => {
+    writeFileSync(transcript, LINES.join(''));
+    const all = batchWithoutCommit() ?? [];
+    mkdirSync(agentStateDir('claude-code'), { recursive: true });
+    writeFileSync(
+      join(agentStateDir('claude-code'), `${SESSION_ID}.json`),
+      JSON.stringify({ offset: statSync(transcript).size, path: transcript, turns: 4 }),
+    );
+    expect(batch()?.map((e) => [e.event_id, e.turn_number])).toEqual(
+      all.map((e) => [e.event_id, e.turn_number]),
+    );
+  });
+});
+
+// A subagent's turns are in `<session>/subagents/agent-<id>.jsonl`, not in the main file.
+describe('claudeCodeAdapter subagent usage', () => {
+  const T = '2026-08-20T10:00:0';
+  let agentFile: string;
+
+  beforeEach(() => {
+    writeFileSync(transcript, assistantLine('a1', `${T}0.000Z`, USAGE));
+    const dir = join(home, 'session', 'subagents');
+    mkdirSync(dir, { recursive: true });
+    agentFile = join(dir, 'agent-a1b2c3.jsonl');
+    const side = { agentId: 'a1b2c3', isSidechain: true };
+    writeFileSync(
+      agentFile,
+      blockLine('s1', 'msg_s1', `${T}1.000Z`, text, USAGE, side) +
+        blockLine('s2', 'msg_s1', `${T}2.000Z`, toolUse('toolu_s'), USAGE, side) +
+        blockLine('s3', 'msg_s2', `${T}3.000Z`, text, USAGE, side),
+    );
+  });
+
+  const subagentStop = () => ({
+    ...stopPayload(),
+    agent_id: 'a1b2c3',
+    agent_transcript_path: agentFile,
+    agent_type: 'Explore',
+    hook_event_name: 'SubagentStop',
+  });
+
+  it('reads the subagent transcript at SubagentStop, under the parent session', () => {
+    const events = drainTail('subagent-stop', subagentStop()).flat();
+    expect(events.map((e) => [e.event_type, e.llm?.output_tokens])).toEqual([
+      ['Stop', 420],
+      ['Stop', 420],
+    ]);
+    for (const e of events) {
+      expect(conformanceErrors(e)).toEqual([]);
+      expect(e.session_id).toBe(SESSION_ID);
+      expect(e.turn_number).toBeUndefined(); // the ordinal is the main transcript's
+      expect(e.metadata.agent_id).toBe('a1b2c3');
+      expect(e.metadata).not.toHaveProperty('agent_transcript_path');
+    }
+    expect(drainTail('subagent-stop', subagentStop())).toEqual([]); // at its cursor
+  });
+
+  // A fork or a compaction: the file starts with the parent's own lines.
+  it('leaves the parent’s copied turns to the parent’s Stop', () => {
+    batch(); // the parent's first turn is read; p1 below is the turn in progress
+    const current = blockLine('p1', 'msg_p1', `${T}1.000Z`, toolUse('toolu_p'));
+    writeFileSync(transcript, assistantLine('a1', `${T}0.000Z`, USAGE) + current);
+    writeFileSync(
+      agentFile,
+      current + blockLine('s1', 'msg_s1', `${T}2.000Z`, text, USAGE, { isSidechain: true }),
+    );
+    const fromAgent = drainTail('subagent-stop', subagentStop()).flat();
+    expect(fromAgent.map((e) => e.ts)).toEqual([`${T}2.000Z`]);
+    expect(batch()?.map((e) => [e.ts, e.turn_number])).toEqual([[`${T}1.000Z`, 2]]);
+    expect(drainTail('session-end', stopPayload())).toEqual([]); // nothing was left behind
+  });
+
+  it('does not disturb the main transcript’s cursor or ordinals', () => {
+    drainTail('subagent-stop', subagentStop());
+    expect(batch()?.map((e) => e.turn_number)).toEqual([1]);
+  });
+
+  it('SessionEnd picks up a subagent whose SubagentStop never ran, and only then', () => {
+    expect(drainTail('session-end', stopPayload()).flat()).toHaveLength(3);
+    expect(drainTail('session-end', stopPayload())).toEqual([]);
+  });
+
+  it('ignores a path that is not a subagent transcript, and uploads none', () => {
+    const odd = { ...subagentStop(), agent_transcript_path: transcript };
+    expect(drainTail('subagent-stop', odd)).toEqual([]);
+    expect(claudeCodeAdapter.transcriptTarget('subagent-stop', subagentStop())).toBeNull();
   });
 });

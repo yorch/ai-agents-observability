@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ADAPTER_AGENT_TYPES } from './agent-registry';
-import { TOOL_CATEGORIES, toolCategory } from './tool-category';
+import { isClaudeSubagentTool, TOOL_CATEGORIES, toolCategory } from './tool-category';
 
 // Pins the taxonomy union itself (P14-002) so DESIGN_DOC.md §5.3, the wire
 // schema, and this code cannot silently drift apart again — which is exactly how
@@ -129,5 +129,17 @@ describe('toolCategory — per-agent mappings', () => {
         expect(TOOL_CATEGORIES).toContain(toolCategory(agentType, name));
       }
     }
+  });
+});
+
+describe('isClaudeSubagentTool', () => {
+  it('knows the tool under its old and its current name', () => {
+    expect(['Task', 'Agent', 'Bash', 'constructor'].map(isClaudeSubagentTool)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(toolCategory('CLAUDE_CODE', 'Agent', false)).toBe('task');
   });
 });

@@ -31,34 +31,39 @@ const ROTATION_RACE_RETRY_MS = 750;
 let inFlight: Promise<boolean> | null = null;
 
 function post(): Promise<Response> {
-  return fetch(REFRESH_PATH, { credentials: 'same-origin', method: 'POST' });
+  // keepalive: a navigation must not cut the request off between the server spending the old token
+  // and the browser storing the new one. A replayed token ends the session.
+  return fetch(REFRESH_PATH, { credentials: 'same-origin', keepalive: true, method: 'POST' });
+}
+
+/** /login, returning to the current page after sign-in. */
+function loginHref(): string {
+  const { pathname, search } = window.location;
+  return pathname === '/login' ? '/login' : `/login?next=${encodeURIComponent(pathname + search)}`;
 }
 
 async function doRefresh(): Promise<boolean> {
   try {
     const res = await post();
-    if (res.status !== 401) {
+    if (res.status !== 401 && res.status !== 409) {
       return res.ok;
     }
 
-    // A 401 does NOT prove the session is over. Refresh tokens are single-use,
-    // so when two refreshes race, the winner rotates the token and the loser
-    // presents one that is already spent — indistinguishable, here, from a
-    // genuinely dead session. Treating that as fatal logged people out mid-work
-    // (two open tabs was enough) and, because /login used to render inside the
-    // authenticated shell, it could loop forever.
+    // Refresh tokens are single-use, so when two refreshes race (two open tabs
+    // is enough) the loser presents a token that is already spent and gets a
+    // 409. The winner has installed a *fresh* cookie by the time we retry. A
+    // 401 means the session is over; it is re-tested the same way in case a
+    // sign-in in another tab has just replaced it.
     //
-    // Re-testing settles it without weakening the server's reuse detection: the
-    // winner has by now installed a *fresh* refresh cookie, so a second attempt
-    // sends a valid token and succeeds. If the session really is over, the
-    // retry sees the same 401 and we redirect.
+    // On that 401 the server also clears the access cookie. Without that, /login
+    // saw a signed-in visitor and sent them straight back here, in a loop.
     await new Promise((resolve) => setTimeout(resolve, ROTATION_RACE_RETRY_MS));
     const retry = await post();
     if (retry.ok) {
       return true;
     }
     if (retry.status === 401) {
-      window.location.href = '/login';
+      window.location.href = loginHref();
     }
     return false;
   } catch {
@@ -78,6 +83,24 @@ export function refreshSession(): Promise<boolean> {
     inFlight = null;
   });
   return inFlight;
+}
+
+// How long sign-out waits for a refresh that hangs.
+const SIGN_OUT_WAIT_MS = 5_000;
+
+/**
+ * Signs out, after any refresh in flight has settled: its response would otherwise put a signed-in
+ * cookie back. False when the server refused or could not be reached, so the session is still on.
+ */
+export async function signOut(): Promise<boolean> {
+  if (inFlight) {
+    await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, SIGN_OUT_WAIT_MS))]);
+  }
+  try {
+    return (await fetch('/api/auth/logout', { method: 'POST' })).ok;
+  } catch {
+    return false;
+  }
 }
 
 export function SessionRefresher() {

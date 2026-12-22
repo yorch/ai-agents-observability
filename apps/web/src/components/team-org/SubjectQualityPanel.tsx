@@ -159,12 +159,16 @@ export function SubjectQualityPanel({
                 </Cell>
                 <Cell num className="text-text-2">
                   {errorRate === null ? (
-                    <span className="text-text-3">under {SUBJECT_MIN_CALLS} calls</span>
+                    <span className="text-text-3">
+                      {r.downstreamKnown === 0 && r.downstreamCalls > 0
+                        ? 'not reported'
+                        : `under ${SUBJECT_MIN_CALLS} calls`}
+                    </span>
                   ) : (
                     <>
                       {fmtPctOrDash(errorRate, 1)}
                       <span className="ml-1 text-xs text-text-3">
-                        / {r.downstreamCalls.toLocaleString()}
+                        / {r.downstreamKnown.toLocaleString()}
                       </span>
                     </>
                   )}

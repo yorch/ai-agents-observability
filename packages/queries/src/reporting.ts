@@ -219,10 +219,10 @@ export function reportMarkdown(report: ReportDigest): string {
 /** CSV formula injection must be handled in every export surface. */
 export function csvCell(value: string | number): string {
   let cell = String(value);
-  if (/^[=+\-@]/.test(cell)) {
+  if (/^[=+\-@\t\r]/.test(cell)) {
     cell = `'${cell}`;
   }
-  return /[",\n']/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
+  return /[",\n\r']/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
 }
 
 export function reportCsv(report: ReportDigest): string {

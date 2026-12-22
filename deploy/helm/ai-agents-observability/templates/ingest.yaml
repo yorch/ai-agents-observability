@@ -14,6 +14,8 @@ spec:
       app.kubernetes.io/component: ingest
   template:
     metadata:
+      annotations:
+        {{- include "ai-agents-observability.secretChecksums" . | nindent 8 }}
       labels:
         {{- include "ai-agents-observability.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: ingest
@@ -40,33 +42,15 @@ spec:
               containerPort: {{ .Values.ingest.port }}
               protocol: TCP
           env:
-            - name: DATABASE_URL
-              value: {{ include "ai-agents-observability.databaseUrl" . | quote }}
+            {{- include "ai-agents-observability.databaseUrlEnv" . | nindent 12 }}
             - name: NODE_ENV
               value: production
-            - name: PORT
+            - name: INGEST_PORT
               value: {{ .Values.ingest.port | quote }}
             - name: HOSTNAME
               value: "0.0.0.0"
-            - name: S3_ENDPOINT
-              value: {{ include "ai-agents-observability.s3Endpoint" . | quote }}
-            - name: S3_ACCESS_KEY_ID
-              value: {{ include "ai-agents-observability.s3AccessKey" . | quote }}
-            - name: S3_SECRET_ACCESS_KEY
-              value: {{ include "ai-agents-observability.s3SecretKey" . | quote }}
-            - name: S3_BUCKET
-              value: {{ include "ai-agents-observability.s3Bucket" . | quote }}
-            - name: S3_REGION
-              value: {{ include "ai-agents-observability.s3Region" . | quote }}
-            - name: S3_FORCE_PATH_STYLE
-              value: {{ include "ai-agents-observability.s3ForcePathStyle" . | quote }}
-            {{- if .Values.secrets.adminSecret }}
-            - name: ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: ADMIN_SECRET
-            {{- end }}
+            {{- include "ai-agents-observability.s3Env" . | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "ADMIN_SECRET" "optional") | nindent 12 }}
             {{- range $k, $v := .Values.ingest.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -84,11 +68,12 @@ spec:
             timeoutSeconds: 3
           readinessProbe:
             httpGet:
-              path: /health
+              path: /readyz
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 3
+            # /readyz checks Postgres and S3, up to 3 seconds each.
+            timeoutSeconds: 7
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

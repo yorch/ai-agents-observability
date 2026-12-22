@@ -12,10 +12,15 @@ import { z } from 'zod';
 
 import { transcriptsStoredTotal } from '../lib/metrics';
 import { objectMetadata, putObject, type S3Deps, type SseRequest, transcriptKey } from '../lib/s3';
-import { processTranscript, TranscriptTooLargeError } from '../lib/transcript-pipeline';
+import { scopedSessionId } from '../lib/session-scope';
+import {
+  MAX_TRANSCRIPT_BYTES,
+  processTranscript,
+  TranscriptCorruptError,
+  TranscriptTooLargeError,
+} from '../lib/transcript-pipeline';
 import type { AppEnv } from '../types';
 
-const MAX_TRANSCRIPT_BYTES = 200 * 1024 * 1024; // 200 MB compressed
 const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB per chunked PUT
 const CONTENT_TYPE_ZSTD = 'application/x-zstd';
 const CONTENT_TYPE_GZIP = 'application/gzip';
@@ -113,8 +118,8 @@ export function transcriptsRouter(deps: TranscriptsDeps, logger: Logger): Hono<A
         return c.json({ error: 'Unauthorized' }, 401);
       }
 
-      const sessionId = c.req.param('session_id');
-      const idCheck = SessionIdSchema.safeParse(sessionId);
+      const sentId = c.req.param('session_id').toLowerCase();
+      const idCheck = SessionIdSchema.safeParse(sentId);
       if (!idCheck.success) {
         return c.json({ error: 'Invalid session_id' }, 400);
       }
@@ -129,13 +134,19 @@ export function transcriptsRouter(deps: TranscriptsDeps, logger: Logger): Hono<A
 
       // Short-circuit unauthorized requests BEFORE reading the body — see
       // P1-012 implementation note (DoS guard).
-      const session = await deps.db.session.findUnique({ where: { sessionId } });
-      if (!session) {
+      //
+      // An id another user holds is stored for this user under a derived one (see
+      // session-scope.ts), so look there first. A session that is somebody else's answers
+      // 404 like a missing one: the hook keeps the transcript on 404 until its events
+      // have arrived, but throws it away on any other 4xx.
+      const session =
+        (await deps.db.session.findUnique({
+          where: { sessionId: scopedSessionId(user.id, sentId) },
+        })) ?? (await deps.db.session.findUnique({ where: { sessionId: sentId } }));
+      if (!session || session.userId !== user.id) {
         return c.json({ error: 'Session not found' }, 404);
       }
-      if (session.userId !== user.id) {
-        return c.json({ error: 'Forbidden' }, 403);
-      }
+      const sessionId = session.sessionId;
 
       // Key is deterministic from session-stable fields (user_id, session_id,
       // session.started_at). It MUST NOT depend on wall clock — a retry that
@@ -235,6 +246,10 @@ export function transcriptsRouter(deps: TranscriptsDeps, logger: Logger): Hono<A
         } catch (err) {
           if (err instanceof TranscriptTooLargeError) {
             return c.json({ error: 'Transcript too large after decompression' }, 413);
+          }
+          if (err instanceof TranscriptCorruptError) {
+            logger.warn({ err, reqId, sessionId }, 'ingest.transcript.corrupt');
+            return c.json({ error: 'Transcript could not be decompressed' }, 400);
           }
           throw err;
         }

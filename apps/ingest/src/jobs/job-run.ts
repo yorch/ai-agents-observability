@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 
 export type JobRunDb = Pick<PrismaClient, 'jobRun'> & {
   $queryRaw: PrismaClient['$queryRaw'];
+  $transaction: PrismaClient['$transaction'];
 };
 
 /**
@@ -14,14 +15,23 @@ export type JobRunDb = Pick<PrismaClient, 'jobRun'> & {
  */
 export type JobRawDb = JobRunDb & {
   $executeRaw: PrismaClient['$executeRaw'];
-  $transaction: PrismaClient['$transaction'];
 };
 
+/** Longer than any job runs. Prisma ends an interactive transaction after 5 s by default. */
+const LOCK_TIMEOUT_MS = 24 * 3_600_000;
+/** How long to wait for a free pool connection to hold the lock on. */
+const LOCK_MAX_WAIT_MS = 30_000;
+
 /**
- * Standard job scaffold: pg advisory lock (skip if another instance holds it),
- * a JobRun row for observability, success/error status updates, unlock in
- * finally. New jobs should run through this instead of re-pasting the
- * boilerplate (sync-teams/reconcile-cost predate it and still inline it).
+ * Standard job scaffold: pg advisory lock (skip if another run holds it), a JobRun row for
+ * observability, success/error status updates. Every job runs through this.
+ *
+ * The lock is transaction-scoped and held by one otherwise idle transaction for as long as the
+ * job runs. A session-level lock cannot work through a pool: the unlock may reach another
+ * connection, which leaves the lock held and every later run skipped, and a second run on the
+ * same connection is granted the lock again. `fn` must keep using the normal client, not this
+ * transaction: a job commits as it goes. Each running job therefore occupies one extra pool
+ * connection (index.ts sizes the pool for it).
  */
 export async function withJobRun(
   db: JobRunDb,
@@ -29,14 +39,37 @@ export async function withJobRun(
   logger: Logger | undefined,
   fn: () => Promise<void>,
 ): Promise<void> {
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping job run');
-    return;
+  let acquired = false;
+  try {
+    await db.$transaction(
+      async (tx) => {
+        const rows = await tx.$queryRaw<{ locked: boolean }[]>`
+          SELECT pg_try_advisory_xact_lock(hashtext(${`job:${jobName}`})) AS locked
+        `;
+        if (!rows[0]?.locked) {
+          logger?.warn({ jobName }, 'Advisory lock not acquired, skipping job run');
+          return;
+        }
+        acquired = true;
+        await recordRun(db, jobName, logger, fn);
+      },
+      { maxWait: LOCK_MAX_WAIT_MS, timeout: LOCK_TIMEOUT_MS },
+    );
+  } catch (err) {
+    if (!acquired) {
+      throw err;
+    }
+    // The job itself has finished and recorded its outcome; only its lock connection was lost.
+    logger?.error({ err, jobName }, 'Job lock connection was lost during the run');
   }
+}
 
+async function recordRun(
+  db: JobRunDb,
+  jobName: string,
+  logger: Logger | undefined,
+  fn: () => Promise<void>,
+): Promise<void> {
   let jobRunId: bigint | undefined;
   try {
     const jobRun = await db.jobRun.create({
@@ -61,7 +94,5 @@ export async function withJobRun(
         })
         .catch(() => {});
     }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
   }
 }

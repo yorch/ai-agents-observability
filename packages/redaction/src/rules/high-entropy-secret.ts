@@ -1,3 +1,4 @@
+import { isFilePath, shannonEntropy } from '../entropy';
 import type { RedactionRule } from './types';
 
 // Catch-all for unknown token formats: long high-entropy base64 (>=32 chars)
@@ -12,25 +13,30 @@ const BASE64_RE = /(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{32,}(?![A-Za-z0-9+/=])/g;
 const HEX_RE = /(?<![A-Fa-f0-9])[A-Fa-f0-9]{64,}(?![A-Fa-f0-9])/g;
 const BASE64_ENTROPY_THRESHOLD = 4.5;
 const HEX_ENTROPY_THRESHOLD = 3.5;
+// A random string of 32 to 39 characters often scores under 4.5, just for being short. For
+// those a lower bar applies when the string also mixes cases and digits, as random ones do,
+// and has no slash, which would make it a path.
+const SHORT_LENGTH = 40;
+const SHORT_ENTROPY_THRESHOLD = 4.25;
 
-function shannonEntropy(s: string): number {
-  const freq = new Map<string, number>();
-  for (const c of s) {
-    freq.set(c, (freq.get(c) ?? 0) + 1);
-  }
-  let entropy = 0;
-  for (const count of freq.values()) {
-    const p = count / s.length;
-    entropy -= p * Math.log2(p);
-  }
-  return entropy;
+function isRandomBase64(s: string): boolean {
+  const entropy = shannonEntropy(s);
+  return (
+    entropy >= BASE64_ENTROPY_THRESHOLD ||
+    (s.length < SHORT_LENGTH &&
+      entropy >= SHORT_ENTROPY_THRESHOLD &&
+      /[a-z]/.test(s) &&
+      /[A-Z]/.test(s) &&
+      /\d/.test(s) &&
+      !s.includes('/'))
+  );
 }
 
 export const highEntropySecretRule: RedactionRule = {
   apply(text) {
     let triggered = false;
     let result = text.replace(BASE64_RE, (match) => {
-      if (shannonEntropy(match) >= BASE64_ENTROPY_THRESHOLD) {
+      if (isRandomBase64(match) && !isFilePath(match)) {
         triggered = true;
         return '[REDACTED:high-entropy-secret]';
       }

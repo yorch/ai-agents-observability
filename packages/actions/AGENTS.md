@@ -33,12 +33,22 @@ function is `(ctx, input) -> ActionOutcome`.
 - **`grants.ts`, `privacy.ts`, `share.ts`, `retention.ts`, `alerts.ts`, `jobs.ts`,
   `model-policy.ts`, `feedback.ts`, `pr-link.ts`, `cli-token.ts`,
   `deletion.ts`**: one module per domain area.
-- **`profile.ts`**: `updateProfile` (display name, and email from web only). It audits
+- **`profile.ts`**: `updateProfile` (display name only: email has no self-service edit on any
+  channel, because nothing would verify it and shares resolve recipients by it). It audits
   `PROFILE_UPDATED` in the same transaction, recording WHICH fields changed and never their
   values. A save that changes nothing writes no row. On the MCP channel a display-name change
   is limited to `PROFILE_CHANGES_PER_DAY` (5) per rolling 24 h. The limit counts the MCP-context
   `PROFILE_UPDATED` rows after the actor-row lock, so it survives restarts and concurrent calls
   cannot both pass at 4/5. The MCP tool reports a no-op as `conflict` (it writes nothing).
+- **`share.ts` / `grants.ts`**: an owner can revoke only shares they made (`grantedByUserId` is
+  them). An admin-approved investigation grant is visible to the owner and refused with
+  `policy_denied`. Every grant audit row names the session's owner as `targetUserId`, so it shows
+  up in that person's own audit page.
+- **`share.ts` `lookupShareRecipient`**: the web's confirm step before a share. It must not become a
+  quieter way to probe for accounts than sharing is, so a hit writes a `GRANT_REQUESTED` row and
+  there are `SHARE_LOOKUPS_PER_DAY` (30) a day. `shareSession` takes the confirmed `recipientId`.
+- **No audit row**: `feedback.ts` and `pr-link.ts` write only the actor's own annotations and have
+  no `AuditAction`. Every other write here audits inside its transaction.
 - **`projections.ts`**: `registerProjections`. This is a **write** (insert-on-render) and
   is called only from web page renders. MCP read tools never call it.
 

@@ -238,6 +238,10 @@ Current files — **six**:
 - `0006_mcp_stepup_denied_burst_rule.sql` — seeds the `mcp_stepup_denied_burst` security
   alert rule (fires on per-user bursts of `MCP_STEPUP_DENIED` rows), **enabled** by default,
   threshold 3 / windowMinutes 15, `cadence_minutes` 1440 (the job is daily; nothing reads it). Same forward-only rationale as `0002`; `0005` stays closed.
+- `0009_ingest_jobs_repair.sql` — data repairs plus one column: deletes the `__empty__`
+  placeholder rows of `transcript_index`, adds `transcript_index.indexed_at` (NULL on rows
+  that predate it, so the job indexes them once more), and turns off a `send-report-digest`
+  job that still has its seeded settings.
 - `0004_audit_action_catchup.sql` — **the repair for this file's own trap.**
   Three `AuditAction` values were added by editing the squashed init migration
   *after* this schema had shipped (`HOOK_TOKEN_REVOKED` and
@@ -436,6 +440,8 @@ the gated pgvector spike declined in P7-007. Leave it out of the numbered sequen
   columns (`model`, the four token counts, `cost_usd`) belong on the `Stop` that
   closes a turn and nowhere else; `test/seed-event-shape.test.ts` fails if one
   reappears elsewhere.
+- **Seeded team slugs are `<org>/<slug>`**, as `sync-teams` stores them. Flat ones hid that the
+  team pages could not open a real team; `test/seed-team-slugs.test.ts` keeps them that way.
 - **The seed may not reimplement a derived number either.** Same failure mode
   from the other direction: a seed that recomputes production's arithmetic
   locally produces numbers that agree with the queries reviewed against them and
@@ -448,6 +454,13 @@ the gated pgvector spike declined in P7-007. Leave it out of the numbered sequen
   `sessions.total_cost_usd`, `pr_rollups.total_cost_usd` or a cost cagg, and NULL
   means *not attributed*, never $0.00. `test/seed-cost-attribution.test.ts` binds
   all of that to the seed's write path.
+- **One tool call is two event rows**, a `PreToolUse` and a `PostToolUse`, and both carry
+  the tool block. `src/tool-calls.ts` holds the only SQL definition of "one call",
+  "failed" and "outcome known"; `packages/queries` and ingest's `compute-subject-scores`
+  share it. It sorts on a hash of the call id for speed;
+  `packages/queries/test/tool-calls-equivalence.db.test.ts` holds it to the plain definition,
+  so run that suite after any change. The seed writes both halves (`seedCompanionEvents`), plus a few Claude Code
+  calls with only the first, as installs that predate failure capture have.
 - `prisma migrate dev` needs the Prisma engine download, which is **egress-blocked in
   CI sandboxes**. Regenerate locally, commit the result.
 - Scripts take `--env-file=../../.env`; `db:generate` deliberately runs with

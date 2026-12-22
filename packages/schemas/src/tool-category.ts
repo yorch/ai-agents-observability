@@ -35,6 +35,7 @@ type CategoryMap = Readonly<Record<string, ToolCategory>>;
 // lib/queue.test.ts fixtures (Bash, Read, Edit, Skill, Task); the rest are
 // Claude Code's documented tool surface.
 const CLAUDE_CODE_TOOLS: CategoryMap = {
+  Agent: 'task',
   Bash: 'exec',
   BashOutput: 'exec',
   Edit: 'fs_write',
@@ -55,6 +56,14 @@ const CLAUDE_CODE_TOOLS: CategoryMap = {
   WebSearch: 'web',
   Write: 'fs_write',
 };
+
+/**
+ * Is this Claude Code's subagent-spawning tool? Older versions call it `Task`,
+ * current ones `Agent`; both carry `tool_input.subagent_type`.
+ */
+export function isClaudeSubagentTool(toolName: string): boolean {
+  return CLAUDE_CODE_TOOLS[toolName] === 'task';
+}
 
 // OpenAI Codex CLI. `shell` / `apply_patch` are pinned by
 // apps/hook/src/adapters/codex.test.ts; `update_plan`, `view_image`, `web_search`

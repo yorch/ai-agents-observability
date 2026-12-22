@@ -1,6 +1,11 @@
 import type { AccessGrant, AuthToken, Prisma } from '@ai-agents-observability/db';
 
-import { parseRubricOutcome, parseRubricShape, SCORERS } from '@ai-agents-observability/schemas';
+import {
+  type GrantScope,
+  parseRubricOutcome,
+  parseRubricShape,
+  SCORERS,
+} from '@ai-agents-observability/schemas';
 
 import { getAllRunsPrisma, getPrisma } from '../db';
 import { readScores } from '../scores';
@@ -8,24 +13,43 @@ import { readScores } from '../scores';
 // Page reads for `/me/*`, extracted verbatim from the `page.tsx` files that used
 // to inline them. Same queries, same filters, same ordering.
 
-/** Unexpired, approved, unrevoked grants on one session (the owner's share list). */
+/**
+ * Unexpired, approved, unrevoked grants that open one session (the owner's share list): those on
+ * the session itself and those on all of `ownerUserId`'s sessions. `grantedByUserId` is the owner
+ * for a share they made, and an admin for an investigation grant, which the owner sees but cannot
+ * revoke. A `USER_SESSIONS` grant is always the latter.
+ */
 export function listActiveSessionShares(
   sessionId: string,
+  ownerUserId: string,
 ): Promise<
-  { expiresAt: Date | null; grantee: { email: string | null }; granteeUserId: string; id: string }[]
+  {
+    expiresAt: Date | null;
+    grantedByUserId: string | null;
+    grantee: { email: string | null; githubLogin: string | null };
+    granteeUserId: string;
+    id: string;
+    scope: GrantScope;
+  }[]
 > {
   return getPrisma().accessGrant.findMany({
+    orderBy: { expiresAt: 'asc' },
     select: {
       expiresAt: true,
-      grantee: { select: { email: true } },
+      grantedByUserId: true,
+      grantee: { select: { email: true, githubLogin: true } },
       granteeUserId: true,
       id: true,
+      scope: true,
     },
     where: {
       expiresAt: { gt: new Date() },
       grantedAt: { not: null },
+      OR: [
+        { scope: 'SINGLE_SESSION', targetSessionId: sessionId },
+        { scope: 'USER_SESSIONS', targetUserId: ownerUserId },
+      ],
       revokedAt: null,
-      targetSessionId: sessionId,
     },
   });
 }

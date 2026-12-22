@@ -6,6 +6,7 @@ import { getPrivateKey, getPublicKey } from './keys';
 
 // A type satisfied by both PrismaClient and Prisma TransactionClient
 type DbClient = Pick<PrismaClient, 'authToken'>;
+type SessionTx = Pick<PrismaClient, '$queryRaw' | 'authToken'>;
 
 const ACCESS_TOKEN_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours — a work session
 const REFRESH_TOKEN_TTL_DAYS = 90;
@@ -87,6 +88,7 @@ async function issueOpaqueToken(
   userId: string,
   kind: 'REFRESH' | 'HOOK',
   customTtlDays?: number,
+  id?: string,
 ): Promise<string> {
   const plaintext = generateOpaqueToken();
   const tokenHash = hashToken(plaintext);
@@ -95,7 +97,7 @@ async function issueOpaqueToken(
   const expiresAt = addDays(new Date(), ttlDays);
 
   await db.authToken.create({
-    data: { expiresAt, kind, tokenHash, userId },
+    data: { ...(id ? { id } : {}), expiresAt, kind, tokenHash, userId },
   });
 
   return plaintext;
@@ -153,34 +155,154 @@ export async function revokeToken(db: DbClient, id: string): Promise<void> {
   });
 }
 
+/**
+ * Why a refresh was refused.
+ * - `invalid`: unknown, expired, signed out, or spent with no sign that anyone else used it. The
+ *   session is over, on this browser only.
+ * - `race`: spent moments ago, so another request of the same browser is installing its
+ *   replacement. Nothing is wrong.
+ * - `reused`: spent, and its replacement has been spent too, so two parties hold this session.
+ *   Treated as theft.
+ */
+export type RefreshRefusal = 'invalid' | 'race' | 'reused';
+
+export class RefreshTokenError extends Error {
+  override readonly name = 'RefreshTokenError';
+  readonly reason: RefreshRefusal;
+
+  constructor(reason: RefreshRefusal, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+/** A spent token presented within this window lost a race rather than being replayed. */
+const ROTATION_RACE_WINDOW_MS = 60 * 1000;
+/** Spent tokens are kept this long so that a replay is recognised, then pruned. */
+const SPENT_TOKEN_RETENTION_DAYS = 30;
+
+/**
+ * Serializes rotation and sign-out for one user. Without it a sign-out misses the token that a
+ * concurrent rotation has not committed yet, and leaves it alive. Take it before any token row.
+ */
+async function lockWebSessions(tx: SessionTx, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
+}
+
+async function deleteWebSessions(tx: SessionTx, userId: string): Promise<void> {
+  await tx.authToken.deleteMany({ where: { kind: 'REFRESH', userId } });
+}
+
+/**
+ * Ends every web session of a user. The rows are deleted, not marked revoked: `revokedAt` on a
+ * REFRESH row means "spent by rotation", and that is what lets a replay be told apart from a
+ * browser that was simply signed out elsewhere. HOOK tokens (CLI telemetry) are never touched.
+ */
+export async function endWebSessions(prisma: PrismaClient, userId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await lockWebSessions(tx, userId);
+    await deleteWebSessions(tx, userId);
+  });
+}
+
+/**
+ * The row id of the token that replaces `spentId`. Deriving it links a spent token to its
+ * replacement without a column for it. Tokens spent before this was introduced have no such row.
+ */
+function successorId(spentId: string): string {
+  const h = createHash('sha256').update(`refresh-successor:${spentId}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+/** The user a still-valid refresh token belongs to, or null. */
+export async function refreshTokenUser(
+  db: DbClient,
+  refreshPlaintext: string,
+): Promise<string | null> {
+  const token = await verifyOpaqueToken(db, refreshPlaintext).catch(() => null);
+  return token?.kind === 'REFRESH' ? token.userId : null;
+}
+
+/**
+ * Exchanges a refresh token for a new access and refresh pair. Each token works once. What a spent
+ * one means, once {@link ROTATION_RACE_WINDOW_MS} has passed, depends on its replacement:
+ * - spent as well: somebody received it, and it is not whoever is still presenting the old one.
+ *   That is theft, so all of the user's web sessions end.
+ * - never used: usually the response that carried it was lost. A thief may hold it, so it ends
+ *   too, but the user's other browsers stay signed in.
+ * - unknown: the token was spent or signed out by an older version. Only it is refused.
+ *
+ * Refusals are {@link RefreshTokenError}; any other error means the check itself failed and says
+ * nothing about the session.
+ */
 export async function rotateRefreshToken(
   prisma: PrismaClient,
   refreshPlaintext: string,
 ): Promise<{ access: string; refresh: string }> {
-  return prisma.$transaction(async (tx) => {
-    const { kind, tokenId, userId } = await verifyOpaqueToken(tx as DbClient, refreshPlaintext);
+  // A refusal is returned rather than thrown inside the transaction: ending the sessions of a
+  // reused token must commit.
+  const result = await prisma.$transaction(async (tx) => {
+    const where = { tokenHash: hashToken(refreshPlaintext) };
+    const owner = await tx.authToken.findFirst({ where });
+    if (owner) {
+      await lockWebSessions(tx, owner.userId);
+    }
+    // Read again under the lock: a sign-out or another rotation may have just finished.
+    const record = owner && (await tx.authToken.findFirst({ where }));
+    const now = new Date();
+    // Only refresh tokens may be rotated into a web session. Without the kind check a leaked
+    // `hook` token could be exchanged for dashboard access tokens (privilege crossing).
+    if (!record || (record.expiresAt && record.expiresAt < now)) {
+      return new RefreshTokenError('invalid', 'Refresh token not found or expired');
+    }
+    if (record.kind !== 'REFRESH') {
+      return new RefreshTokenError('invalid', 'Token is not a refresh token');
+    }
+    const { userId } = record;
 
-    // Only refresh tokens may be rotated into a web session. `verifyOpaqueToken`
-    // also accepts long-lived `hook` tokens; without this guard a leaked hook
-    // token could be exchanged for dashboard access tokens (privilege crossing).
-    if (kind !== 'REFRESH') {
-      throw new Error('Token is not a refresh token');
+    if (record.revokedAt) {
+      if (now.getTime() - record.revokedAt.getTime() < ROTATION_RACE_WINDOW_MS) {
+        return new RefreshTokenError('race', 'Refresh token already rotated');
+      }
+      const successor = await tx.authToken.findFirst({ where: { id: successorId(record.id) } });
+      if (!successor?.revokedAt) {
+        await tx.authToken.deleteMany({
+          where: { id: { in: [record.id, successorId(record.id)] } },
+        });
+        return new RefreshTokenError('invalid', 'Refresh token was already spent');
+      }
+      await deleteWebSessions(tx, userId);
+      return new RefreshTokenError('reused', `Spent refresh token reused (user ${userId})`);
     }
 
-    const revokedAt = new Date();
     const { count } = await tx.authToken.updateMany({
-      data: { revokedAt },
-      where: { id: tokenId, revokedAt: null },
+      data: { revokedAt: now },
+      where: { id: record.id, revokedAt: null },
     });
     if (count === 0) {
-      throw new Error('Refresh token already rotated');
+      return new RefreshTokenError('race', 'Refresh token already rotated');
     }
 
-    const [newRefresh, access] = await Promise.all([
-      issueOpaqueToken(tx as DbClient, userId, 'REFRESH'),
+    // Every page load rotates, so the user's dead rows are pruned here.
+    await tx.authToken.deleteMany({
+      where: {
+        kind: 'REFRESH',
+        OR: [
+          { expiresAt: { lt: now } },
+          { revokedAt: { lt: addDays(now, -SPENT_TOKEN_RETENTION_DAYS) } },
+        ],
+        userId,
+      },
+    });
+
+    const [refresh, access] = await Promise.all([
+      issueOpaqueToken(tx, userId, 'REFRESH', undefined, successorId(record.id)),
       issueAccessToken(userId),
     ]);
-
-    return { access, refresh: newRefresh };
+    return { access, refresh };
   });
+  if (result instanceof RefreshTokenError) {
+    throw result;
+  }
+  return result;
 }

@@ -20,6 +20,7 @@ function authedDeps() {
     id: 'tok-1',
     kind: 'HOOK',
     revokedAt: null,
+    user: { deactivatedAt: null },
     userId: USER_ID,
   });
   return deps;
@@ -60,7 +61,9 @@ describe('POST /v1/transcripts/:session_id', () => {
     expect(res.status).toBe(404);
   });
 
-  it('returns 403 when the session belongs to a different user', async () => {
+  // 404, not 403: the hook deletes a transcript on 403 but waits on 404, and the id may
+  // have been claimed by someone else before this user's events arrived.
+  it('returns 404 when the session belongs to a different user', async () => {
     const deps = authedDeps();
     const sessionStub = deps.db.session as unknown as { findUnique: ReturnType<typeof vi.fn> };
     sessionStub.findUnique = vi.fn().mockResolvedValue({
@@ -78,7 +81,27 @@ describe('POST /v1/transcripts/:session_id', () => {
       headers: { Authorization: TOKEN, 'Content-Type': 'application/x-zstd' },
       method: 'POST',
     });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+  });
+
+  it('returns 400 for a body that is not the declared encoding', async () => {
+    const deps = authedDeps();
+    const sessionStub = deps.db.session as unknown as { findUnique: ReturnType<typeof vi.fn> };
+    sessionStub.findUnique = vi.fn().mockResolvedValue({
+      sessionId: SESSION_ID,
+      startedAt: new Date('2026-05-21T12:00:00Z'),
+      userId: USER_ID,
+    });
+    const app = createApp(makeTestConfig(), deps);
+
+    for (const type of ['application/gzip', 'application/x-zstd']) {
+      const res = await app.request(`/v1/transcripts/${SESSION_ID}`, {
+        body: 'garbage',
+        headers: { Authorization: TOKEN, 'Content-Type': type },
+        method: 'POST',
+      });
+      expect(res.status).toBe(400);
+    }
   });
 
   it('uploads a transcript, redacts secrets, and records metadata on the session', async () => {

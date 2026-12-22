@@ -10,18 +10,30 @@
 // arguments passed through. The overhead is a single execv (~1 ms).
 
 use std::env;
+use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+/// `aiot hook …` runs inside a coding agent and must exit 0 whatever happens: Copilot
+/// denies every tool call when its preToolUse hook fails, so a half-removed or
+/// half-upgraded install would block the user's agent. Everything else fails loudly.
+fn fail(args: &[OsString], code: i32) -> ! {
+    let is_hook = args.first().is_some_and(|a| a == "hook");
+    std::process::exit(if is_hook { 0 } else { code });
+}
+
 fn main() {
+    // args_os: env::args() aborts on an argument that is not UTF-8.
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
+
     let exe = env::current_exe().unwrap_or_else(|e| {
         eprintln!("aiot: cannot determine launcher path: {e}");
-        std::process::exit(1);
+        fail(&args, 1)
     });
 
     let dir = exe.parent().unwrap_or_else(|| {
         eprintln!("aiot: cannot determine launcher directory");
-        std::process::exit(1);
+        fail(&args, 1)
     });
 
     let runtime = dir.join("aiot-runtime");
@@ -31,15 +43,14 @@ fn main() {
         eprintln!(
             "aiot: reinstall with: curl -fsSL https://raw.githubusercontent.com/yorch/ai-agents-observability/main/scripts/install.sh | bash"
         );
-        std::process::exit(127);
+        fail(&args, 127);
     }
 
-    let args: Vec<String> = env::args().skip(1).collect();
     let mut cmd = Command::new(&runtime);
     cmd.args(&args);
 
     // exec replaces this process — no return on success.
     let err = cmd.exec();
     eprintln!("aiot: failed to start runtime: {err}");
-    std::process::exit(1);
+    fail(&args, 1);
 }

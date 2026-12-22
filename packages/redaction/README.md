@@ -14,20 +14,37 @@ const { text, flags } = redact(rawTranscript);
 
 ## Rules
 
-Nine rule classes run **in the order below** — the order is load-bearing, not
+Rule classes run **in the order below** — the order is load-bearing, not
 alphabetical. Matches are replaced with `[REDACTED:<class>]`.
 
 | # | Class | Pattern | Example match |
 |---|---|---|---|
-| 1 | `aws-access-key` | `AKIA[0-9A-Z]{16}` | `AKIAIOSFODNN7EXAMPLE` |
-| 2 | `aws-secret-key` | 40-char base64 + Shannon entropy ≥ 4.5 bits/char | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
-| 3 | `github-token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` (36 chars) or `github_pat_` (82 chars) | `ghp_16C7e42F292c6912E169B7B89B29DCA4BCBA` |
-| 4 | `jwt` | `eyJ…header.eyJ…payload.signature` | Full JWT token string |
-| 5 | `slack-token` | `xox[abp]-<10+ chars>` | `xoxb-123456789012-…` |
-| 6 | `env-secret` | `*_KEY=`, `*_TOKEN=`, `*_SECRET=`, `*_PASSWORD=` | `API_TOKEN=hunter2` → `API_TOKEN=[REDACTED:env-secret]` |
+| 1 | `aws-access-key` | `AKIA` or `ASIA` + 16 characters | `AKIAIOSFODNN7EXAMPLE` |
+| 2 | `github-token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` (36 chars) or `github_pat_` (82 chars) | `ghp_16C7e42F292c6912E169B7B89B29DCA4BCBA` |
+| 3 | `jwt` | `eyJ…header.eyJ…payload.signature` | Full JWT token string |
+| 4 | `slack-token` | `xox[abep]-` or `xapp-` + 10 or more chars; `hooks.slack.com` webhook URLs | `xoxb-123456789012-…` |
+| 5 | `generic-api-key` | Known prefixes (OpenAI, Anthropic, Stripe, GitLab, Google, npm, Hugging Face, SendGrid, this product's `cct_` and `mcr_`), `Bearer` values, and `Basic` values that decode to `user:password` | `Bearer abc.def_…` |
+| 6 | `aws-secret-key` | 40-char base64 + Shannon entropy ≥ 4.5 bits/char | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
 | 7 | `private-key` | `-----BEGIN … PRIVATE KEY-----` block | RSA, EC, OPENSSH, PGP key blocks |
-| 8 | `git-remote-url` | URL userinfo — `scheme://user:secret@host` | `https://user:pw@gitlab.com/x` → `https://[REDACTED:git-remote-url]@gitlab.com/x` |
-| 9 | `email` | Address with a required dotted TLD (PII) | `dev@example.com` |
+| 8 | `connection-string` | Credentials of database, cache, queue, mail and similar URLs | `postgres://u:pw@h` → `postgres://[REDACTED:connection-string]@h` |
+| 9 | `git-remote-url` | URL userinfo — `scheme://user:secret@host` | `https://user:pw@gitlab.com/x` → `https://[REDACTED:git-remote-url]@gitlab.com/x` |
+| 10 | `env-secret` | `*_KEY=`, `*_TOKEN=`, `*_SECRET=`, `*_PASSWORD=`; `PASSWORD=`, `PGPASSWORD=` in capitals; `--password x`, `curl -u user:x`; and fields such as `password`, `api_key`, `clientSecret` in JSON, YAML or code | `API_TOKEN=hunter2` → `API_TOKEN=[REDACTED:env-secret]` |
+| 11 | `high-entropy-secret` | Random-looking base64 (32+, not a file path) or hex (64+) | — |
+| 12 | `email` | Address with a required dotted TLD (PII) | `dev@example.com` |
+
+**JSON stays JSON.** When the input is one JSON document (a transcript line), each string in
+it is redacted on its decoded text and written back; everything else keeps its bytes. Rules
+never see the encoding, so none can run past the end of a string. Input that is not JSON is
+redacted as text, and there a bare value ends at a quote or a backslash.
+
+**Known gaps.** A field value with a space in it is taken for a label (`"password": "Enter your
+password"`), and an unquoted one needs a digit, because `password: string` is code. A number is
+not a secret. An assignment from a variable (`API_KEY=$KEY`, `process.env.KEY`) or of a database
+key (`PRIMARY_KEY=session_id`), and a `PWD` with a path, are not secrets either.
+
+**Every pattern must run in linear time.** Transcripts are untrusted input and ingest redacts
+them on its event loop. Bound each quantifier that can be retried from another start, and add
+the shape to the timing tests.
 
 **Why the order matters.** The structural token rules run first, so a *known*
 token sitting in a URL's password position is redacted under its own class

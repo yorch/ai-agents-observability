@@ -13,6 +13,9 @@ export type PipelineResult = {
   redactionFlags: string[];
 };
 
+/** The largest stored transcript, compressed. Upload refuses more, so readers must accept this much. */
+export const MAX_TRANSCRIPT_BYTES = 200 * 1024 * 1024;
+
 /**
  * Hard cap on the DECOMPRESSED transcript size. The route caps the compressed
  * body, but a highly-compressible zstd/gzip payload (a "zip bomb") can expand
@@ -26,6 +29,14 @@ export class TranscriptTooLargeError extends Error {
   constructor() {
     super('Transcript exceeds maximum decompressed size');
     this.name = 'TranscriptTooLargeError';
+  }
+}
+
+/** Thrown when the upload is not a valid stream of its declared encoding. */
+export class TranscriptCorruptError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('Transcript could not be decompressed', options);
+    this.name = 'TranscriptCorruptError';
   }
 }
 
@@ -53,6 +64,11 @@ export async function processTranscript(
     // node:zlib throws RangeError ERR_BUFFER_TOO_LARGE when maxOutputLength is hit.
     if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') {
       throw new TranscriptTooLargeError();
+    }
+    // Any other failure of a decompressor is about its input. Out of memory is not, and
+    // must stay a server error so the client retries.
+    if (err instanceof Error && !/memory/i.test(err.message)) {
+      throw new TranscriptCorruptError({ cause: err });
     }
     throw err;
   }

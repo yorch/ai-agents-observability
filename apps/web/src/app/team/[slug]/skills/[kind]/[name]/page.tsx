@@ -5,8 +5,10 @@ import { DailyTrendBars } from '@/components/team-org/DailyTrendBars';
 import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtUsdOrDash } from '@/lib/fmt';
+import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
+import { teamHref } from '@/lib/team-path';
 import {
   getTeamSkillCostComparison,
   getTeamSkillDailyTrend,
@@ -25,7 +27,7 @@ export default async function TeamSkillDetailPage({
   params: Promise<{ slug: string; kind: string; name: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug, kind: rawKind, name: encodedName } = await params;
+  const { slug, kind: rawKind, name } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -33,7 +35,6 @@ export default async function TeamSkillDetailPage({
     notFound();
   }
   const kind = rawKind as 'skill' | 'slash';
-  const name = decodeURIComponent(encodedName);
 
   const { teamId, teamName } = await requireTeamLead(slug);
   const since = daysAgo(range);
@@ -61,7 +62,7 @@ export default async function TeamSkillDetailPage({
           <p className="text-xs text-text-3 uppercase tracking-wider mb-1">
             <span>{teamName}</span>
             {' / '}
-            <Link href={`/team/${slug}/skills`} className="hover:text-text-2">
+            <Link href={teamHref(slug, 'skills')} className="hover:text-text-2">
               Skills
             </Link>
             {' / '}
@@ -84,7 +85,7 @@ export default async function TeamSkillDetailPage({
           { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
-            value: stat?.avgSessionCostUsd != null ? `$${stat.avgSessionCostUsd.toFixed(3)}` : '—',
+            value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
           },
           { label: 'Turn share', value: fmtUsdOrDash(stat?.attributedCostUsd ?? null) },
           { label: 'Downstream', value: fmtUsdOrDash(stat?.downstreamCostUsd ?? null) },
@@ -108,7 +109,7 @@ export default async function TeamSkillDetailPage({
             <div className="flex justify-between items-center">
               <span className="text-sm text-text-2">Sessions using /{name}</span>
               <span className="font-mono text-sm text-text">
-                {withSkill ? `$${withSkill.avgCostUsd.toFixed(3)}` : '—'}
+                {withSkill ? fmtUsdSession(withSkill.avgCostUsd) : '—'}
                 <span className="text-text-3 text-xs ml-2">
                   ({withSkill?.sessionCount ?? 0} sessions)
                 </span>
@@ -117,7 +118,7 @@ export default async function TeamSkillDetailPage({
             <div className="flex justify-between items-center">
               <span className="text-sm text-text-2">Sessions without</span>
               <span className="font-mono text-sm text-text-2">
-                {withoutSkill ? `$${withoutSkill.avgCostUsd.toFixed(3)}` : '—'}
+                {withoutSkill ? fmtUsdSession(withoutSkill.avgCostUsd) : '—'}
                 <span className="text-text-3 text-xs ml-2">
                   ({withoutSkill?.sessionCount ?? 0} sessions)
                 </span>
@@ -154,13 +155,20 @@ export default async function TeamSkillDetailPage({
             {topUsers.map((u, i) => (
               <Row key={u.githubLogin ?? i}>
                 <Cell>
-                  <Link
-                    href={`/team/${slug}/member/${u.githubLogin}`}
-                    className="text-text hover:text-text"
-                  >
-                    {u.displayName ?? u.githubLogin}
-                  </Link>
-                  {u.displayName && <p className="text-xs text-text-3">@{u.githubLogin}</p>}
+                  {u.githubLogin ? (
+                    <Link
+                      href={teamHref(slug, 'member', u.githubLogin)}
+                      className="text-text hover:text-text"
+                    >
+                      {u.displayName ?? u.githubLogin}
+                    </Link>
+                  ) : (
+                    // The member page is addressed by GitHub login, so there is no link.
+                    <p className="text-text">{u.displayName ?? 'Unnamed user'}</p>
+                  )}
+                  {u.displayName && u.githubLogin && (
+                    <p className="text-xs text-text-3">@{u.githubLogin}</p>
+                  )}
                 </Cell>
                 <Cell num className="text-text-2">
                   {u.invocationCount.toLocaleString()}

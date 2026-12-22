@@ -1,15 +1,7 @@
+import { normalizeGitHubHost } from '@ai-agents-observability/github';
 import { commaSeparatedList } from '@ai-agents-observability/schemas';
 import { z } from 'zod';
-
-// GITHUB_HOST is shared with apps/web and should be a full origin. Normalize
-// legacy bare-host values by prepending https:// so older environments continue
-// to pass this service's URL validation.
-export function normalizeHost(raw: string | undefined): string | undefined {
-  if (!raw) {
-    return raw;
-  }
-  return /^https?:\/\//.test(raw) ? raw : `https://${raw}`;
-}
+import { loadAppPrivateKey } from './lib/app-private-key';
 
 const ConfigSchema = z.object({
   // When set, GET /admin/health requires a matching X-Admin-Secret header.
@@ -22,8 +14,25 @@ const ConfigSchema = z.object({
   database_url: z.string().min(1),
   git_sha: z.string().default('dev'),
   github_app_id: z.coerce.number().int().positive(),
-  // base64-encoded PEM private key
-  github_app_private_key_b64: z.string().min(1),
+  // base64-encoded PEM private key. Parsed here so a bad key stops the boot: the
+  // only other sign is a warning at each merge, with no comment and no SHA links.
+  github_app_private_key_b64: z
+    .string()
+    .min(1)
+    .refine(
+      (value) => {
+        try {
+          loadAppPrivateKey(value);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      {
+        message:
+          'GITHUB_APP_PRIVATE_KEY must be the base64 of the .pem file GitHub generated (base64 -w0 private-key.pem)',
+      },
+    ),
   github_app_webhook_secret: z.string().min(1),
   github_host: z.string().url().default('https://github.com'),
   // Comma-separated Jira project codes (e.g. "PLAT,OBS") that key extraction
@@ -49,7 +58,7 @@ export function loadConfig(): Config {
     github_app_id: process.env.GITHUB_APP_ID,
     github_app_private_key_b64: process.env.GITHUB_APP_PRIVATE_KEY,
     github_app_webhook_secret: process.env.GITHUB_APP_WEBHOOK_SECRET,
-    github_host: normalizeHost(process.env.GITHUB_HOST),
+    github_host: normalizeGitHubHost(process.env.GITHUB_HOST),
     jira_project_keys: process.env.JIRA_PROJECT_KEYS,
     log_level: process.env.LOG_LEVEL,
     node_env: process.env.NODE_ENV,

@@ -19,7 +19,7 @@ import {
   redirectDisplayHost,
   sanitizeClientName,
 } from '@ai-agents-observability/oauth';
-import { isStepUpScope, SCOPES, type Scope } from '@ai-agents-observability/schemas';
+import { isStepUpScope, isUuid, SCOPES, type Scope } from '@ai-agents-observability/schemas';
 
 // ── Headers ──────────────────────────────────────────────────────────────────
 
@@ -30,15 +30,12 @@ export { OAUTH_SECURITY_HEADERS, withOAuthHeaders } from '../proxy';
 
 /** An authorization request id: 256 random bits as base64url (43 chars), never a uuid. */
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{43}$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isRequestId(v: unknown): v is string {
   return typeof v === 'string' && REQUEST_ID_RE.test(v);
 }
 
-export function isUuid(v: unknown): v is string {
-  return typeof v === 'string' && UUID_RE.test(v);
-}
+export { isUuid };
 
 /** Same-app path of the consent page for a request id; null when the id is malformed. */
 export function consentPath(requestId: unknown, error?: ConsentErrorCode): string | null {
@@ -80,6 +77,8 @@ export function parseConsentError(v: unknown): ConsentErrorCode | null {
 }
 
 export const APPROVAL_ERRORS = {
+  incomplete:
+    'This change could not be shown in full, so it was not approved. Ask your agent for a smaller change.',
   invalid_request: 'This approval could not be verified. Ask your agent for a new link.',
 } as const;
 export type ApprovalErrorCode = keyof typeof APPROVAL_ERRORS;
@@ -239,9 +238,12 @@ export type ConsentView =
       request: PendingRequest;
       /** Requested scopes the role can use, in `SCOPES` order. */
       offered: Scope[];
-      /** Subset of `offered` to pre-tick: tier 1 only, never a step-up scope. */
+      /**
+       * Subset of `offered` to pre-tick: scopes this user already granted this client at
+       * this redirect. Empty for a client seen for the first time; never a step-up scope.
+       */
       prechecked: Scope[];
-      /** Scopes this user already granted this client at this redirect (informational). */
+      /** Scopes this user already granted this client at this redirect. */
       remembered: Scope[];
       /** How many requested scopes were withheld because the role cannot use them. */
       withheld: number;
@@ -251,9 +253,10 @@ export type ConsentView =
  * Decide what the consent page shows for a pending request. Re-runs the role filter.
  * There is NO silent approval: a GET never changes state. A remembered consent
  * (same client and redirect, within its lifetime, not an https IP-literal) only
- * tells the page which scopes were granted before; every authorization, however
- * often repeated, needs the POST click carrying the single-use nonce (REVIEW-oauth
- * MAJOR-3). Tier 2 is never pre-ticked.
+ * pre-ticks the scopes granted before; every authorization, however often repeated,
+ * needs the POST click carrying the single-use nonce (REVIEW-oauth MAJOR-3). A client
+ * the user never allowed gets nothing pre-ticked, so approving without reading grants
+ * nothing. Tier 2 is never pre-ticked.
  */
 export async function prepareConsent(
   db: PrismaClient,
@@ -277,7 +280,7 @@ export async function prepareConsent(
   return {
     kind: 'render',
     offered,
-    prechecked: offered.filter((s) => !isStepUpScope(s)),
+    prechecked: prefill.filter((s) => !isStepUpScope(s)),
     remembered: prefill,
     request: pending,
     withheld,
@@ -303,12 +306,16 @@ export function redirectMatchesRegistered(redirectUrl: string, registeredUri: st
 // ── Step-up approval ─────────────────────────────────────────────────────────
 
 const MAX_VALUE_CHARS = 40;
-/** Approval rows carry ids, hosts and URLs whose discriminating part can sit anywhere. */
-const MAX_ROW_VALUE_CHARS = 120;
-const MAX_ROWS = 40;
-const MAX_DEPTH = 3;
-
-export type SummaryRow = { label: string; value: string; truncated: boolean };
+/** A redirect destination carries a host or URL whose discriminating part can sit anywhere. */
+const MAX_REDIRECT_CHARS = 120;
+/**
+ * Limits of the approval page. They are above anything a tool produces (the largest is a
+ * 20-grant approval), and a summary that exceeds one is NOT cut: it cannot be approved,
+ * because an approver must see the whole change.
+ */
+const MAX_CHANGE_VALUE_CHARS = 2000;
+const MAX_CHANGES = 200;
+const MAX_TARGETS = 100;
 
 // (property escapes: control, format/bidi, line and paragraph separators)
 const DISPLAY_UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
@@ -362,7 +369,7 @@ export function describeRedirect(uri: string): {
   truncated: boolean;
 } {
   const kind = classifyRedirect(uri);
-  const q = quoteUntrusted(redirectDisplayHost(uri), MAX_ROW_VALUE_CHARS);
+  const q = quoteUntrusted(redirectDisplayHost(uri), MAX_REDIRECT_CHARS);
   return {
     kind,
     kindLabel: kind ? REDIRECT_KIND_LABELS[kind] : 'an unrecognised destination',
@@ -371,39 +378,80 @@ export function describeRedirect(uri: string): {
   };
 }
 
-function safeLabel(path: string[]): string {
-  return path
-    .join('.')
-    .replace(/[^A-Za-z0-9_.:\-[\]]/g, '_')
-    .slice(0, 60);
-}
+/** One changed field; `null` means there is no value on that side. */
+export type ApprovalChange = { field: string; before: string | null; after: string | null };
+
+export type ApprovalView = {
+  /** The tool's fixed sentence, or null when the summary has none. */
+  willChange: string | null;
+  changes: ApprovalChange[];
+  /** Ids of the records the change touches. */
+  targets: string[];
+  /**
+   * True only when every part of the stored summary is in this view, in full. Anything
+   * unexpected, oversized or missing makes it false, and then the change must not be
+   * approvable: the approver would be agreeing to something the page did not show.
+   */
+  complete: boolean;
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * Flatten the stored `summary` JSON into labelled rows for the fixed approval
- * template. The summary shape is the tool's; the page never renders keys or values
- * as markup, never follows more than three levels, and caps the row count, so a
- * hostile or oversized summary cannot change the layout or steer the approver.
+ * Read the stored `summary` of a tier-2 confirmation (`{will_change, diff, targets, ...}`,
+ * written by the MCP pipeline) for the fixed approval template. Recorded text arrives as
+ * `{untrusted: true, value}` and is unwrapped here; React escapes it, and control and bidi
+ * characters are removed, so a hostile value cannot change the layout.
  */
-export function summaryRows(summary: unknown): SummaryRow[] {
-  const rows: SummaryRow[] = [];
-  const walk = (v: unknown, path: string[]): void => {
-    if (rows.length >= MAX_ROWS) {
-      return;
+export function approvalView(summary: unknown): ApprovalView {
+  const view: ApprovalView = { changes: [], complete: true, targets: [], willChange: null };
+  const show = (raw: string): string => {
+    const q = quoteUntrusted(raw, MAX_CHANGE_VALUE_CHARS);
+    if (q.truncated) {
+      view.complete = false;
     }
-    if (v !== null && typeof v === 'object' && path.length < MAX_DEPTH) {
-      const entries: [string, unknown][] = Array.isArray(v)
-        ? v.map((x, i): [string, unknown] => [String(i), x])
-        : Object.entries(v as Record<string, unknown>);
-      for (const [k, child] of entries) {
-        walk(child, [...path, k]);
-      }
-      return;
-    }
-    const q = quoteUntrusted(v, MAX_ROW_VALUE_CHARS);
-    rows.push({ label: safeLabel(path.length ? path : ['summary']), ...q });
+    return q.value;
   };
-  walk(summary, []);
-  return rows;
+  const cell = (raw: unknown): string | null => {
+    const v = isRecord(raw) && raw.untrusted === true ? raw.value : raw;
+    if (v === null) {
+      return null;
+    }
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      return show(String(v));
+    }
+    view.complete = false;
+    return '(not readable)';
+  };
+
+  const s = isRecord(summary) ? summary : {};
+  if (typeof s.will_change === 'string' && s.will_change.trim() !== '') {
+    view.willChange = show(s.will_change);
+  } else {
+    view.complete = false;
+  }
+
+  const diff = Array.isArray(s.diff) ? s.diff : [];
+  if (diff.length === 0 || diff.length > MAX_CHANGES) {
+    view.complete = false;
+  }
+  for (const d of diff.slice(0, MAX_CHANGES)) {
+    if (!isRecord(d) || typeof d.field !== 'string') {
+      view.complete = false;
+      continue;
+    }
+    view.changes.push({ after: cell(d.after), before: cell(d.before), field: show(d.field) });
+  }
+
+  const targets = s.targets ?? [];
+  if (!Array.isArray(targets) || targets.length > MAX_TARGETS) {
+    view.complete = false;
+  }
+  for (const t of Array.isArray(targets) ? targets.slice(0, MAX_TARGETS) : []) {
+    view.targets.push(cell(t) ?? '(not readable)');
+  }
+  return view;
 }
 
 export type ConfirmationStatus = 'approved' | 'denied' | 'consumed' | 'expired' | 'pending';

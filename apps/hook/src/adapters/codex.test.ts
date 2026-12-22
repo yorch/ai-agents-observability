@@ -238,12 +238,7 @@ describe('codex adapter — native lifecycle hooks', () => {
       join(codexHome, 'hooks.json'),
       JSON.stringify({
         hooks: {
-          Stop: [
-            {
-              command: ['/bin/aiot', 'hook', 'stop', '--agent', 'codex'],
-              type: 'command',
-            },
-          ],
+          Stop: [{ hooks: [{ command: '/bin/aiot hook stop --agent codex', type: 'command' }] }],
         },
       }),
       'utf8',
@@ -440,6 +435,34 @@ describe('codex adapter — native lifecycle hooks', () => {
     expect(stop?.llm?.input_tokens).toBe(900);
   });
 
+  it('keeps the usage baseline across SessionEnd, so a resumed session is not re-billed', () => {
+    const usage = (input: number) => ({
+      info: { total_token_usage: { input_tokens: input, output_tokens: 1 } },
+      type: 'token_count',
+    });
+    const turn = (records: object[]) => {
+      const payload = { session_id: sessionId, transcript_path: writeRollout(records) };
+      const stop = codexAdapter.mapBatch?.('stop', payload)?.at(-1);
+      commitDeferred();
+      return stop?.llm?.input_tokens;
+    };
+    expect(turn([usage(2000)])).toBe(2000);
+    codexAdapter.mapBatch?.('session-end', { session_id: sessionId });
+    commitDeferred();
+    expect(turn([usage(2000), usage(2500)])).toBe(500);
+  });
+
+  it('reads a failed command’s exit status from the hook’s tool_response', () => {
+    const map = (tool_response: string) =>
+      codexAdapter.mapPayload('post-tool-use', {
+        session_id: sessionId,
+        tool_name: 'Bash',
+        tool_response,
+      }).tool?.exit_status;
+    expect(map('Exit code: 3\nWall time: 0 seconds\nOutput:\n')).toBe(3);
+    expect(map('plain output')).toBeNull();
+  });
+
   it('does not guess a rollout when the hook payload omits transcript_path', () => {
     // The scan returns the newest rollout of ANY session: with two Codex sessions
     // running it would bill one session's tokens to the other.
@@ -494,8 +517,9 @@ describe('codex adapter — native lifecycle hooks', () => {
     const on = codexAdapter.installConfig();
     expect(on.settingsHint).toContain('hooks.json');
     const parsed = JSON.parse(on.renderSnippet(bin)) as {
-      hooks: Record<string, { command: string[]; type: string }[]>;
+      hooks: Record<string, unknown[]>;
     };
+    expect(on.settingsHint).toContain('/hooks');
     expect(Object.keys(parsed.hooks).sort()).toEqual([
       'PermissionRequest',
       'PostToolUse',
@@ -507,14 +531,25 @@ describe('codex adapter — native lifecycle hooks', () => {
       'SubagentStop',
       'UserPromptSubmit',
     ]);
-    // Exec form: a binary path with spaces must not be word-split.
-    expect(parsed.hooks.PreToolUse?.[0]?.command).toEqual([
-      bin,
-      'hook',
-      'pre-tool-use',
-      '--agent',
-      'codex',
+    // Codex's documented shape: event → matcher groups → handlers, `command` a string.
+    expect(parsed.hooks.PreToolUse).toEqual([
+      {
+        hooks: [{ command: `${bin} hook pre-tool-use --agent codex`, timeout: 5, type: 'command' }],
+      },
     ]);
+    // Codex allows a SessionEnd hook 3 s at most.
+    expect(parsed.hooks.SessionEnd).toEqual([
+      {
+        hooks: [{ command: `${bin} hook session-end --agent codex`, timeout: 3, type: 'command' }],
+      },
+    ]);
+    // It runs through a shell, so a path with spaces has to be quoted.
+    const spaced = JSON.parse(on.renderSnippet('/opt/my tools/aiot')) as {
+      hooks: { Stop: [{ hooks: [{ command: string }] }] };
+    };
+    expect(spaced.hooks.Stop[0].hooks[0].command).toBe(
+      "'/opt/my tools/aiot' hook stop --agent codex",
+    );
   });
 
   it('reads the feature flag TOML-aware: comments, tables and the deprecated alias', () => {
@@ -592,21 +627,29 @@ describe('codex adapter — native lifecycle hooks', () => {
   });
 
   it('detects our binary in hooks.json', () => {
+    enableHooks(); // the hooks snippet is only rendered with the feature on
+    writeFileSync(
+      join(codexHome, 'hooks.json'),
+      codexAdapter.installConfig().renderSnippet('/opt/my tools/aiot'),
+      'utf8',
+    );
+    resetCodexHooksCache();
+    expect(codexHooksWired()).toBe(true);
+  });
+
+  it('does not count the flat entries earlier versions wrote: Codex never runs them', () => {
+    // Codex reads `{command: [argv]}` as a matcher group with no handlers. Counting it
+    // as wired stood `notify` down in favour of hooks that captured nothing.
     writeFileSync(
       join(codexHome, 'hooks.json'),
       JSON.stringify({
         hooks: {
-          Stop: [
-            {
-              command: ['/opt/aiot', 'hook', 'stop', '--agent', 'codex'],
-              type: 'command',
-            },
-          ],
+          Stop: [{ command: ['/opt/aiot', 'hook', 'stop', '--agent', 'codex'], type: 'command' }],
         },
       }),
       'utf8',
     );
     resetCodexHooksCache();
-    expect(codexHooksWired()).toBe(true);
+    expect(codexHooksWired()).toBe(false);
   });
 });

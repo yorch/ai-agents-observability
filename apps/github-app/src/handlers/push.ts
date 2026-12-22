@@ -1,6 +1,7 @@
 import { parseRepoFullName } from '@ai-agents-observability/github';
 import type { Logger } from 'pino';
 import type { Config } from '../config';
+import { resolveRepo } from '../lib/resolve-repo';
 import type { AppDb } from '../types';
 
 // Structural payload shape — webhooks.ts parses the body as a plain object.
@@ -11,7 +12,7 @@ export type PushPayload = {
     timestamp?: string;
   }>;
   ref?: string;
-  repository?: { default_branch?: string; full_name?: string };
+  repository?: { default_branch?: string; full_name?: string; id?: number };
 };
 
 type CandidateSession = { lastEventAt: Date; sessionId: string; startedAt: Date };
@@ -34,12 +35,12 @@ export async function handlePush(
 ): Promise<void> {
   const repoFullName = payload.repository?.full_name;
   const defaultBranch = payload.repository?.default_branch;
-  if (!repoFullName || !payload.ref) {
+  const repoGithubId = payload.repository?.id;
+  if (!repoFullName || !repoGithubId || !payload.ref) {
     return;
   }
 
-  const parsed = parseRepoFullName(repoFullName);
-  if (!parsed) {
+  if (!parseRepoFullName(repoFullName)) {
     logger.warn({ repoFullName }, 'push: unexpected repository full_name format');
     return;
   }
@@ -49,19 +50,14 @@ export async function handlePush(
     return;
   }
 
-  const repo = await db.repo.findFirst({
-    select: { defaultBranch: true, id: true },
-    where: { githubName: parsed.name, githubOwner: parsed.owner },
-  });
+  // Also keeps repos.default_branch current.
+  const repo = await resolveRepo(
+    db,
+    { default_branch: defaultBranch, full_name: repoFullName, id: repoGithubId },
+    { create: false },
+  );
   if (!repo) {
     return;
-  }
-
-  if (repo.defaultBranch !== defaultBranch) {
-    await db.repo.update({
-      data: { defaultBranch },
-      where: { id: repo.id },
-    });
   }
 
   const graceMs = config.commit_link_grace_hours * 60 * 60 * 1000;

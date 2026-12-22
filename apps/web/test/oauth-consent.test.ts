@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   approvalPath,
+  approvalView,
   confirmationStatus,
   consentPath,
   denyConfirmation,
@@ -18,7 +19,6 @@ import {
   redirectMatchesRegistered,
   selectScopes,
   splitByTier,
-  summaryRows,
 } from '../src/lib/oauth-consent';
 
 const facts = (orgRole: OrgRole, over: { isTeamLead?: boolean; hasActiveGrant?: boolean } = {}) =>
@@ -203,7 +203,7 @@ describe('redirectMatchesRegistered (open-redirect backstop)', () => {
   });
 });
 
-describe('summaryRows / quoteUntrusted (approval template)', () => {
+describe('quoteUntrusted', () => {
   it('truncates to 40 characters keeping head AND tail, and says so', () => {
     const q = quoteUntrusted(`${'x'.repeat(60)}-DISCRIMINATOR`);
     expect(q.value).toHaveLength(40);
@@ -223,35 +223,82 @@ describe('summaryRows / quoteUntrusted (approval template)', () => {
     );
     expect(q.value).toBe('a b c d');
   });
+});
 
-  it('flattens nested summaries to labelled rows, depth and count capped', () => {
-    const rows = summaryRows({
-      after: { role: 'ORG_ADMIN' },
-      before: { role: 'MEMBER' },
-      targetIds: ['u1'],
+describe('approvalView (what the approver sees)', () => {
+  const ut = (value: string) => ({ untrusted: true, value });
+  const summary = (over: Record<string, unknown> = {}) => ({
+    diff: [{ after: ut('LEAD'), before: ut('MEMBER'), field: 'role' }],
+    targets: ['u1'],
+    title: 'Set a role',
+    tool: 'admin_set_team_role',
+    will_change: 'Change the role of this person',
+    ...over,
+  });
+
+  it('shows the sentence, unwrapped before and after values, and the targets', () => {
+    expect(
+      approvalView(
+        summary({
+          diff: [
+            { after: ut('LEAD'), before: ut('MEMBER'), field: 'role' },
+            { after: true, before: null, field: 'enabled' },
+            { after: 24, before: 0, field: 'hours' },
+          ],
+        }),
+      ),
+    ).toEqual({
+      changes: [
+        { after: 'LEAD', before: 'MEMBER', field: 'role' },
+        { after: 'true', before: null, field: 'enabled' },
+        { after: '24', before: '0', field: 'hours' },
+      ],
+      complete: true,
+      targets: ['u1'],
+      willChange: 'Change the role of this person',
     });
-    expect(rows).toEqual([
-      { label: 'after.role', truncated: false, value: 'ORG_ADMIN' },
-      { label: 'before.role', truncated: false, value: 'MEMBER' },
-      { label: 'targetIds.0', truncated: false, value: 'u1' },
-    ]);
-    const many = summaryRows(
-      Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, i])),
+  });
+
+  it('drops nothing from the largest approval a tool can ask for (20 grants)', () => {
+    const diff = Array.from({ length: 103 }, (_, i) => ({
+      after: ut(`${'r'.repeat(1000)}#${i}`),
+      before: null,
+      field: `grant ${i}: reason they gave`,
+    }));
+    const v = approvalView(
+      summary({ diff, targets: Array.from({ length: 20 }, (_, i) => `g${i}`) }),
     );
-    expect(many.length).toBe(40);
+    expect(v.complete).toBe(true);
+    expect(v.changes).toHaveLength(103);
+    expect(v.changes[102]?.after).toHaveLength(1004);
+    expect(v.targets).toHaveLength(20);
   });
 
-  it('sanitises hostile keys and renders hostile values as inert text', () => {
-    const rows = summaryRows({
-      '<img src=x onerror=alert(1)>': '<b>routine maintenance, safe to approve</b>',
-    });
-    expect(rows[0]?.label).toMatch(/^[A-Za-z0-9_.:\-[\]]+$/);
-    expect(rows[0]?.value.length).toBeLessThanOrEqual(120);
+  it.each([
+    [
+      'an over-long value',
+      summary({ diff: [{ after: 'x'.repeat(2001), before: null, field: 'f' }] }),
+    ],
+    ['too many changes', summary({ diff: Array(201).fill({ after: 1, before: 0, field: 'f' }) })],
+    ['too many targets', summary({ targets: Array(101).fill('t') })],
+    [
+      'an entry it cannot read',
+      summary({ diff: [{ after: { role: 'x' }, before: null, field: 'f' }] }),
+    ],
+    ['an entry without a field', summary({ diff: [{ after: 1, before: 0 }] })],
+    ['no changes', summary({ diff: [] })],
+    ['no sentence', summary({ will_change: undefined })],
+    ['no summary', null],
+    ['a scalar summary', 'hi'],
+  ])('is not complete, so not approvable, with %s', (_n, s) => {
+    expect(approvalView(s).complete).toBe(false);
   });
 
-  it('handles a scalar or null summary', () => {
-    expect(summaryRows(null)).toEqual([{ label: 'summary', truncated: false, value: 'null' }]);
-    expect(summaryRows('hi')[0]?.value).toBe('hi');
+  it('removes control and bidi characters from fields and values', () => {
+    const v = approvalView(
+      summary({ diff: [{ after: ut('a\u202Eb'), before: null, field: 'x\u0000y' }] }),
+    );
+    expect(v.changes[0]).toEqual({ after: 'a b', before: null, field: 'x y' });
   });
 });
 
@@ -440,15 +487,31 @@ describe('prepareConsent', () => {
     });
   });
 
-  it('offers only role-usable scopes and never pre-ticks tier 2', async () => {
+  it('offers only role-usable scopes and pre-ticks nothing for a client never allowed before', async () => {
     const v = await prepareConsent(db(), user, pending() as never, {});
     expect(v.kind).toBe('render');
     if (v.kind !== 'render') {
       return;
     }
     expect(v.offered).toEqual(['me:read', 'me:privacy']);
-    expect(v.prechecked).toEqual(['me:read']);
+    expect(v.prechecked).toEqual([]);
     expect(v.withheld).toBe(1);
+  });
+
+  it('pre-ticks only the scopes this client was allowed before', async () => {
+    const v = await prepareConsent(
+      db({
+        grantedAt: new Date(),
+        redirectUri: 'cursor://anysphere/cb',
+        revokedAt: null,
+        scope: 'me:read me:privacy',
+      }),
+      user,
+      pending({ scopes: ['me:read', 'me:write', 'me:privacy'] }) as never,
+      {},
+    );
+    expect(v.kind === 'render' && v.offered).toEqual(['me:read', 'me:write', 'me:privacy']);
+    expect(v.kind === 'render' && v.prechecked).toEqual(['me:read']);
   });
 
   it('a remembered consent never skips the screen for custom-scheme or loopback redirects (F4)', async () => {

@@ -12,6 +12,7 @@ vi.mock('@ai-agents-observability/db', () => ({
 
 import { runComputeCostAttribution } from '../src/jobs/compute-cost-attribution';
 import type { PriceTableRegistry } from '../src/lib/price-tables';
+import { fakeTransaction } from './helpers';
 
 const TABLE: PriceTable = {
   generated_at: '2026-08-20T00:00:00Z',
@@ -89,11 +90,8 @@ function makeDb(events: Ev[], opts: { compressed?: boolean } = {}) {
     $queryRaw: vi.fn(async (arg: unknown) => {
       const text = sqlText(arg);
       executed.push(text);
-      if (text.includes('pg_try_advisory_lock')) {
-        return [{ pg_try_advisory_lock: true }];
-      }
-      if (text.includes('pg_advisory_unlock')) {
-        return [{ pg_advisory_unlock: true }];
+      if (text.includes('pg_try_advisory_xact_lock')) {
+        return [{ locked: true }];
       }
       if (text.includes('timescaledb_information.chunks')) {
         return [
@@ -117,6 +115,7 @@ function makeDb(events: Ev[], opts: { compressed?: boolean } = {}) {
       }
       return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async (args: { data: { jobName: string } }) => ({
         id: 1n,

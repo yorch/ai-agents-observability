@@ -3,6 +3,8 @@ import type { Logger } from 'pino';
 
 import type { BillingSource } from './reconcile-cost';
 
+const BILLING_TIMEOUT_MS = 30_000;
+
 /**
  * ─── What this talks to, and how that was established ───────────────────────
  *
@@ -210,6 +212,7 @@ export class GitHubBillingSource implements BillingSource {
       const res = await this.client.request(spec.route, {
         headers: { 'X-GitHub-Api-Version': GITHUB_API_VERSION },
         month,
+        request: { signal: AbortSignal.timeout(BILLING_TIMEOUT_MS) },
         year,
         [spec.param]: this.scope,
         ...(this.product ? { product: this.product } : {}),

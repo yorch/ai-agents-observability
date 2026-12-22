@@ -121,10 +121,43 @@ describe('stripOwnedEntries — ownership is structural', () => {
       // apply with an absolute bun path, i.e. exactly what the leak wrote
       expect(cfgFor(agent).apply?.(BUN)).toBeTruthy();
       const written = readHooks(join(tmpHome, rel));
+      if (agent === 'codex') {
+        // The leak predates the matcher-group shape: put each kind back in the flat
+        // argv form it was written in, or this would not test the legacy rule.
+        for (const [event, groups] of Object.entries(written)) {
+          const [{ hooks }] = groups as [{ hooks: [{ command: string }] }];
+          written[event] = [{ command: hooks[0].command.split(' '), type: 'command' }];
+        }
+      }
       const kept = Object.values(written).flatMap((entries) => stripOwnedEntries(entries));
       expect(kept).toEqual([]);
       expect(Object.keys(written).length).toBeGreaterThan(5);
     }
+  });
+
+  it('adds PostToolUseFailure to an install that predates it, and uninstall takes it out', () => {
+    const cfg = cfgFor('claude-code');
+    const theirs = claudeGroup('/usr/bin/notify', ['failed']);
+    write(
+      '.claude/settings.json',
+      JSON.stringify({
+        hooks: {
+          PostToolUse: [claudeGroup('/opt/aiot', ['hook', 'post-tool-use'])],
+          PostToolUseFailure: [theirs],
+        },
+      }),
+    );
+    const path = join(tmpHome, '.claude/settings.json');
+    for (let i = 0; i < 2; i++) {
+      expect(cfg.apply?.('/opt/aiot')).toBeTruthy();
+      const hooks = readHooks(path);
+      expect(hooks.PostToolUse).toHaveLength(1);
+      expect(hooks.PostToolUseFailure).toHaveLength(2);
+      expect(hooks.PostToolUseFailure?.[0]).toEqual(theirs);
+      expect(JSON.stringify(hooks.PostToolUseFailure?.[1])).toContain('post-tool-use-failure');
+    }
+    expect(cfg.remove?.()).toBe('removed');
+    expect(readHooks(path)).toEqual({ PostToolUseFailure: [theirs] });
   });
 
   it('keeps foreign hooks byte-identical', () => {
@@ -375,7 +408,7 @@ describe('whole-file agents — nothing is written from the Bun runtime', () => 
       '.gemini',
       '.copilot',
       '.pi/agent/extensions',
-      '.omp/agent/hooks',
+      '.omp/agent/extensions',
       '.config/opencode/plugin',
     ]) {
       mkdirSync(join(tmpHome, dir), { recursive: true });
@@ -406,9 +439,9 @@ describe('whole-file agents — nothing is written from the Bun runtime', () => 
       '.codex/aiot-notify.sh',
       '.gemini/settings.json',
       '.copilot/hooks/aiot.json',
-      '.pi/agent/extensions/telemetry.ts',
-      '.omp/agent/hooks/telemetry.ts',
-      '.config/opencode/plugin/telemetry.ts',
+      '.pi/agent/extensions/aiot-telemetry.ts',
+      '.omp/agent/extensions/aiot-telemetry.ts',
+      '.config/opencode/plugin/aiot-telemetry.ts',
     ]) {
       expect(existsSync(join(tmpHome, rel))).toBe(false);
     }

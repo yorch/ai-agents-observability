@@ -1,4 +1,36 @@
 {{- if .Values.migrations.enabled -}}
+{{- /*
+Helm creates hooks on their own, before (pre-*) or after (post-*) the ordinary
+resources, and waits for them. So on install:
+  - external database: migrate first (pre-install), then start the services;
+  - bundled database: it is an ordinary resource, so a pre-install Job would wait
+    for a Postgres that is only created afterwards. Migrate post-install instead;
+    until the Job finishes, requests to the services fail.
+An upgrade always migrates first: the database is already running.
+
+For the same reason the Job must not reference ordinary chart resources: it
+carries its own copy of the DATABASE_URL Secret and does not use the chart's
+ServiceAccount.
+*/ -}}
+{{- $bundled := include "ai-agents-observability.usesBundledDatabase" . -}}
+{{- $hook := ternary "post-install,pre-upgrade" "pre-install,pre-upgrade" (eq $bundled "true") -}}
+{{- if not .Values.externalDatabase.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "ai-agents-observability.fullname" . }}-migrations
+  labels:
+    {{- include "ai-agents-observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrations
+  annotations:
+    "helm.sh/hook": {{ $hook }}
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  DATABASE_URL: {{ include "ai-agents-observability.databaseUrl" . | quote }}
+---
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -6,17 +38,16 @@ metadata:
   labels:
     {{- include "ai-agents-observability.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrations
-  {{- if .Values.migrations.enabled }}
   annotations:
-    # Run before app deployments install/upgrade. Helm waits for hooks to
-    # complete before proceeding. If the migration fails, the release is in
-    # a half-installed state — run `helm rollback` and check the job logs.
-    "helm.sh/hook": pre-install,pre-upgrade
+    # If the Job fails, Helm marks the release failed. On upgrade nothing else has
+    # changed yet: the running pods keep serving. Check the Job's logs, then retry.
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
-  {{- end }}
 spec:
-  backoffLimit: 3
+  # Each attempt waits up to 60 seconds for Postgres; a first install may still be
+  # pulling its image.
+  backoffLimit: 6
   template:
     metadata:
       labels:
@@ -28,14 +59,25 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "ai-agents-observability.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- if and (not .Values.serviceAccount.create) .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
       containers:
         - name: migrations
           image: {{ include "ai-agents-observability.image" (list . .Values.migrations.image) }}
           imagePullPolicy: {{ include "ai-agents-observability.pullPolicy" (list . .Values.migrations.image) }}
           env:
             - name: DATABASE_URL
-              value: {{ include "ai-agents-observability.databaseUrl" . | quote }}
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.externalDatabase.existingSecret }}
+                  name: {{ .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretKey }}
+                  {{- else }}
+                  name: {{ include "ai-agents-observability.fullname" . }}-migrations
+                  key: DATABASE_URL
+                  {{- end }}
           {{- with .Values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}

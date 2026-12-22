@@ -21,15 +21,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.3.14'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.node-version'
 
@@ -53,7 +53,8 @@ jobs:
         run: bun run test
 
   # The DB-gated suites (packages/db schema/oauth-migration, apps/ingest/test/*.db.test.ts,
-  # packages/{oauth,actions}, apps/mcp/test/auth/live.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
+  # packages/{auth,oauth,actions}, apps/mcp/test/auth/live.db.test.ts,
+  # apps/github-app/test/pr-loop.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
   # Their explicit test:db scripts set the opt-in, so this is the only job where
   # they execute.
   # See tasks/P14-014-db-test-isolation.md for why they were never wired up
@@ -64,7 +65,7 @@ jobs:
 
     services:
       postgres:
-        image: timescale/timescaledb:latest-pg18
+        image: timescale/timescaledb:2.32.3-pg18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -82,15 +83,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.3.14'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.node-version'
 
@@ -115,14 +116,18 @@ jobs:
         run: bun run --cwd packages/db test:db && bun run --cwd apps/ingest test:db
 
       # The remaining DB-gated suites, each behind its own `test:db` script (which sets
-      # RUN_DB_TESTS=1): packages/oauth (gc.db + concurrency.db: real row locking and the
+      # RUN_DB_TESTS=1): packages/auth (sessions.db: sign-out racing a refresh), packages/oauth (gc.db + concurrency.db: real row locking and the
       # idle-client GC), packages/actions (locking.db: actor/admin lock ordering) and
-      # apps/mcp (auth/live.db: assertLiveInTx). The in-memory fakes used by the plain
+      # apps/mcp (auth/live.db: assertLiveInTx). packages/queries (tool-calls.db) runs the
+      # one-row-per-tool-call SQL, which mocks cannot. The in-memory fakes used by the plain
       # `ci` job serialise transactions and cannot show any of this. The schema was
       # applied above by `db:deploy`, so Layer 2 / Timescale SQL is exercised too.
       # These suites delete rows: the service container is the only valid target.
-      - name: Test (oauth, actions, mcp DB-gated)
+      - name: Test (auth, oauth, actions, queries, mcp, github-app DB-gated)
         run: |
+          bun run --cwd packages/auth test:db
           bun run --cwd packages/oauth test:db
           bun run --cwd packages/actions test:db
+          bun run --cwd packages/queries test:db
           bun run --cwd apps/mcp test:db
+          bun run --cwd apps/github-app test:db

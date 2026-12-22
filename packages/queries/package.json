@@ -11,13 +11,13 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:db": "RUN_DB_TESTS=1 vitest run test/tool-calls.db.test.ts test/tool-calls-equivalence.db.test.ts src/access-grants.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/db": "workspace:*",
     "@ai-agents-observability/schemas": "workspace:*",
-    "@aws-sdk/client-s3": "catalog:",
-    "zod": "catalog:"
+    "@aws-sdk/client-s3": "catalog:"
   },
   "devDependencies": {
     "typescript": "catalog:",

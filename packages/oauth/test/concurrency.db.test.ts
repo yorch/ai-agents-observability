@@ -23,6 +23,7 @@ import {
 import { revokeConsent } from '../src/consent';
 import { sha256Base64Url } from '../src/crypto';
 import { OAuthError } from '../src/errors';
+import { listActiveFamilies, revokeFamily } from '../src/revocation';
 import {
   exchangeAuthorizationCode,
   MAX_LIVE_FAMILIES_PER_USER_CLIENT,
@@ -260,6 +261,36 @@ describe.skipIf(!RUN_DB_TESTS)('oauth core under concurrency (real Postgres)', (
         ).rejects.toBeInstanceOf(OAuthError);
       }
     }
+  });
+
+  it('revoking a connection while it refreshes revokes the new row and the consent too', async () => {
+    const first = await redeem(await freshCode());
+    const family = (await listActiveFamilies(db, userId)).find((f) => f.clientId === clientId);
+    const familyId = family?.familyId as string;
+    // Other tests share this client; only the family under test may keep the consent alive.
+    await db.oAuthToken.deleteMany({ where: { clientId, familyId: { not: familyId } } });
+
+    let minted: () => void = () => {};
+    const hasMinted = new Promise<void>((resolve) => {
+      minted = resolve;
+    });
+    // A refresh that has written its rows but not committed when the revoke arrives.
+    const refresh = db.$transaction(async (tx) => {
+      await refreshTokens(tx, deps, { clientId, refreshToken: first.refresh_token as string });
+      minted();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    await hasMinted;
+    const revoked = revokeFamily(db, { familyId, userId });
+    await refresh;
+    expect(await revoked).toBe(true);
+
+    expect(await db.oAuthToken.count({ where: { familyId, revokedAt: null } })).toBe(0);
+    expect((await listActiveFamilies(db, userId)).some((f) => f.familyId === familyId)).toBe(false);
+    const consent = await db.oAuthConsent.findUniqueOrThrow({
+      where: { userId_clientId: { clientId, userId } },
+    });
+    expect(consent.revokedAt).not.toBeNull();
   });
 
   it('a confirmation is consumed exactly once by N racing consumers; the losers get null', async () => {

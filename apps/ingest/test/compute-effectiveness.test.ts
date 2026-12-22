@@ -3,6 +3,7 @@ import { SCORERS } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runComputeEffectivenessBackfill } from '../src/jobs/compute-effectiveness';
+import { fakeTransaction } from './helpers';
 
 function asDb(mock: ReturnType<typeof makeMockDb>): PrismaClient {
   return mock as unknown as PrismaClient;
@@ -65,7 +66,6 @@ function makeMockDb(opts?: { lockAlwaysFails?: boolean }) {
   // P13-001: score rows written alongside the `sessions` column update.
   const scores: MockScore[] = [];
   let jobRunIdCounter = 1n;
-  let lockHeld = false;
   let updateCount = 0;
 
   function runSelect(text: string, values: unknown[]): unknown[] {
@@ -144,19 +144,11 @@ function makeMockDb(opts?: { lockAlwaysFails?: boolean }) {
     }),
     $queryRaw: vi.fn(async (arg0: unknown, ...rest: unknown[]) => {
       const { text, values } = introspect(arg0, rest);
-      if (text.includes('pg_try_advisory_lock')) {
+      if (text.includes('pg_try_advisory_xact_lock')) {
         if (opts?.lockAlwaysFails) {
-          return [{ pg_try_advisory_lock: false }];
+          return [{ locked: false }];
         }
-        if (!lockHeld) {
-          lockHeld = true;
-          return [{ pg_try_advisory_lock: true }];
-        }
-        return [{ pg_try_advisory_lock: false }];
-      }
-      if (text.includes('pg_advisory_unlock')) {
-        lockHeld = false;
-        return [{ pg_advisory_unlock: true }];
+        return [{ locked: true }];
       }
       return runSelect(text, values);
     }),
@@ -165,7 +157,7 @@ function makeMockDb(opts?: { lockAlwaysFails?: boolean }) {
     // $transaction just has to await what it is handed. Its presence is what
     // matters — without it the job's per-session catch would swallow a TypeError
     // and silently report zero updates.
-    $transaction: vi.fn(async (ops: unknown[]) => Promise.all(ops as Promise<unknown>[])),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async (args: { data: Omit<MockJobRun, 'id'> }) => {
         const id = jobRunIdCounter++;

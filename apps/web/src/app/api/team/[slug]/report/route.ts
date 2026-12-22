@@ -4,6 +4,7 @@ import { getTeamReport } from '@/lib/reporting-queries';
 import { reportDays, reportResponse } from '@/lib/reporting-route';
 import { requireTeamLead } from '@/lib/roles';
 import { getTeamCostDuration } from '@/lib/scatter-queries';
+import { teamSlugFromParam } from '@/lib/team-path';
 import { resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
 import { getTeamActivityHeatmap, getTeamConcurrency, getTeamTrends } from '@/lib/trend-queries';
@@ -14,7 +15,7 @@ export const GET = withRouteLogging(
   'team.report',
   async (req: NextRequest, context: { params: Promise<{ slug: string }> }) => {
     const { slug } = await context.params;
-    const { teamId, teamName } = await requireTeamLead(slug);
+    const { teamId, teamName } = await requireTeamLead(teamSlugFromParam(slug));
     const visibility = await resolveTeamVisibility(teamId);
     // One window for the digest and the analytics alike — see /api/org/report.
     const days = reportDays(req.nextUrl.searchParams.get('range'));

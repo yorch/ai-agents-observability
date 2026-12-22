@@ -426,3 +426,247 @@ describe('git-remote-url', () => {
     expect(text).toContain('[REDACTED:github-token]@github.com');
   });
 });
+
+// ── Formats that used to pass ─────────────────────────────────────────────────
+
+describe('credential formats', () => {
+  const body = 'aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW3xY5zA7bC9d';
+  // Assembled at run time so that secret scanners do not report this file.
+  const cases: [string, string, string][] = [
+    ['ingest hook token', `cct_${'abcdefghijklmnopqrstuvwxyz234567'}`, 'generic-api-key'],
+    ['MCP refresh token', `mcr_${body}_-x`, 'generic-api-key'],
+    ['Anthropic key', `sk-${'ant'}-api03-${body}-${body}_AA`, 'generic-api-key'],
+    ['OpenAI project key', `sk-${'proj'}-${body}_${body}`, 'generic-api-key'],
+    ['GitLab token', `glpat-${body.slice(0, 20)}`, 'generic-api-key'],
+    ['Google key', `AIza${body.slice(0, 35)}`, 'generic-api-key'],
+    ['npm token', `npm_${body.slice(0, 36)}`, 'generic-api-key'],
+    ['bearer with dots', `Bearer ${body.slice(0, 12)}.${body.slice(12, 24)}_x`, 'generic-api-key'],
+    ['AWS temporary key id', `ASIA${'ABCDEFGHIJKLMNOP'}`, 'aws-access-key'],
+    ['Slack app token', `xapp-1-A0123-123456-${body}`, 'slack-token'],
+    ['JSON password', '{"password":"hunter2"}', 'env-secret'],
+    ['JSON api_key', `{"api_key": "${body.slice(0, 20)}"}`, 'env-secret'],
+    ['JSON camel case', `{"clientSecret":"${body.slice(0, 20)}"}`, 'env-secret'],
+    ['YAML password', 'db:\n  password: Sup3rS3cret!', 'env-secret'],
+    ['code assignment', `const apiKey = '${body.slice(0, 20)}'`, 'env-secret'],
+    ['amqp', 'amqp://user:pa55word@host/v', 'connection-string'],
+    ['rediss', 'rediss://:pa55word@host:6379', 'connection-string'],
+    ['basic auth header', `Authorization: Basic ${btoa('bob:hunter2')}`, 'generic-api-key'],
+    ['basic auth in JSON', `{"Authorization":"Basic ${btoa('bob:hunter2')}"}`, 'generic-api-key'],
+    [
+      'Slack webhook',
+      `https://hooks.slack.com/services/${'T0000/B0000'}/${body.slice(0, 24)}`,
+      'slack-token',
+    ],
+    ['Google client secret', `GOCSPX-${body.slice(0, 28)}`, 'generic-api-key'],
+    ['URL-encoded key', `key%3Dsk-${body}`, 'generic-api-key'],
+    ['key after an escape', String.raw`out\nsk-${body}`, 'generic-api-key'],
+    ['coloured key', `\u001b[32msk-${body}`, 'generic-api-key'],
+    ['env password without a digit', 'PASSWORD=hunterhunter', 'env-secret'],
+    ['PGPASSWORD', 'PGPASSWORD=hunterhunter psql -h db', 'env-secret'],
+    ['quoted env password', `MYSQL_ROOT_PASSWD='hunterhunter x'`, 'env-secret'],
+    ['db_pwd', 'db_pwd=hunter22/x', 'env-secret'],
+    ['curl -u', 'curl -s -u bob:hunterhunter https://h/x', 'env-secret'],
+    ['curl, combined and quoted', 'curl -sSu "bob:hunterhunter" https://h/x', 'env-secret'],
+    ['curl --user, next line', 'curl https://h/x \\\n  --user bob:hunterhunter', 'env-secret'],
+    ['--password', 'mysql --user=bob --password hunterhunter db', 'env-secret'],
+    ['--password=', 'mysql --password=hunterhunter db', 'env-secret'],
+    ['--db-password quoted', 'tool --db-password "hunterhunter b"', 'env-secret'],
+    ['env reference with a default', `API_KEY=${'$'}{KEY:-hunterhunter}`, 'env-secret'],
+    ['driver suffix', 'postgresql+asyncpg://u:pa55word@h/db', 'connection-string'],
+  ];
+  const secretOf = (text: string) =>
+    text.match(
+      /hunterhunter|hunter2|Ym9iOmh1bnRlcjI|Sup3rS3cret|pa55word|aB3dE5fG7hJ9|abcdefghijkl|ABCDEFGHIJ/,
+    )?.[0] as string;
+
+  it.each(cases)('%s, alone and inside a transcript line', (_name, sample, flag) => {
+    const plain = redact(sample);
+    expect(plain.flags).toContain(flag);
+    expect(plain.text).not.toContain(secretOf(sample));
+
+    // As tool output, and as tool output that holds another program's JSON.
+    for (const text of [`before\n${sample}\nafter`, JSON.stringify({ out: sample })]) {
+      const line = JSON.stringify({ message: { content: [{ text, type: 'text' }] } });
+      const result = redact(line);
+      expect(result.flags).toContain(flag);
+      expect(result.text).not.toContain(secretOf(sample));
+      expect(() => JSON.parse(result.text)).not.toThrow();
+    }
+  });
+
+  it('redacts a password in a shell command with escaped JSON', () => {
+    const { text } = redact(String.raw`curl -d "{\"user\":\"bob\",\"password\":\"hunter2\"}" x`);
+    expect(text).not.toContain('hunter2');
+    expect(text).toContain('bob');
+  });
+
+  it.each([
+    ['a quote that never closes', 'export DB_PASSWORD="hunter2-abc'],
+    ['a very long quoted value', `DB_PASSWORD="hunter2-${'a'.repeat(20_000)}"`],
+    ['a long name', `${'A'.repeat(300)}_KEY=hunter2`],
+  ])('env assignment with %s', (_name, sample) => {
+    expect(redact(sample).text).not.toContain('hunter2');
+    expect(redact(JSON.stringify({ text: sample })).text).not.toContain('hunter2');
+  });
+
+  it('is stable: a second pass changes nothing and reports the same classes', () => {
+    for (const [, sample] of cases) {
+      const once = redact(JSON.stringify({ text: sample }));
+      expect(redact(once.text).text).toBe(once.text);
+    }
+  });
+});
+
+describe('JSON lines stay JSON', () => {
+  const line = (command: string) =>
+    JSON.stringify({ message: { content: [{ input: { command } }] }, timestamp: 't' });
+
+  it('a bare env value at the end of a string', () => {
+    const { text } = redact(line('export API_TOKEN=abc123def'));
+    expect(JSON.parse(text)).toEqual(JSON.parse(line('export API_TOKEN=[REDACTED:env-secret]')));
+  });
+
+  it('a quoted env value with escaped quotes leaves nothing behind', () => {
+    const { text } = redact(line(String.raw`FOO_SECRET="a\"bcdefgh ijk" next`));
+    expect(JSON.parse(text)).toEqual(JSON.parse(line('FOO_SECRET=[REDACTED:env-secret] next')));
+  });
+
+  it('an assignment with nothing after it does not eat the next field', () => {
+    const { text } = redact('{"a":"set API_KEY=","b":"kept","c":"password:"}');
+    expect(JSON.parse(text)).toEqual({ a: 'set API_KEY=', b: 'kept', c: 'password:' });
+  });
+
+  it('a pretty-printed document, which arrives line by line', () => {
+    const doc = JSON.stringify(
+      { a: 'export API_KEY=abc123', b: 'postgres://u:', c: 'x@y', d: { password: 'hunter2' } },
+      null,
+      2,
+    );
+    const out = doc.split('\n').map((l) => redact(l).text);
+    expect(JSON.parse(out.join('\n'))).toEqual({
+      a: 'export API_KEY=[REDACTED:env-secret]',
+      b: 'postgres://u:',
+      c: 'x@y',
+      d: { password: '[REDACTED:env-secret]' },
+    });
+  });
+
+  it('leaves every byte outside a redacted string alone', () => {
+    const { text } = redact(
+      '{ "n": 12345678901234567890, "u":"\\u00e9",  "password" : "hunter2" }',
+    );
+    expect(text).toBe(
+      '{ "n": 12345678901234567890, "u":"\\u00e9",  "password" : "[REDACTED:env-secret]" }',
+    );
+  });
+
+  it('holds for any strings around any secrets', () => {
+    const piece = fc.oneof(
+      fc.string(),
+      fc.constantFrom(
+        'API_KEY=',
+        '"',
+        '\\',
+        '\\"',
+        'password: ',
+        'a1b2c3d4e5',
+        '://',
+        'eyJ',
+        '@',
+        "'",
+      ),
+    );
+    const text = fc.array(piece, { maxLength: 12 }).map((p) => p.join(''));
+    fc.assert(
+      fc.property(fc.dictionary(text, text), (value) => {
+        JSON.parse(redact(JSON.stringify(value)).text);
+      }),
+      { numRuns: 1000 },
+    );
+  });
+});
+
+describe('ordinary transcript content is left alone', () => {
+  it.each([
+    'password: string;',
+    'password: z.string().min(8),',
+    'const token = await getToken(req);',
+    'token: config.token2,',
+    '"password": "Enter your password"',
+    '<input type="password" name="password" />',
+    '{"secretKey":"clientSecret","type":"password"}',
+    '{"token":"identifier","next":"page_token"}',
+    `password=${'$'}{DB_PASSWORD}`,
+    `{"password":"${'$'}{DB_PASSWORD}"}`,
+    'max_tokens: 200000, input_tokens: 1234567',
+    '{"input_tokens":123456,"cache_key":"sessions:2026"}',
+    'if (password == null) return',
+    'apps/web/src/components/me/TranscriptViewer2/index.test.tsx',
+    'commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b',
+    '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+    'getServerSidePropsForTheDashboardPage2',
+    'https://github.com/org/repo/pull/123#discussion_r1234567890',
+    'The bearer of this letter is authorized',
+    'Task: sk-learn and risk-assessment-for-the-quarter',
+    'task-abcdefghijklmnopqrstuvwxyz and disk-abcdefghijklmnopqrst1234',
+    'PWD=/home/user1/project2',
+    'OLDPWD=/srv/app1\npwd: ~/work2/x',
+    '{"pwd":"/home/user1/project2","PWD":"C:\\\\Users\\\\bob"}',
+    'PRIMARY_KEY=session_id',
+    'API_KEY=process.env.API_KEY',
+    'const API_KEY=process.env.API_KEY;',
+    'API_KEY=os.environ.get("API_KEY")',
+    `API_KEY=${'$'}API_KEY DB_PASSWORD="${'$'}{DB_PASSWORD}" X_TOKEN=${'$'}(gh auth token)`,
+    `PASSWORD=${'$'}PASSWORD`,
+    'home/dev/Projects/webApp/components/SessionVisualsQueryJob',
+    '/usr/local/lib/python3/dist/packages/Flask/JSONProvider',
+    '/var/lib/jenkins/workspace/BuildMyPkgX1/frontend/dist40',
+    'docker run -u 1000:1000 img; curl https://h/x',
+    'curl https://h/x\ndocker run -u node:staff img',
+    `curl -u ${'$'}USER:${'$'}PASS https://h/x`,
+    'curl -u <user>:<password> https://h/x',
+    'use --password to set it; --password DB_PASSWORD; --password string   the password',
+    'echo x | docker login --password-stdin',
+    'Basic authentication is a basic understanding of Basic principles',
+  ])('%s', (text) => {
+    expect(redact(text)).toEqual({ flags: [], text });
+  });
+});
+
+describe('time grows linearly', () => {
+  const inputs: Record<string, (n: number) => string> = {
+    'basic auth': (n) => 'Basic QUFB'.repeat(n / 10),
+    'begin-key': (n) => '-----BEGIN PRIVATE KEY-----'.repeat(n / 27),
+    'colon run': (n) => `postgres://${':'.repeat(n)}`,
+    'connection string': (n) => 'postgres://a:'.repeat(n / 13),
+    'curl user': (n) => `curl ${' -u a:b'.repeat(n / 7)}`,
+    'curl user run': (n) => `curl -${'u'.repeat(n / 2)} -u ${'a'.repeat(n / 2)}`,
+    'env assignment': (n) => 'A_KEY="\\"'.repeat(n / 9),
+    'field name': (n) => 'password'.repeat(n / 8),
+    'field quotes': (n) => 'password:"\\'.repeat(n / 11),
+    'json of quotes': (n) => JSON.stringify({ a: '"\\'.repeat(n / 4) }),
+    'json of short strings': (n) => JSON.stringify(Array(Math.floor(n / 13)).fill('abcdefghij')),
+    'jwt dots': (n) => 'eyJ.'.repeat(n / 4),
+    'jwt run': (n) => 'eyJ'.repeat(n / 3),
+    'long path': (n) => 'dir/Name'.repeat(n / 8),
+    'nested json': (n) => {
+      let text = '"x"';
+      while (text.length < n / 4) {
+        text = JSON.stringify({ a: text });
+      }
+      return text;
+    },
+    'option dashes': (n) => '--a-'.repeat(n / 4),
+    'option quotes': (n) => '--password "\\'.repeat(n / 13),
+    'password env': (n) => 'PASSWORD="\\'.repeat(n / 11),
+    'slack webhook': (n) => 'https://hooks.slack.com/services/'.repeat(n / 33),
+    spaces: (n) => `password${' '.repeat(n)}`,
+  };
+  it.each(Object.keys(inputs))('%s', (name) => {
+    const text = (inputs[name] as (n: number) => string)(400_000);
+    const start = performance.now();
+    redact(text);
+    // Quadratic patterns took a minute or more at this size.
+    expect(performance.now() - start).toBeLessThan(3_000);
+  });
+});

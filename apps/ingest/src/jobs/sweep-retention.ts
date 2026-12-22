@@ -1,22 +1,24 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import type { S3Client } from '@aws-sdk/client-s3';
-import {
-  DeleteObjectCommand,
-  DeleteObjectsCommand,
-  ListObjectsV2Command,
-} from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
 import { purgeJudgeRationales } from '../lib/judge-rationales';
+import { deleteObjects } from '../lib/s3';
+import { withJobRun } from './job-run';
 
 export { effectiveRetentionDays } from './retention-policy';
+
+// An upload writes the object first and records its key on the session afterwards, so an
+// object younger than this may simply not be recorded yet.
+const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
 
 /**
  * Enforces configurable transcript retention, honoring per-team overrides.
  * Deletes S3 objects whose session's transcript is older than the session
- * owner's team's effective retention, then clears the transcript pointer in
- * Postgres. Also sweeps orphaned S3 keys. Skips if the global default is 0
+ * owner's team's effective retention, then clears the transcript pointer and the
+ * indexed text in Postgres. Also sweeps orphaned S3 keys. Skips if the global default is 0
  * (retention disabled org-wide).
  */
 export async function runSweepRetention(
@@ -33,24 +35,7 @@ export async function runSweepRetention(
   // below treats 0 (global or team) as "disabled" via NULLIF and skips those rows.
 
   const jobName = 'sweep-retention';
-  const startedAt = new Date();
-
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await db.jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     // Find sessions whose transcript is older than the OWNER's team effective
     // retention. Effective days = team override (if set & non-zero) else the
     // global default; clamped to the org max. `NULLIF(x, 0)` makes 0 mean
@@ -108,23 +93,21 @@ export async function runSweepRetention(
       }
     }
 
+    // Text copied out of a transcript must not outlive it. This covers the sessions purged above
+    // and any whose transcript was removed earlier without its copies.
+    const derivedRows = await purgeDerivedText(db);
+
     // P13-009: a judge rationale is derived from the transcript and inherits its
     // retention. Leaving it behind would keep a model's account of a
     // conversation past the point where the conversation itself was deleted.
     // The score rows survive (the label is still true of a session that exists);
     // only the now-dangling pointer is cleared.
-    const rationalesPurged = await purgeJudgeRationales(
-      db,
-      s3,
-      bucket,
-      purgedSessionIds,
-      { clearRefs: true },
-      logger,
-    );
+    const rationalesPurged = await purgeJudgeRationales(db, s3, bucket, purgedSessionIds, logger);
 
     // Sweep orphaned S3 keys: list objects under transcripts/ and check for
     // sessions that no longer exist
     let orphans = 0;
+    const orphanCutoff = new Date(Date.now() - ORPHAN_MIN_AGE_MS);
     let continuationToken: string | undefined;
     const knownKeys = new Set(expired.map((s) => s.transcriptS3Key).filter(Boolean));
 
@@ -138,7 +121,10 @@ export async function runSweepRetention(
         }),
       );
 
-      const keys = (list.Contents ?? []).map((o) => o.Key).filter(Boolean) as string[];
+      const keys = (list.Contents ?? [])
+        .filter((o) => !o.LastModified || o.LastModified < orphanCutoff)
+        .map((o) => o.Key)
+        .filter(Boolean) as string[];
 
       // Batch-check which keys have a matching session
       if (keys.length > 0) {
@@ -149,48 +135,43 @@ export async function runSweepRetention(
         const trackedKeys = new Set(rows.map((r) => r.transcriptS3Key));
 
         const orphanKeys = keys.filter((key) => !trackedKeys.has(key) && !knownKeys.has(key));
-        if (orphanKeys.length > 0) {
-          await s3
-            .send(
-              new DeleteObjectsCommand({
-                Bucket: bucket,
-                Delete: { Objects: orphanKeys.map((Key) => ({ Key })) },
-              }),
-            )
-            .then((res) => {
-              orphans += res.Deleted?.length ?? 0;
-              for (const err of res.Errors ?? []) {
-                logger?.warn({ key: err.Key, message: err.Message }, 'Failed to delete orphan');
-              }
-            })
-            .catch((err) => logger?.warn({ err }, 'Failed to batch-delete orphans'));
-        }
+        const failed = await deleteObjects({ bucket, client: s3 }, orphanKeys, logger);
+        orphans += orphanKeys.length - failed.size;
       }
 
       continuationToken = list.NextContinuationToken;
     } while (continuationToken);
 
-    await db.jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
     logger?.info(
-      { jobName, orphans, purged, rationalesPurged, retentionDays, total: expired.length },
+      {
+        derivedRows,
+        jobName,
+        orphans,
+        purged,
+        rationalesPurged,
+        retentionDays,
+        total: expired.length,
+      },
       'Retention sweep complete',
     );
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Retention sweep failed');
-    if (jobRunId !== undefined) {
-      await db.jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
+  });
+}
+
+/** Deletes search-index and embedding rows of sessions that no longer have a transcript. */
+async function purgeDerivedText(db: PrismaClient): Promise<number> {
+  // run-kind-exempt: storage lifecycle, like the sweep above.
+  const orphaned = (table: Prisma.Sql) => Prisma.sql`
+    DELETE FROM ${table} d
+    USING sessions s
+    WHERE s.session_id = d.session_id AND s.transcript_s3_key IS NULL
+  `;
+  let deleted = await db.$executeRaw(orphaned(Prisma.sql`transcript_index`));
+  // Exists only where the semantic search prototype was set up.
+  const [embeddings] = await db.$queryRaw<{ present: boolean }[]>`
+    SELECT to_regclass('transcript_embeddings') IS NOT NULL AS present
+  `;
+  if (embeddings?.present) {
+    deleted += await db.$executeRaw(orphaned(Prisma.sql`transcript_embeddings`));
   }
+  return deleted;
 }

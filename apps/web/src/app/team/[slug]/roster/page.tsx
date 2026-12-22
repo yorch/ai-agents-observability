@@ -4,6 +4,8 @@ import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { fmtUsd } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
+import { teamHref } from '@/lib/team-path';
 import { getTeamRoster } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
 
@@ -22,7 +24,7 @@ export default async function TeamRosterPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug } = await params;
+  const { slug } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -71,7 +73,7 @@ export default async function TeamRosterPage({
                       <div>
                         {m.canViewStats && m.githubLogin ? (
                           <Link
-                            href={`/team/${slug}/member/${m.githubLogin}`}
+                            href={teamHref(slug, 'member', m.githubLogin)}
                             className="font-medium text-text hover:text-text-2"
                           >
                             {name}

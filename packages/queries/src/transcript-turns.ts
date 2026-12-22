@@ -1,7 +1,8 @@
 import {
   type ContentBlock,
+  createLineSplitter,
+  createTranscriptParser,
   type ParsedLine,
-  parseTranscriptLine,
   type ToolResultBlock,
 } from './transcript-parser';
 
@@ -14,9 +15,9 @@ export type TranscriptTurnRole = 'user' | 'assistant' | 'tool' | 'system';
 export type TranscriptTurn = {
   at: string | null;
   /**
-   * Ordinal of the transcript line among the lines that parse as JSON, 0-based. It is the same
-   * numbering the transcript search index uses for `message_idx`, so a search hit's index names
-   * the turn it came from.
+   * Ordinal of the parsed line, 0-based, not counting lines that are not JSON (see `createNumbering`).
+   * The transcript search index uses the same numbering for `message_idx`, so a search hit's
+   * index names the turn it came from.
    */
   index: number;
   role: TranscriptTurnRole;
@@ -92,6 +93,12 @@ function resultText(r: ToolResultBlock): string {
   return `${label} ${stringifyContent(r.content)}`;
 }
 
+/** Give each parsed line its index. Lines that are not JSON do not get one. */
+export function createNumbering(): (line: ParsedLine) => number | null {
+  let next = 0;
+  return (line) => (line.kind === 'metadata' && line.lineType === 'unparseable' ? null : next++);
+}
+
 /** The turn a parsed line stands for, or null for lines that are not conversation (metadata). */
 export function turnOfLine(line: ParsedLine, index: number): TranscriptTurn | null {
   const at = 'timestamp' in line && typeof line.timestamp === 'string' ? line.timestamp : null;
@@ -114,7 +121,9 @@ export function turnOfLine(line: ParsedLine, index: number): TranscriptTurn | nu
       return text.trim() ? { at, index, role: 'assistant', text } : null;
     }
     case 'metadata':
-      return null;
+      return line.lineType === 'oversize'
+        ? { at, index, role: 'system', text: '[A line too large to display was left out.]' }
+        : null;
   }
 }
 
@@ -144,10 +153,12 @@ function fitText(text: string, maxBytes: number): string {
  */
 export async function readTranscriptTurnsPage(
   stream: ReadableStream<Uint8Array>,
-  opts: { maxBytes: number; startIndex: number },
+  opts: { maxBytes: number; signal?: AbortSignal | undefined; startIndex: number },
 ): Promise<TranscriptTurnsPage> {
   const budget = Math.max(TURN_ENVELOPE_BYTES + 64, opts.maxBytes - PAGE_ENVELOPE_BYTES);
-  const toolNames = new Map<string, string>();
+  const parser = createTranscriptParser();
+  const splitter = createLineSplitter();
+  const number = createNumbering();
   const decoder = new TextDecoder('utf-8');
   const reader = stream.getReader();
   const turns: TranscriptTurn[] = [];
@@ -155,22 +166,13 @@ export async function readTranscriptTurnsPage(
   let textBytes = 0;
   let truncated = false;
   let nextIndex: number | null = null;
-  let lineIndex = 0;
   let scanned = 0;
-  let buffer = '';
   let done = false;
 
   /** Returns true when the page is full (and `nextIndex` is set). */
-  const take = (raw: string): boolean => {
-    if (!raw.trim()) {
-      return false;
-    }
-    const parsed = parseTranscriptLine(raw, toolNames);
-    if (parsed.kind === 'metadata' && parsed.lineType === 'unparseable') {
-      return false;
-    }
-    const index = lineIndex++;
-    if (index < opts.startIndex) {
+  const take = (parsed: ParsedLine): boolean => {
+    const index = number(parsed);
+    if (index === null || index < opts.startIndex) {
       return false;
     }
     const turn = turnOfLine(parsed, index);
@@ -193,25 +195,21 @@ export async function readTranscriptTurnsPage(
   };
 
   try {
-    outer: while (!done) {
+    while (!done) {
+      opts.signal?.throwIfAborted();
       const chunk = await reader.read();
+      let lines: string[];
       if (chunk.done) {
-        buffer += decoder.decode();
         done = true;
+        lines = [...splitter.push(decoder.decode()), ...splitter.end()];
       } else {
         scanned += chunk.value.length;
-        buffer += decoder.decode(chunk.value, { stream: true });
+        lines = splitter.push(decoder.decode(chunk.value, { stream: true }));
       }
-      let nl = buffer.indexOf('\n');
-      while (nl !== -1) {
-        const line = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + 1);
-        if (take(line)) {
-          break outer;
-        }
-        nl = buffer.indexOf('\n');
+      if (lines.some((line) => parser.line(line).some(take))) {
+        break;
       }
-      if (done && take(buffer)) {
+      if (done && parser.end().some(take)) {
         break;
       }
       if (!done && scanned > MAX_SCAN_BYTES) {

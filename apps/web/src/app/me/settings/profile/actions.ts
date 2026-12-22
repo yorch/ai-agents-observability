@@ -12,12 +12,9 @@ export async function saveProfile(formData: FormData): Promise<ProfileUpdateResu
   }
 
   const displayName = (formData.get('displayName') as string | null)?.trim() ?? '';
-  const email = (formData.get('email') as string | null)?.trim() ?? '';
 
   try {
-    // Email is passed here because this is the web channel; the domain
-    // function refuses it on any other channel.
-    const out = await updateProfile(await webActionCtx(user.id), { displayName, email });
+    const out = await updateProfile(await webActionCtx(user.id), { displayName });
     if (!out.ok) {
       return { error: out.message, ok: false };
     }

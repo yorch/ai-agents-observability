@@ -25,7 +25,7 @@ export const webhookProcessingDuration = new Histogram({
  * A GAUGE, not a counter: this is a standing population, and the same row is
  * counted on every sweep until retention removes it. That also makes the useful
  * alert simple — `> 0` for a sustained period means deliveries are being
- * dropped, and GitHub will not resend them.
+ * dropped, and GitHub will not resend them unless asked to.
  */
 export const webhookDeliveriesStale = new Gauge({
   help: 'Webhook deliveries accepted but never marked processed or error',

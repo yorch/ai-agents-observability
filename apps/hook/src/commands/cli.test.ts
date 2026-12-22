@@ -165,7 +165,7 @@ describe('purge-local', () => {
 
   it('removes local files with --yes', async () => {
     // Create some files to purge
-    writeFileSync(join(tmpHome, 'queue.db'), 'data');
+    openQueue().close();
     writeFileSync(join(tmpHome, 'identity.json'), '{}');
     writeFileSync(join(tmpHome, 'paused'), '');
     writeFileSync(join(tmpHome, 'hook.log'), 'logs');

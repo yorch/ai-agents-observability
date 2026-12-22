@@ -1,15 +1,13 @@
 import { decideOrgTranscriptContent } from '@ai-agents-observability/access';
+import { isUuid } from '@ai-agents-observability/schemas';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-
 import { withRouteLogging } from '@/lib/api-logging';
 import { writeAuditLog } from '@/lib/audit';
 import { currentUser } from '@/lib/auth';
-import { logger } from '@/lib/logger';
-import { getRequestId } from '@/lib/request-context';
 import { resolveOrgSessionAccess } from '@/lib/roles';
-import { getS3Client, streamTranscript } from '@/lib/s3';
 import { getSessionOrgContext } from '@/lib/sessions-queries';
+import { transcriptResponse } from '@/lib/transcript-response';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +19,10 @@ export const GET = withRouteLogging(
     const user = await currentUser();
     if (!user) {
       return new NextResponse('Unauthorized', { status: 401 });
+    }
+
+    if (!isUuid(id)) {
+      return new NextResponse('Not found', { status: 404 });
     }
 
     const ctx = await getSessionOrgContext(id);
@@ -69,15 +71,6 @@ export const GET = withRouteLogging(
       }
     }
 
-    try {
-      const stream = await streamTranscript(getS3Client(), ctx.transcriptS3Key);
-      return new NextResponse(stream, {
-        headers: { 'Content-Type': 'application/x-ndjson' },
-      });
-    } catch (err) {
-      logger.error({ err, reqId: getRequestId(), sessionId: id }, 'org.transcripts.stream_failed');
-      const message = err instanceof Error ? err.message : 'S3 error';
-      return new NextResponse(message, { status: 500 });
-    }
+    return transcriptResponse('org.transcripts', id, ctx.transcriptS3Key);
   },
 );

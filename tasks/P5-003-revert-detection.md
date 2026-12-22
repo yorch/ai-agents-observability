@@ -22,7 +22,7 @@ Detection runs in `apps/github-app/src/handlers/pull-request.ts` after `computeP
 
 GitHub auto-generates revert PRs with:
 - Title: `Revert "<original title>"`
-- Body: `Reverts #<original PR number>`
+- Body: `Reverts <owner>/<repo>#<original PR number>` (the short `Reverts #N` is accepted too)
 
 Two DB writes on detection:
 1. `pullRequest.updateMany` to set `revertedAt` on the original PR (scoped to same `repoId`).

@@ -16,7 +16,8 @@
     "build:linux-x64": "NODE_ENV=production bun build src/index.ts --compile --target bun-linux-x64 --outfile dist/github-app-server-linux-x64",
     "build:linux-arm64": "NODE_ENV=production bun build src/index.ts --compile --target bun-linux-arm64 --outfile dist/github-app-server-linux-arm64",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:db": "RUN_DB_TESTS=1 vitest run test/pr-loop.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/db": "workspace:*",

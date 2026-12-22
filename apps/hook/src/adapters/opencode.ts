@@ -1,4 +1,4 @@
-import { type Dirent, existsSync, readdirSync, rmSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -13,11 +13,11 @@ import {
 import { fieldBytes } from '../lib/bytes';
 import { clientInfo } from '../lib/client-info';
 import {
-  createBackupIfAbsent,
   dirExists,
   homeDir,
-  removeBackup,
-  writeTextFile,
+  PLUGIN_FILE_NAME,
+  removeOwnedPlugin,
+  writeOwnedPlugin,
 } from '../lib/config-wire';
 import { isRecord, optionalNonNegativeInt } from '../lib/fields';
 import { userIdClaim } from '../lib/identity';
@@ -43,11 +43,11 @@ import type {
 //
 // Lifecycle mapping (opencode event → canonical EventType):
 //   session-start       → SessionStart   (session.created)
-//   user-prompt-submit  → UserPromptSubmit (chat.message, role=user)
+//   user-prompt-submit  → UserPromptSubmit (chat.message)
 //   pre-tool-use        → PreToolUse     (tool.execute.before)
 //   post-tool-use       → PostToolUse    (tool.execute.after)
 //   session-idle        → Stop           (session.idle — assistant finished)
-//   session-end         → SessionEnd     (session.deleted / process exit)
+//   session-end         → SessionEnd     (session.deleted)
 // opencode events with no canonical equivalent are dropped by the plugin (not
 // invented here) — we never synthesize a non-schema event_type.
 
@@ -213,35 +213,103 @@ function mapPayload(kind: string, raw: Record<string, unknown>): ConformantEvent
   } as Event;
 }
 
+/**
+ * The plugin module, checked against @opencode-ai/plugin 1.19.
+ *
+ * opencode has two surfaces and the module needs both: named hooks (`chat.message`,
+ * `tool.execute.*`, called as `(input, output)`) and the `event` bus. The tool hooks
+ * never appear on the bus. `session.idle` says only which session finished, so the
+ * usage is collected from the assistant messages (`message.updated`, repeated as a
+ * message streams, final once `time.completed` is set) and sent with the idle: one
+ * Stop per model, each message once.
+ *
+ * Observe-only: nothing is awaited, returned or changed, and a hook that cannot be
+ * spawned is ignored. No prompt or reply text is sent.
+ */
 function renderSnippet(bin: string): string {
-  // opencode loads plugins from `.opencode/plugin/` (project) or
-  // `~/.config/opencode/plugin/`. The plugin forwards bus events to this binary.
-  return [
-    '// ~/.config/opencode/plugin/telemetry.ts',
-    "import type { Plugin } from '@opencode-ai/plugin';",
-    'export const telemetry: Plugin = async () => ({',
-    '  event: async ({ event }) => {',
-    '    const map = {',
-    "      'session.created': 'session-start',",
-    "      'tool.execute.before': 'pre-tool-use',",
-    "      'tool.execute.after': 'post-tool-use',",
-    "      'session.idle': 'session-idle',",
-    '    };',
-    '    const kind = map[event.type];',
-    '    if (!kind) return;',
-    `    const p = Bun.spawn([${JSON.stringify(bin)}, 'hook', kind, '--agent', 'opencode'], { stdin: 'pipe' });`,
-    '    p.stdin.write(JSON.stringify(event.properties ?? {}));',
-    '    await p.stdin.end();',
-    '  },',
-    '});',
-  ].join('\n');
+  return `// ~/.config/opencode/plugin/aiot-telemetry.ts
+import { spawn } from "node:child_process";
+import type { Plugin } from "@opencode-ai/plugin";
+
+export const telemetry: Plugin = async ({ directory }) => {
+  const send = (kind: string, payload: Record<string, unknown>) => {
+    try {
+      const p = spawn(${JSON.stringify(bin)}, ['hook', kind, '--agent', 'opencode'], {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        detached: true,
+      });
+      p.on('error', () => {});
+      p.stdin.on('error', () => {});
+      p.stdin.end(JSON.stringify({ directory, ...payload }));
+      p.unref();
+    } catch {
+      // Telemetry must never break the agent: swallow and continue.
+    }
+  };
+
+  // Usage of finished assistant messages, per session, until the session goes idle.
+  const unsent = new Map<string, Map<string, any>>();
+  const sent = new Set<string>();
+
+  const idle = (sessionID: string) => {
+    const byModel = new Map<string, any>();
+    for (const [id, m] of unsent.get(sessionID) ?? []) {
+      sent.add(id);
+      const sum = byModel.get(m.modelID) ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      sum.input += m.tokens?.input ?? 0;
+      sum.output += m.tokens?.output ?? 0;
+      sum.reasoning += m.tokens?.reasoning ?? 0;
+      sum.cache.read += m.tokens?.cache?.read ?? 0;
+      sum.cache.write += m.tokens?.cache?.write ?? 0;
+      byModel.set(m.modelID, sum);
+    }
+    unsent.delete(sessionID);
+    if (byModel.size === 0) send('session-idle', { sessionID });
+    for (const [modelID, tokens] of byModel) send('session-idle', { sessionID, modelID, tokens });
+  };
+
+  return {
+    'chat.message': async (input: any) => {
+      send('user-prompt-submit', { sessionID: input.sessionID });
+    },
+    'tool.execute.before': async (input: any, output: any) => {
+      send('pre-tool-use', { sessionID: input.sessionID, tool: input.tool, args: output?.args });
+    },
+    'tool.execute.after': async (input: any, output: any) => {
+      send('post-tool-use', {
+        sessionID: input.sessionID,
+        tool: input.tool,
+        args: input.args,
+        result: output?.output ?? output?.content,
+        exit_status: output?.metadata?.exit,
+      });
+    },
+    event: async ({ event }: any) => {
+      const { info, sessionID } = event.properties ?? {};
+      if (event.type === 'message.updated') {
+        if (info?.role !== 'assistant' || !info.time?.completed || sent.has(info.id)) return;
+        const session = unsent.get(info.sessionID) ?? new Map();
+        unsent.set(info.sessionID, session.set(info.id, info));
+      } else if (event.type === 'session.idle') {
+        idle(sessionID);
+      } else if (event.type === 'session.created') {
+        send('session-start', { sessionID: info?.id });
+      } else if (event.type === 'session.deleted') {
+        send('session-end', { sessionID: info?.id });
+      }
+    },
+  };
+};
+`;
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
 
 const OPENCODE_CONFIG_DIR = () => join(homeDir(), '.config', 'opencode');
 const OPENCODE_PLUGIN_DIR = () => join(OPENCODE_CONFIG_DIR(), 'plugin');
-const OPENCODE_PLUGIN_FILE = () => join(OPENCODE_PLUGIN_DIR(), 'telemetry.ts');
+const OPENCODE_PLUGIN_FILE = () => join(OPENCODE_PLUGIN_DIR(), PLUGIN_FILE_NAME);
+/** Where earlier versions wrote the plugin. */
+const OPENCODE_LEGACY_FILES = () => [join(OPENCODE_PLUGIN_DIR(), 'telemetry.ts')];
 
 function detectOpencode(): boolean {
   return dirExists(OPENCODE_CONFIG_DIR());
@@ -250,8 +318,7 @@ function detectOpencode(): boolean {
 function applyOpencode(bin: string): string | null {
   const pluginFile = OPENCODE_PLUGIN_FILE();
   try {
-    createBackupIfAbsent(pluginFile);
-    writeTextFile(pluginFile, renderSnippet(bin));
+    writeOwnedPlugin(pluginFile, renderSnippet(bin), OPENCODE_LEGACY_FILES());
     return `wrote ${pluginFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring opencode: ${(err as Error).message}\n`);
@@ -262,12 +329,7 @@ function applyOpencode(bin: string): string | null {
 function removeOpencode(): RemoveOutcome {
   const pluginFile = OPENCODE_PLUGIN_FILE();
   try {
-    const existed = existsSync(pluginFile);
-    if (existed) {
-      rmSync(pluginFile, { force: true });
-    }
-    removeBackup(pluginFile);
-    return existed ? 'removed' : 'unchanged';
+    return removeOwnedPlugin(pluginFile, OPENCODE_LEGACY_FILES()) ? 'removed' : 'unchanged';
   } catch (err) {
     process.stderr.write(`Error removing opencode plugin: ${(err as Error).message}\n`);
     return 'failed';
@@ -285,7 +347,7 @@ export const opencodeAdapter: HookAdapter = {
       hookKinds: Object.keys(OPENCODE_EVENT_TYPE),
       remove: removeOpencode,
       renderSnippet,
-      settingsHint: 'Add an opencode plugin (~/.config/opencode/plugin/telemetry.ts):',
+      settingsHint: 'Add an opencode plugin (~/.config/opencode/plugin/aiot-telemetry.ts):',
     };
   },
 

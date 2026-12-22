@@ -46,7 +46,7 @@ These SLOs define the measurable reliability targets for the ai-agents-observabi
 | Delivery success | **99%** | `1 - (error_count / total_deliveries)` in `webhook_deliveries` table |
 | Processing latency | **< 5s** | From webhook receipt to PR row upserted |
 
-**Note**: GitHub retries failed deliveries for 72 hours; a brief outage is recoverable without permanent data loss.
+**Note**: GitHub does not retry failed deliveries. An outage loses the events unless you redeliver them, which GitHub allows for 3 days; see [webhook-failing.md](./runbooks/webhook-failing.md).
 
 ---
 
@@ -67,9 +67,12 @@ These SLOs define the measurable reliability targets for the ai-agents-observabi
 | `judge-sessions` | Configurable in `job_config`, **seeded disabled** (default 06:30 UTC) | < 30 min | Any failure while enabled; also alert on spend — this is the only job with a per-run model cost |
 | `sync-jira` | Every 6h when Jira is configured | < 5 min | > 15 min or 2 consecutive failures. No-ops with a warning when unconfigured |
 | `reconcile-cost` | Daily when `BILLING_RECONCILIATION_ENABLED=true` | < 15 min | Any failure when enabled |
+| `backfill-session-ends` | Operator-triggered only (`POST /admin/jobs/backfill-session-ends/run`), once after upgrading from 3.3.0 or older | one pass over every `events` chunk | Any failure |
 | `backfill-redaction` | Operator-triggered only (`POST /admin/jobs/backfill-redaction/run`) | one trigger drains the whole backlog | Any failure |
 | `reprice-events` | Operator-triggered only, report-only — never writes | < 5 min | Any failure |
 | `reprice-events-apply` | Operator-triggered only, **writes historical cost** | < 30 min | Any failure. A run that fails partway leaves history partly repriced — re-run it rather than leaving it, since `IS DISTINCT FROM` makes the rewrite idempotent. Do not run a report against a table mid-apply: it will describe a half-repriced state |
+| `repair-claude-usage` | Operator-triggered only, report-only. Reads every Claude Code transcript | no target | Any failure |
+| `repair-claude-usage-apply` | Operator-triggered only, **deletes surplus usage rows**. See [the runbook](./runbooks/repair-claude-usage.md) | no target | Any failure. Repaired sessions stay repaired: run it again |
 
 Three more jobs — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` — are one-shot and dispatchable only from in-process operator

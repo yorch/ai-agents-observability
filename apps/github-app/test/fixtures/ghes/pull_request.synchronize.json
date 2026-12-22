@@ -9,7 +9,7 @@
     "closed_at": null,
     "created_at": "2026-05-20T10:00:00Z",
     "deletions": 3,
-    "head": { "ref": "feat/new-feature", "sha": "fed789" },
+    "head": { "ref": "feat/new-feature", "repo": { "id": 2001 }, "sha": "fed789" },
     "html_url": "https://github.acme-corp.example/acme-corp/backend/pull/42",
     "id": 1001,
     "labels": [],

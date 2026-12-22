@@ -9,6 +9,7 @@ vi.mock('@ai-agents-observability/db', () => ({
 }));
 
 import { REFRESHED_CAGGS, runRefreshCaggs } from '../src/jobs/refresh-caggs';
+import { fakeTransaction } from './helpers';
 
 function sqlText(arg: unknown): string {
   const s = arg as { strings?: string[] | TemplateStringsArray };
@@ -25,11 +26,12 @@ function makeDb(lockAcquired = true) {
     }),
     $queryRaw: vi.fn(async (arg: unknown) => {
       const text = sqlText(arg);
-      if (text.includes('pg_try_advisory_lock')) {
-        return [{ pg_try_advisory_lock: lockAcquired }];
+      if (text.includes('pg_try_advisory_xact_lock')) {
+        return [{ locked: lockAcquired }];
       }
-      return [{ pg_advisory_unlock: true }];
+      return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async () => ({ id: 1n })),
       update: vi.fn(async () => ({})),

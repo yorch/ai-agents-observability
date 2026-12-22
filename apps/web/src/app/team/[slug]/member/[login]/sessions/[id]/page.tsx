@@ -5,6 +5,7 @@ import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
   SessionSkillRow,
@@ -18,6 +19,7 @@ import {
   getSessionSkills,
   getSessionToolBreakdown,
 } from '@/lib/sessions-queries';
+import { teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
 
 export const dynamic = 'force-dynamic';
@@ -32,21 +34,13 @@ export default async function TeamMemberSessionDetailPage({
   params: Promise<PageParams>;
   searchParams: Promise<SearchParams>;
 }) {
-  const { id, login, slug } = await params;
+  const { id, login, slug } = await pageParams(params);
   const { teamId, user } = await requireTeamLead(slug);
 
   const member = await getMemberForTeam(teamId, login);
   if (!member?.canViewStats) {
     notFound();
   }
-
-  // P3-005: fire-and-forget audit written before data is returned.
-  void writeAuditLog({
-    action: AuditAction.VIEW_SESSION,
-    actorUserId: user.id,
-    targetSessionId: id,
-    targetUserId: member.userId,
-  });
 
   const { tab = 'timeline' } = await searchParams;
 
@@ -66,12 +60,21 @@ export default async function TeamMemberSessionDetailPage({
     notFound();
   }
 
+  // P3-005: fire-and-forget audit once the session is known to exist,
+  // so a made-up id leaves no row.
+  void writeAuditLog({
+    action: AuditAction.VIEW_SESSION,
+    actorUserId: user.id,
+    targetSessionId: id,
+    targetUserId: member.userId,
+  });
+
   const displayName = member.displayName ?? `@${member.githubLogin}`;
 
   return (
     <div className="space-y-6">
       <Link
-        href={`/team/${slug}/member/${login}`}
+        href={teamHref(slug, 'member', login)}
         className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
       >
         <ArrowLeftIcon /> {displayName}
@@ -82,7 +85,7 @@ export default async function TeamMemberSessionDetailPage({
         session={session}
         transcriptHref={
           session.transcriptS3Key && member.canViewTranscripts
-            ? `/team/${slug}/member/${login}/sessions/${id}/transcript`
+            ? teamHref(slug, 'member', login, 'sessions', id, 'transcript')
             : null
         }
       />

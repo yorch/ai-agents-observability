@@ -133,6 +133,8 @@ export S3_SECRET_ACCESS_KEY=<secret-at-least-16-chars>
 export S3_BUCKET=transcripts
 export S3_REGION=us-east-1
 export S3_FORCE_PATH_STYLE=true
+export APP_BASE_URL=https://observability.example.com   # the public origin; OAuth login needs it
+export INGEST_URL=http://localhost:4000                 # ingest, for the admin price-table page
 export PORT=3000
 
 # Run (requires Node >= 26)

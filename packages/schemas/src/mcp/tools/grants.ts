@@ -10,7 +10,7 @@ import {
   GrantSummary,
   limitInput,
   pageOf,
-  uuidInput,
+  uuidOf,
   writeResult,
 } from '../common';
 import { idString, isoDateTime } from '../untrusted';
@@ -34,10 +34,15 @@ export const grantsRequest = write({
   input: z
     .object({
       ...confirmFields,
-      justification: z.string().trim().min(3).max(1000),
-      scope: z.enum(GRANT_SCOPES),
-      target_session_id: uuidInput.optional(),
-      target_user_id: uuidInput.optional(),
+      justification: z
+        .string()
+        .trim()
+        .min(3)
+        .max(1000)
+        .describe('Why you need access. The approving admin reads it.'),
+      scope: z.enum(GRANT_SCOPES).describe('One session, or all sessions of one user.'),
+      target_session_id: uuidOf('With SINGLE_SESSION: the session').optional(),
+      target_user_id: uuidOf('With USER_SESSIONS: the user').optional(),
     })
     .refine(
       (v) =>

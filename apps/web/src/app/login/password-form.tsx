@@ -1,6 +1,5 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Field, Input } from '@/components/ui/Field';
@@ -8,7 +7,6 @@ import { Field, Input } from '@/components/ui/Field';
 type Props = { next?: string };
 
 export function PasswordForm({ next }: Props) {
-  const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -30,8 +28,10 @@ export function PasswordForm({ next }: Props) {
 
       if (res.ok) {
         const { redirect } = (await res.json()) as { redirect?: string };
-        router.push(redirect ?? '/me');
-        router.refresh();
+        // A full page load, not a client transition: `next` can be the OAuth consent page, whose
+        // form only works under the CSP of its own document (no `form-action`).
+        window.location.assign(redirect ?? '/me');
+        return;
       } else {
         const { error: msg } = (await res.json()) as { error: string };
         setError(msg ?? 'Sign in failed');
@@ -65,7 +65,11 @@ export function PasswordForm({ next }: Props) {
           placeholder="••••••••"
         />
       </Field>
-      {error && <p className="text-xs text-crit">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-crit">
+          {error}
+        </p>
+      )}
       <Button type="submit" variant="secondary" disabled={pending} className="w-full">
         {pending ? 'Signing in…' : 'Sign in with email'}
       </Button>

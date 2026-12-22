@@ -1,10 +1,10 @@
 ---
 import SignalField from '../components/SignalField.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
+import { AGENT_COUNT_WORD, AGENT_NAMES } from '../agents';
 import { BRAND } from '../brand';
 
 const base = import.meta.env.BASE_URL;
-const agents = ['Claude Code', 'opencode', 'Codex', 'Gemini CLI', 'Copilot CLI', 'Pi', 'omp'];
 const perspectives = [
   {
     code: '01 / DEVELOPERS',
@@ -29,7 +29,10 @@ const perspectives = [
   },
 ];
 const capabilities = [
-  ['Capture', 'Seven coding-agent adapters normalize events into one versioned contract.'],
+  [
+    'Capture',
+    `${AGENT_COUNT_WORD} coding-agent adapters normalize events into one versioned contract.`,
+  ],
   ['Attribute', 'Connect turns, tools, skills, MCP servers, models, pull requests, and costs.'],
   ['Explain', 'Surface friction, trajectory, autonomy, cache efficiency, and delivery patterns.'],
   [
@@ -89,7 +92,7 @@ const flow = [
     <div class="shell agent-row">
       <span class="mono">ONE SIGNAL MODEL</span>
       <div>
-        {agents.map((agent) => <span>{agent}</span>)}
+        {AGENT_NAMES.map((agent) => <span>{agent}</span>)}
       </div>
     </div>
   </section>

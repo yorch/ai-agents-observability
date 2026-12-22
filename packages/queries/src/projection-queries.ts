@@ -1,4 +1,4 @@
-import { Prisma } from '@ai-agents-observability/db';
+import { Prisma, toolFailedSql, toolOutcomeKnownSql } from '@ai-agents-observability/db';
 
 import { getPrisma } from './db';
 import { CHEAP_SUITABLE_CATEGORIES } from './routing-queries';
@@ -304,12 +304,26 @@ const ORG_VISIBLE = Prisma.sql`COALESCE(vp.share_metadata_with_org, true) = true
 export async function getGuardMetrics(from: Date, to: Date): Promise<GuardMetrics> {
   const db = getPrisma();
   const [sessionRows, prRows] = await Promise.all([
-    db.$queryRaw<{ friction_mean: number | null; tool_calls: bigint; tool_errors: bigint }[]>(
+    db.$queryRaw<{ friction_mean: number | null; known_calls: bigint; tool_errors: bigint }[]>(
       Prisma.sql`
+        -- Calls whose outcome is known, not sessions.tool_call_count: an agent that
+        -- never reports an exit status is not measurable, and must not read as 0%.
+        WITH outcomes AS (
+          SELECT COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('e')}) AS known_calls,
+                 COUNT(*) FILTER (WHERE ${toolFailedSql('e')})       AS tool_errors
+          FROM interactive_events e
+          JOIN users u ON u.id = e.user_id AND u.deactivated_at IS NULL
+          LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+          WHERE e.ts >= ${from}
+            AND e.ts < ${to}
+            AND e.event_type = 'PostToolUse'
+            AND e.tool_name IS NOT NULL
+            AND ${ORG_VISIBLE}
+        )
         SELECT
           AVG(s.friction_score)                   AS friction_mean,
-          COALESCE(SUM(s.tool_call_count), 0)     AS tool_calls,
-          COALESCE(SUM(s.tool_error_count), 0)    AS tool_errors
+          (SELECT known_calls FROM outcomes)      AS known_calls,
+          (SELECT tool_errors FROM outcomes)      AS tool_errors
         FROM interactive_sessions s
         JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
         LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -332,7 +346,7 @@ export async function getGuardMetrics(from: Date, to: Date): Promise<GuardMetric
     `),
   ]);
 
-  const calls = Number(sessionRows[0]?.tool_calls ?? 0);
+  const known = Number(sessionRows[0]?.known_calls ?? 0);
   const errors = Number(sessionRows[0]?.tool_errors ?? 0);
   const merged = Number(prRows[0]?.merged ?? 0);
   const reverted = Number(prRows[0]?.reverted ?? 0);
@@ -340,7 +354,7 @@ export async function getGuardMetrics(from: Date, to: Date): Promise<GuardMetric
   return {
     frictionMean: sessionRows[0]?.friction_mean ?? null,
     revertRate: merged > 0 ? reverted / merged : null,
-    toolErrorRate: calls > 0 ? errors / calls : null,
+    toolErrorRate: known > 0 ? errors / known : null,
   };
 }
 

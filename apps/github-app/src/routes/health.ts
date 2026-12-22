@@ -1,6 +1,13 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { getMetrics } from '../lib/metrics';
 import type { AppEnv } from '../types';
+
+/** Constant-time: hashing first gives timingSafeEqual the equal lengths it needs. */
+function secretMatches(given: string | undefined, expected: string): boolean {
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return given !== undefined && timingSafeEqual(digest(given), digest(expected));
+}
 
 export function healthRouter(startedAt: number, gitSha: string): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
@@ -27,7 +34,7 @@ export function adminRouter(adminSecret: string | undefined): Hono<AppEnv> {
     if (!adminSecret) {
       return c.json({ error: 'Not found' }, 404);
     }
-    if (c.req.header('x-admin-secret') !== adminSecret) {
+    if (!secretMatches(c.req.header('x-admin-secret'), adminSecret)) {
       return c.json({ error: 'Unauthorized' }, 401);
     }
     return c.json({

@@ -39,7 +39,12 @@ export async function getUserPRs(
   userId: string,
   page = 1,
   state?: 'open' | 'merged' | 'all',
-): Promise<{ items: PRListItem[]; total: number }> {
+): Promise<{
+  items: PRListItem[];
+  total: number;
+  /** Over every matched PR, not just this page. Rollups include other contributors. */
+  totals: { costUsd: number; sessionCount: number };
+}> {
   const PAGE_SIZE = 25;
 
   // Find PRs linked to this user's sessions (covers both rolled-up and open PRs)
@@ -55,6 +60,8 @@ export async function getUserPRs(
   // Deduplicate by (repoId, prNumber)
   const seen = new Set<string>();
   const merged: PRListItem[] = [];
+  // Distinct: one session can contribute to several PRs.
+  const sessionIds = new Set<string>();
 
   for (const pr of linkedPRs) {
     const key = `${pr.repoId}:${pr.prNumber}`;
@@ -64,6 +71,9 @@ export async function getUserPRs(
     seen.add(key);
 
     const rollup = pr.rollup;
+    for (const id of rollup?.contributingSessionIds ?? []) {
+      sessionIds.add(id);
+    }
     merged.push({
       checkFailuresCount: rollup?.checkFailuresCount ?? 0,
       contributorCount: rollup?.contributingUserIds.length ?? 0,
@@ -84,7 +94,11 @@ export async function getUserPRs(
 
   const total = merged.length;
   const items = merged.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  return { items, total };
+  const totals = {
+    costUsd: merged.reduce((sum, pr) => sum + pr.totalCostUsd, 0),
+    sessionCount: sessionIds.size,
+  };
+  return { items, total, totals };
 }
 
 export async function getPRDetail(

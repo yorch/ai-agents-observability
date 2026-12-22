@@ -33,6 +33,7 @@ type Opts = {
 
 const ACTOR = '00000000-0000-4000-8000-0000000000a1';
 const OTHER = '00000000-0000-4000-8000-0000000000b2';
+const SESSION = '00000000-0000-4000-8000-0000000000c3';
 const LIVE = [ACTOR, OTHER, 'u9'];
 
 function harness(opts: Opts = {}, policy = webActionPolicy()) {
@@ -69,6 +70,11 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
       }),
     },
     deletionRequest: { create: vi.fn(async () => ({})) },
+    session: {
+      findFirst: vi.fn(async (a: { where: { sessionId: string } }) =>
+        a.where.sessionId === SESSION ? { userId: OTHER } : null,
+      ),
+    },
     team: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
     teamMember: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
     user: {
@@ -258,6 +264,16 @@ describe('grant approval', () => {
     );
   });
 
+  it('approveAll limits itself to the requests the approver was shown', async () => {
+    const h = harness({ pending: [] });
+    await approveAllPending(h.ctx, { hours: 48, ids: ['a', 'b'] });
+    expect(h.tx.accessGrant.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { grantedAt: null, id: { in: ['a', 'b'] }, revokedAt: null },
+      }),
+    );
+  });
+
   it('approveAll closes a dangling pending grant (erased target) and still approves the rest', async () => {
     const GONE = '00000000-0000-4000-8000-0000000000ee';
     const h = harness({
@@ -302,6 +318,42 @@ describe('grant approval', () => {
     const h = harness({ grant: pendingGrant });
     expect(await revokeGrant(h.ctx, { id: 'g1' })).toMatchObject({ ok: true });
     expect(h.audits[0]).toMatchObject({ action: 'GRANT_REVOKED' });
+  });
+});
+
+describe('single-session grants name the session owner in the audit log', () => {
+  const single = { granteeUserId: 'u9', id: 'g1', targetSessionId: SESSION, targetUserId: null };
+
+  it('on request, with the same answer when the session does not exist', async () => {
+    const input = (targetSessionId: string) => ({
+      justification: 'audit',
+      scope: 'SINGLE_SESSION' as const,
+      targetSessionId,
+    });
+    const real = harness();
+    const fake = harness();
+    const a = await requestGrant(real.ctx, input(SESSION));
+    const b = await requestGrant(fake.ctx, input('00000000-0000-4000-8000-0000000000ff'));
+    expect(b).toEqual(a);
+    expect(real.audits[0]).toMatchObject({ targetSessionId: SESSION, targetUserId: OTHER });
+    expect(fake.audits[0]).toMatchObject({ targetUserId: null });
+  });
+
+  it('on approve, bulk approve, refusal and revoke', async () => {
+    const approve = harness({ grant: single });
+    await approveGrant(approve.ctx, { id: 'g1' });
+    const bulk = harness({ pending: [single] });
+    await approveAllPending(bulk.ctx, {});
+    const refused = harness({ grant: { ...single, granteeUserId: ACTOR } });
+    await approveGrant(refused.ctx, { id: 'g1' });
+    const revoked = harness({ grant: single });
+    await revokeGrant(revoked.ctx, { id: 'g1' });
+    expect([approve, bulk, refused, revoked].map((h) => h.audits[0])).toMatchObject([
+      { action: 'GRANT_APPROVED', targetUserId: OTHER },
+      { action: 'GRANT_APPROVED', targetUserId: OTHER },
+      { action: 'GRANT_DENIED', targetUserId: OTHER },
+      { action: 'GRANT_REVOKED', targetUserId: OTHER },
+    ]);
   });
 });
 
@@ -497,8 +549,15 @@ describe('requestAccountDeletion', () => {
     expect(h.ctx.db.$transaction).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses the last active org admin and writes nothing', async () => {
+    const h = harness({ admins: [{ id: ACTOR }] });
+    expect(await requestAccountDeletion(h.ctx)).toMatchObject({ code: 'last_admin', ok: false });
+    expect(h.tx.deletionRequest.create).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
+  });
+
   it('defaults the reason and refuses a deactivated user', async () => {
-    const h = harness();
+    const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }] });
     await requestAccountDeletion(h.ctx);
     expect(h.tx.deletionRequest.create).toHaveBeenCalledWith({
       data: { reason: 'user_requested', userId: ACTOR },
@@ -509,7 +568,7 @@ describe('requestAccountDeletion', () => {
   });
 
   it('rolls back (propagates) when the in-tx audit fails', async () => {
-    const h = harness();
+    const h = harness({ actor: { orgRole: 'MEMBER' } });
     h.tx.auditLog.create.mockRejectedValueOnce(new Error('db down'));
     await expect(requestAccountDeletion(h.ctx)).rejects.toThrow('db down');
   });

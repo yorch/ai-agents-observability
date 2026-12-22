@@ -1,6 +1,6 @@
-import { readdirSync, statSync } from 'node:fs';
+import { type Dirent, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 /**
  * Returns the root of Claude Code's projects directory.
@@ -17,7 +17,8 @@ export type SessionFile = {
 };
 
 /**
- * Recursively lists all *.jsonl files under `root`.
+ * Lists the session transcripts, `<root>/<project>/<sessionId>.jsonl`. A session's
+ * subagents are not sessions: see {@link listSubagentFiles}.
  * Never throws — returns empty array on any read error.
  * sessionId is the filename without the .jsonl extension.
  */
@@ -74,4 +75,42 @@ export function listSessionFiles(root?: string): SessionFile[] {
   }
 
   return results;
+}
+
+/** A subagent's transcript is `agent-<id>.jsonl`; the id is the hook payload's `agent_id`. */
+const SUBAGENT_FILE_RE = /^agent-([\w-]{1,128})\.jsonl$/;
+
+/** The subagent id a transcript path names, or null when it is not a subagent's file. */
+export function subagentIdFromPath(path: string): string | null {
+  return SUBAGENT_FILE_RE.exec(basename(path))?.[1] ?? null;
+}
+
+/**
+ * The transcripts of the subagents a session ran, sorted. Claude Code keeps them in
+ * `<sessionId>/subagents/` next to `<sessionId>.jsonl`, sometimes one folder deeper;
+ * their lines carry the PARENT's sessionId. Never throws, never follows a symlink.
+ */
+export function listSubagentFiles(transcriptPath: string): string[] {
+  if (!transcriptPath.endsWith('.jsonl')) {
+    return [];
+  }
+  const files: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // no subagents
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isFile() && subagentIdFromPath(path) !== null) {
+        files.push(path);
+      } else if (entry.isDirectory() && depth < 2) {
+        walk(path, depth + 1);
+      }
+    }
+  };
+  walk(join(transcriptPath.slice(0, -'.jsonl'.length), 'subagents'), 0);
+  return files.sort();
 }

@@ -17,7 +17,8 @@ import {
 } from '../lib/lease';
 import { log } from '../lib/log';
 import { queuePath } from '../lib/paths';
-import { openQueueReader } from '../lib/queue-reader';
+import { queueFileId } from '../lib/queue-reader';
+import { isCorrupt, openQueueReaderRecovering, recoverQueue } from '../lib/queue-recovery';
 import {
   clearMarkerDeferrals,
   countDeferredMarkers,
@@ -78,7 +79,7 @@ export async function drainPass(
   const deadline = Date.now() + capMs;
   const cap = new AbortController();
   const capTimer = setTimeout(() => cap.abort(), capMs);
-  const reader = openQueueReader(queuePath());
+  const reader = openQueueReaderRecovering(queuePath());
   const report: DrainReport = {
     flushed: 0,
     remainingEvents: 0,
@@ -324,10 +325,18 @@ export async function runDrain(args: string[]): Promise<number> {
   }, DRAIN_CAP_MS + 10_000);
 
   let report: DrainReport;
+  const queueFile = queueFileId(queuePath());
   try {
     report = await drainPass({ wait });
   } catch (err) {
     log('error', 'drain.failed', { message: (err as Error).message });
+    if (isCorrupt(err)) {
+      try {
+        recoverQueue(queuePath(), queueFile);
+      } catch (recoverErr) {
+        log('error', 'drain.recover_failed', { message: (recoverErr as Error).message });
+      }
+    }
     if (wait) {
       process.stderr.write(`drain failed: ${(err as Error).message}\n`);
     }

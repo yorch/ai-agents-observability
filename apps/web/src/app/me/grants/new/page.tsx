@@ -21,10 +21,10 @@ export default async function RequestGrantPage() {
       <PageHeader
         breadcrumb="Access grants"
         title="Request access grant"
-        description="Request time-boxed access to a transcript. The request grants nothing until an organization admin approves it with an expiry. Every step is audited and visible to the viewed user."
+        description="Request time-boxed access to another person's sessions and transcripts. The request grants nothing until an organization admin approves it with an expiry. Every step is audited and visible to the viewed user."
       />
 
-      <ActionForm action={requestGrant} className="space-y-4">
+      <ActionForm action={requestGrant} className="space-y-4" resetOnSuccess>
         <Field label="Scope" htmlFor="scope">
           <Select id="scope" name="scope" defaultValue="SINGLE_SESSION">
             <option value="SINGLE_SESSION">A single session</option>
@@ -32,20 +32,26 @@ export default async function RequestGrantPage() {
           </Select>
         </Field>
 
-        <Field label="Target session id (for single-session scope)" htmlFor="targetSessionId">
-          <Input
-            id="targetSessionId"
-            name="targetSessionId"
-            placeholder="session UUID"
-            className="font-mono"
-          />
+        <Field
+          label="Session link or ID (for a single session)"
+          htmlFor="targetSession"
+          hint="Paste the address of a session page, or its ID."
+        >
+          <Input id="targetSession" name="targetSession" className="font-mono" />
         </Field>
 
-        <Field label="Target user id (for user-sessions scope)" htmlFor="targetUserId">
+        <Field
+          label="GitHub login (for all sessions of one user)"
+          htmlFor="targetUser"
+          hint="A user ID also works. For privacy, this form does not tell you whether an account or session exists. Check the spelling: an admin closes requests that match nobody."
+        >
           <Input
-            id="targetUserId"
-            name="targetUserId"
-            placeholder="user UUID"
+            id="targetUser"
+            name="targetUser"
+            placeholder="octocat"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
             className="font-mono"
           />
         </Field>

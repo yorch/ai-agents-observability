@@ -3,7 +3,7 @@
 #   helm install ai-agents-observability deploy/helm/ai-agents-observability/ -f my-values.yaml
 
 # ── Global image settings ────────────────────────────────────────────────────
-# All four services share these. Override per-service below if needed.
+# All services share these. Override per-service below if needed.
 image:
   registry: ghcr.io/yorch/ai-agents-observability
   # Set to your internal registry for governance-compliant deployments:
@@ -22,7 +22,8 @@ timescaledb:
   enabled: true
   image:
     repository: timescale/timescaledb
-    tag: latest-pg18
+    # Exact tag: see docs/deploy/README.md#upgrading-timescaledb before changing it.
+    tag: 2.32.3-pg18
     pullPolicy: IfNotPresent
   # POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB for the bundled instance.
   auth:
@@ -44,7 +45,11 @@ timescaledb:
 
 # External database — used when timescaledb.enabled is false.
 externalDatabase:
-  url: ""  # postgresql://user:pass@host:5432/dbname
+  url: ""  # postgresql://user:pass@host:5432/dbname (URL-encode user and pass)
+  # Read the URL from a Secret you manage instead of putting it in values. It must
+  # exist before `helm install`, because the migrations Job runs first.
+  existingSecret: ""
+  existingSecretKey: DATABASE_URL
 
 # ── Object store (S3-compatible) ─────────────────────────────────────────────
 # By default a bundled single-node Garage StatefulSet runs. It has NO
@@ -58,7 +63,7 @@ objectStore:
   enabled: true
   image:
     repository: dxflrs/garage
-    tag: v2.4.1
+    tag: v2.6.0
     pullPolicy: IfNotPresent
   auth:
     accessKeyId: devaccesskey  # any value is accepted
@@ -91,6 +96,9 @@ externalS3:
   endpoint: ""        # https://s3.amazonaws.com
   accessKeyId: ""
   secretAccessKey: ""
+  # Read the credentials from a Secret you manage instead: its keys must be
+  # S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY.
+  existingSecret: ""
   bucket: transcripts
   region: us-east-1
   forcePathStyle: false
@@ -114,9 +122,11 @@ web:
       memory: 512Mi
   # Environment variables specific to web. Shared env (DATABASE_URL, etc.) is
   # set automatically in the deployment template.
+  # INGEST_URL defaults to the in-cluster ingest service. With mcp.enabled,
+  # MCP_PUBLIC_URL and APP_BASE_URL default to mcp.publicUrl and mcp.webPublicUrl.
   env: {}
-  # APP_BASE_URL: https://observability.example.com  # required for production OAuth
-  # INGEST_URL: http://ingest:4000
+  # APP_BASE_URL: https://observability.example.com  # required for production OAuth, and over plain HTTP when a proxy rewrites Host
+  # TRUSTED_PROXY_COUNT: "1"  # proxies in front of web; unset ignores X-Forwarded-For
   # NEXT_PUBLIC_JIRA_BASE_URL: https://your-org.atlassian.net
 
 ingest:
@@ -135,17 +145,19 @@ ingest:
       cpu: "1"
       memory: 512Mi
   env: {}
+  # TRUSTED_PROXY_COUNT: "1"  # proxies in front of ingest, for per-client rate limits
 
 githubApp:
-  enabled: true
+  # The GitHub App service is optional (PR enrichment). It cannot start without the
+  # three secrets.githubApp* values, so unset means "on when secrets.githubAppId is
+  # set". With secrets.useExistingSecret set true or false explicitly.
+  enabled: null
   image:
     repository: github-app
     tag: ""
     pullPolicy: ""
   replicaCount: 1
   port: 4001
-  # The GitHub App service is optional — disable if you don't use PR enrichment.
-  # enabled: false
   resources:
     requests:
       cpu: 50m
@@ -194,8 +206,9 @@ migrations:
     repository: migrations-runner
     tag: ""
     pullPolicy: ""
-  # Run migrations as a Helm pre-install/pre-upgrade hook. Disable if you manage
-  # migrations manually.
+  # Run migrations as a Helm hook: before every upgrade, and on install before the
+  # services (external database) or right after them (bundled database). Disable
+  # if you manage migrations manually.
   enabled: true
 
 # ── Secrets ──────────────────────────────────────────────────────────────────
@@ -203,6 +216,13 @@ migrations:
 # External Secrets Operator or sealed-secrets — set useExistingSecret: true and
 # point secretName at your pre-created secret.
 secrets:
+  # Keys the chart reads: JWT_ED25519_PRIVATE_KEY, JWT_ED25519_PUBLIC_KEY,
+  # GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, GITHUB_HOST; with
+  # githubApp.enabled GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY,
+  # GITHUB_APP_WEBHOOK_SECRET; with mcp.enabled MCP_JWT_ED25519_PRIVATE_KEY,
+  # MCP_JWT_ED25519_PUBLIC_KEY, MCP_HMAC_KEY; optionally ADMIN_SECRET and
+  # MCP_JWT_RETIRED_PUBLIC_KEYS. Database and S3 credentials are separate: see
+  # externalDatabase.existingSecret and externalS3.existingSecret.
   useExistingSecret: false
   secretName: ai-agents-observability-secrets
   # When useExistingSecret is false, the chart creates a secret with these values.
@@ -211,7 +231,7 @@ secrets:
   jwtPublicKey: ""         # PEM SPKI
   githubOAuthClientId: ""
   githubOAuthClientSecret: ""
-  githubHost: "github.com"
+  githubHost: "https://github.com"  # or your GHES origin
   githubAppId: ""
   githubAppPrivateKey: ""  # base64-encoded PEM
   githubAppWebhookSecret: ""
@@ -226,8 +246,8 @@ secrets:
   mcpHmacKey: ""            # at least 32 characters — openssl rand -hex 32
 
 # ── Ingress ──────────────────────────────────────────────────────────────────
-# Configures Ingress for the web service. The GitHub App service is exposed
-# separately (it receives webhooks from GitHub).
+# Configures Ingress for the web service. Ingest, the GitHub App and the MCP
+# server are exposed separately.
 ingress:
   enabled: false
   className: ""
@@ -242,6 +262,26 @@ ingress:
   # - secretName: observability-tls
   #   hosts:
   #     - observability.example.com
+
+# Ingest ingress. Hooks on developer machines post telemetry here, so production
+# installs need it (or another route to the ingest Service). An allowlist, as
+# below: /metrics, /readyz and /admin stay on the cluster network.
+ingestIngress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # One upload request is up to 16 MB, above the nginx-ingress default of 1 MB:
+  # nginx.ingress.kubernetes.io/proxy-body-size: 20m
+  hosts:
+    - host: ingest.example.com
+      paths:
+        - path: /health
+          pathType: Exact
+        - path: /v1/events
+          pathType: Exact
+        - path: /v1/transcripts
+          pathType: Prefix
+  tls: []
 
 # GitHub App webhook ingress — separate from the web UI ingress.
 #

@@ -2,6 +2,7 @@ import { createClient } from '@ai-agents-observability/db';
 import pino from 'pino';
 import { createApp } from './app';
 import { loadConfig } from './config';
+import { ROLLUP_REFRESH_INTERVAL_MS, refreshPRRollups } from './jobs/refresh-pr-rollups';
 import { SWEEP_INTERVAL_MS, sweepStaleDeliveries } from './jobs/sweep-stale-deliveries';
 
 const config = loadConfig();
@@ -39,12 +40,20 @@ void pruneWebhookDeliveries();
 const retentionTimer = setInterval(pruneWebhookDeliveries, DAY_MS);
 retentionTimer.unref();
 
-// Report deliveries accepted from GitHub and then never finished. We ack 202
-// before processing, so GitHub never redelivers and nothing here retries — this
-// exists so that loss is visible rather than silent. See the job's header.
+// Report deliveries accepted from GitHub and then never finished, so that they
+// can be redelivered. See the job's header.
 void sweepStaleDeliveries(db, logger);
 const staleSweepTimer = setInterval(() => void sweepStaleDeliveries(db, logger), SWEEP_INTERVAL_MS);
 staleSweepTimer.unref();
+
+// Keep PR rollups in step with sessions that go on after the merge. The first
+// pass checks every PR, which also repairs rows an older version computed wrong.
+void refreshPRRollups(db, logger, { all: true });
+const rollupTimer = setInterval(
+  () => void refreshPRRollups(db, logger),
+  ROLLUP_REFRESH_INTERVAL_MS,
+);
+rollupTimer.unref();
 
 process.on('SIGTERM', () => {
   logger.info('SIGTERM received, starting graceful shutdown');

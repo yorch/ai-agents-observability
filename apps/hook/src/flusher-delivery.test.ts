@@ -1,12 +1,14 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { getFlusherStatus, HEALTH_PROBE_TIMEOUT_MS, runFlusher } from './flusher';
+import { getFlusherStatus, runFlusher } from './flusher';
 import * as identity from './lib/identity';
+import { HEALTH_PROBE_TIMEOUT_MS } from './lib/ingest';
 import * as project from './lib/project';
+import { openQueue } from './lib/queue';
 import * as queueReader from './lib/queue-reader';
 import { MAX_AGE_MS, MAX_ATTEMPTS, openQueueReader } from './lib/queue-reader';
 
@@ -133,12 +135,127 @@ describe('flusher retry budget', () => {
     reader.close();
   });
 
+  // The same outage must cost the same with and without a proxy in front of ingest.
+  // `health` is what the proxy answers for /health.
+  for (const c of [
+    { health: 502, name: '502 from a proxy', status: 502 },
+    { health: 503, name: '503 from a proxy', status: 503 },
+    { health: 200, name: '503 while /health answers (ingest restarting)', status: 503 },
+    { health: 504, name: '504 from a proxy', status: 504 },
+    { health: 500, name: '500 while /health fails too', status: 500 },
+    { health: 404, name: '404 (no backend, or a wrong URL)', status: 404 },
+    { health: 200, name: '405 (another server on that URL)', status: 405 },
+  ]) {
+    it(`keeps every row through more than 15 minutes of ${c.name}`, async () => {
+      const dbPath = seedQueue(5);
+      const server = Bun.serve({
+        fetch: (req) =>
+          new Response('<html>', {
+            status: new URL(req.url).pathname === '/health' ? c.health : c.status,
+          }),
+        port: 0,
+      });
+      process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
+      try {
+        await runUntil((s) => sum(s) > 20 * 60_000);
+      } finally {
+        server.stop(true);
+      }
+      const reader = openQueueReader(dbPath);
+      expect(reader.depth()).toBe(5);
+      expect(reader.drain(100).every((r) => r.attempts === 0)).toBe(true);
+      reader.close();
+    });
+  }
+
+  // An ingest before it answered 503 for this: every route that needs Postgres is a 500,
+  // /health is fine, and only /readyz tells. Its overall status must not decide: the last
+  // case has a database, so there the batch is still the suspect.
+  for (const c of [
+    { kept: 5, name: 'postgres down', readyz: { checks: { postgres: 'error', s3: 'ok' } } },
+    { kept: 0, name: 'only s3 down', readyz: { checks: { postgres: 'ok', s3: 'error' } } },
+    { kept: 0, name: 'no /readyz to ask', readyz: null },
+  ]) {
+    it(`500 while /health answers, ${c.name}: keeps ${c.kept} of 5 rows`, async () => {
+      const dbPath = seedQueue(5);
+      const server = Bun.serve({
+        fetch: (req) => {
+          const { pathname } = new URL(req.url);
+          if (pathname === '/health') {
+            return Response.json({ ok: true });
+          }
+          if (pathname === '/readyz') {
+            return c.readyz
+              ? Response.json({ ...c.readyz, ok: false }, { status: 503 })
+              : new Response('404 page not found', { status: 404 });
+          }
+          return Response.json({ error: 'Internal server error' }, { status: 500 });
+        },
+        port: 0,
+      });
+      process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
+      try {
+        await runUntil((s) => s.length > MAX_ATTEMPTS + 5);
+      } finally {
+        server.stop(true);
+      }
+      const db = new Database(dbPath);
+      const left = db
+        .query<{ a: number | null; c: number }, []>(
+          'SELECT COUNT(*) AS c, MAX(attempts) AS a FROM events_queue',
+        )
+        .get();
+      db.close();
+      expect(left).toEqual({ a: c.kept > 0 ? 0 : null, c: c.kept });
+    });
+  }
+
+  // Whatever answers here is not ingest, however successful it looks.
+  for (const [name, answer] of [
+    ['an HTML 200 (captive portal)', () => new Response('<html>sign in</html>')],
+    ['a JSON 200 that is not ingest’s', () => Response.json({ ok: true })],
+    ['a redirect to a login page', () => Response.redirect('/login', 302)],
+  ] as const) {
+    it(`does not count ${name} as delivered, and says so in the status`, async () => {
+      const dbPath = seedQueue(5);
+      const paths: string[] = [];
+      const server = Bun.serve({
+        fetch: (req) => {
+          const { pathname } = new URL(req.url);
+          paths.push(pathname);
+          return pathname === '/login' ? new Response('<html>sign in</html>') : answer();
+        },
+        port: 0,
+      });
+      process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
+      let state: ReturnType<typeof getFlusherStatus> | undefined;
+      try {
+        await runUntil((s) => {
+          state = getFlusherStatus();
+          return s.length >= 2;
+        });
+      } finally {
+        server.stop(true);
+      }
+      expect(paths).not.toContain('/login');
+      const reader = openQueueReader(dbPath);
+      expect(reader.depth()).toBe(5);
+      expect(reader.drain(100).every((r) => r.attempts === 0)).toBe(true);
+      reader.close();
+      expect(state?.lastError).toContain('Not the ingest server');
+      expect(state?.lastFlushAt).toBeNull();
+    });
+  }
+
   it('still drops a batch the server rejects MAX_ATTEMPTS times (5xx poison)', async () => {
     const dbPath = seedQueue(4);
     let posts = 0;
     const server = Bun.serve({
-      fetch: () => {
-        posts++;
+      fetch: (req) => {
+        if (new URL(req.url).pathname === '/health') {
+          return new Response('ok');
+        }
+        posts += req.method === 'POST' ? 1 : 0; // not the /readyz probe
         return new Response('boom', { status: 500 });
       },
       port: 0,
@@ -180,7 +297,7 @@ describe('flusher age expiry', () => {
     const server = Bun.serve({
       fetch: () => {
         posts++;
-        return new Response('{}', { status: 200 });
+        return Response.json({ accepted: 1, deduped: 0, rejected: 0 }, { status: 202 });
       },
       port: 0,
     });
@@ -206,7 +323,7 @@ describe('flusher 401', () => {
         const auth = req.headers.get('authorization');
         auths.push(auth);
         return auth === 'Bearer fresh-jwt'
-          ? new Response('{}', { status: 200 })
+          ? Response.json({ accepted: 1, deduped: 0, rejected: 0 }, { status: 202 })
           : new Response('expired', { status: 401 });
       },
       port: 0,
@@ -346,8 +463,12 @@ describe('flusher timeouts and robustness', () => {
     let posts = 0;
     const server = Bun.serve({
       fetch: (req) => {
-        if (new URL(req.url).pathname === '/health') {
+        const { pathname } = new URL(req.url);
+        if (pathname === '/health') {
           return healthy ? new Response('ok') : new Promise<Response>(() => {});
+        }
+        if (pathname === '/readyz') {
+          return new Response('not found', { status: 404 });
         }
         posts++;
         return new Promise<Response>(() => {});
@@ -410,7 +531,10 @@ describe('flusher timeouts and robustness', () => {
 
   it('eventually drops a batch that makes every iteration throw', async () => {
     const dbPath = seedQueue(3);
-    const server = Bun.serve({ fetch: () => new Response('{}', { status: 200 }), port: 0 });
+    const server = Bun.serve({
+      fetch: () => Response.json({ accepted: 1, deduped: 0, rejected: 0 }, { status: 202 }),
+      port: 0,
+    });
     process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
     // Enrichment runs after drain and before the POST; make it choke every time.
     const spy = spyOn(project, 'getProjectName').mockImplementation(() => {
@@ -452,7 +576,7 @@ describe('flusher timeouts and robustness', () => {
     const server = Bun.serve({
       fetch: async (req) => {
         received.push(((await req.json()) as { events: unknown[] }).events.length);
-        return new Response('{}', { status: 200 });
+        return Response.json({ accepted: 1, deduped: 0, rejected: 0 }, { status: 202 });
       },
       port: 0,
     });
@@ -518,7 +642,10 @@ describe('flusher timeouts and robustness', () => {
 
   it('survives an iteration that throws, backs off, and keeps delivering', async () => {
     const dbPath = seedQueue(2);
-    const server = Bun.serve({ fetch: () => new Response('{}', { status: 200 }), port: 0 });
+    const server = Bun.serve({
+      fetch: () => Response.json({ accepted: 1, deduped: 0, rejected: 0 }, { status: 202 }),
+      port: 0,
+    });
     process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
     const realLoad = identity.loadHookToken;
     let calls = 0;
@@ -580,3 +707,37 @@ function seedExtra(dbPath: string, ts: string): void {
   );
   db.close();
 }
+
+describe('flusher on a damaged queue.db', () => {
+  it('moves it aside at start and delivers what is queued next', async () => {
+    const dbPath = join(tmpHome, 'queue.db');
+    writeFileSync(dbPath, 'this is not a database '.repeat(500));
+    let posts = 0;
+    const server = Bun.serve({
+      fetch: () => {
+        posts++;
+        return Response.json({ accepted: 2, deduped: 0, rejected: 0 }, { status: 202 });
+      },
+      port: 0,
+    });
+    process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
+    try {
+      await runUntil((s) => {
+        if (s.length === 1) {
+          const q = openQueue(dbPath);
+          q.enqueue({
+            event_id: '0192f3a0-7c1e-7b2a-9d4e-000000000001',
+            payload_json: JSON.stringify({ session_context: { cwd: tmpHome } }),
+            ts: new Date().toISOString(),
+          });
+          q.close();
+        }
+        return s.length > 3;
+      });
+    } finally {
+      server.stop(true);
+    }
+    expect(posts).toBe(1);
+    expect(readdirSync(tmpHome).some((name) => name.startsWith('queue.db.corrupt-'))).toBe(true);
+  });
+});

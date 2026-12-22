@@ -6,6 +6,8 @@
 // with ONE conditional UPDATE, intended to run inside the write transaction. Tier-2
 // rows additionally need `approved_at`, set only by the web approval page.
 
+import { isUuid } from '@ai-agents-observability/schemas';
+
 import { constantTimeEqual, randomToken, sha256Hex } from './crypto';
 import { type DbOrTx, inTx, type Tx, writeAudit } from './db';
 import { OAuthError } from './errors';
@@ -126,7 +128,7 @@ export async function getConfirmationForApproval(
   input: { id: string; userId: string; now?: Date },
 ): Promise<ConfirmationForApproval | null> {
   const now = input.now ?? new Date();
-  if (!isUuidLike(input.id)) {
+  if (!isUuid(input.id)) {
     return null;
   }
   const row = await db.oAuthConfirmation.findUnique({ where: { id: input.id } });
@@ -170,7 +172,7 @@ export async function approveConfirmation(
   },
 ): Promise<void> {
   const now = input.now ?? new Date();
-  if (!isUuidLike(input.id)) {
+  if (!isUuid(input.id)) {
     throw new OAuthError('invalid_request', 'unknown confirmation');
   }
   await inTx(db, async (tx) => {
@@ -279,11 +281,6 @@ export function beforeImageMatches(stored: string | null, recomputed: string | n
     return stored === recomputed;
   }
   return constantTimeEqual(stored, recomputed);
-}
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function isUuidLike(v: unknown): v is string {
-  return typeof v === 'string' && UUID_RE.test(v);
 }
 
 export type { Tx };

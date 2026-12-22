@@ -8,6 +8,7 @@ export type AppEnv = {
 
 export type AppDb = Pick<
   PrismaClient,
+  | '$queryRaw'
   | '$transaction'
   | 'jiraIssue'
   | 'pRCheckRun'

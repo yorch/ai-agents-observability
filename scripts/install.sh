@@ -132,70 +132,52 @@ if [[ ! -f "${CHECKSUMS_FILE}" ]]; then
   fi
 fi
 
-# Fetch checksums separately so a fetch failure is distinguishable from
-# "asset not published for this release". A 404 means the release didn't
-# ship a SHA256SUMS-hook asset (older releases) — warn and continue. Any
-# other failure (network error, 5xx, redirect not followed) is treated as
-# a real problem: we refuse to install an unverified binary.
+# Fetch checksums separately so the reason for a failure can be named. Every one of
+# them stops the install, a 404 included: each release publishes this file, so a gap
+# means a release that is incomplete or has been tampered with.
+refuse_unverified() {
+  echo "$1" >&2
+  echo "Refusing to install an unverified binary." >&2
+  echo "  Try again, or pick another release with --version <tag>: https://github.com/${REPO}/releases" >&2
+  exit 1
+}
+
 if [[ ! -f "${CHECKSUMS_FILE}" ]]; then
   HTTP_CODE="$(curl -sL -o "${CHECKSUMS_FILE}" -w "%{http_code}" "${CHECKSUMS_URL}" 2>/dev/null || true)"
   case "${HTTP_CODE}" in
     200) ;;
-    404)
-      rm -f "${CHECKSUMS_FILE}"
-      echo "Warning: SHA256SUMS-hook not published for ${VERSION} — skipping checksum verification." >&2
-      ;;
-    000|"")
-      rm -f "${CHECKSUMS_FILE}"
-      echo "Network failure fetching SHA256SUMS-hook — refusing to install unverified binary." >&2
-      exit 1
-      ;;
-    *)
-      rm -f "${CHECKSUMS_FILE}"
-      echo "Failed to fetch SHA256SUMS-hook (HTTP ${HTTP_CODE}) — refusing to install unverified binary." >&2
-      exit 1
-      ;;
+    404) refuse_unverified "Release ${VERSION} has no SHA256SUMS-hook file." ;;
+    000|"") refuse_unverified "Network failure fetching SHA256SUMS-hook." ;;
+    *) refuse_unverified "Failed to fetch SHA256SUMS-hook (HTTP ${HTTP_CODE})." ;;
   esac
 fi
 
 # Verify checksums for both binaries (portable: sha256sum on Linux, shasum on macOS)
-if [[ -f "${CHECKSUMS_FILE}" ]]; then
-  echo "Verifying checksums..."
-  # Strip CRLF in case the checksums file was generated on Windows.
-  CHECKSUMS_NORMALIZED="${TMPDIR}/SHA256SUMS-hook.unix"
-  tr -d '\r' < "${CHECKSUMS_FILE}" > "${CHECKSUMS_NORMALIZED}"
+echo "Verifying checksums..."
+# Strip CRLF in case the checksums file was generated on Windows.
+CHECKSUMS_NORMALIZED="${TMPDIR}/SHA256SUMS-hook.unix"
+tr -d '\r' < "${CHECKSUMS_FILE}" > "${CHECKSUMS_NORMALIZED}"
 
-  verify_one() {
-    local filename="$1"
-    local expected_line
-    # Try two grep patterns (with and without leading *). Exit 1 = no match
-    # (skip), exit 2 = real error (fail). We capture output and check exit code.
-    expected_line="$(grep -m1 "[[:space:]]${filename}\$" "${CHECKSUMS_NORMALIZED}" 2>/dev/null)" || \
-      expected_line="$(grep -m1 "[[:space:]]\*${filename}\$" "${CHECKSUMS_NORMALIZED}" 2>/dev/null)" || \
-      true
-    if [[ -z "${expected_line}" ]]; then
-      # No entry for this file — skip it rather than failing. A release that
-      # ships a SHA256SUMS-hook but omits one binary's line should not block
-      # the install; only a present-but-mismatched checksum is a hard failure.
-      echo "Warning: no checksum entry for ${filename} in SHA256SUMS-hook — skipping verification for this file." >&2
-      return 0
-    fi
-    local expected_hash
-    expected_hash="$(echo "${expected_line}" | awk '{print $1}')"
-    if command -v sha256sum >/dev/null 2>&1; then
-      echo "${expected_hash}  ${TMPDIR}/${filename}" | sha256sum -c - || return 1
-    elif command -v shasum >/dev/null 2>&1; then
-      (cd "${TMPDIR}" && echo "${expected_hash}  ${filename}" | shasum -a 256 -c -) || return 1
-    else
-      echo "Neither sha256sum nor shasum is installed — cannot verify checksum." >&2
-      return 2
-    fi
-  }
+verify_one() {
+  local filename="$1" expected_hash
+  # The name with or without the leading * of binary mode.
+  expected_hash="$(awk -v name="${filename}" '$2 == name || $2 == "*" name { print $1; exit }' "${CHECKSUMS_NORMALIZED}")"
+  if [[ -z "${expected_hash}" ]]; then
+    refuse_unverified "SHA256SUMS-hook of ${VERSION} has no entry for ${filename}."
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "${expected_hash}  ${TMPDIR}/${filename}" | sha256sum -c - || return 1
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "${TMPDIR}" && echo "${expected_hash}  ${filename}" | shasum -a 256 -c -) || return 1
+  else
+    echo "Neither sha256sum nor shasum is installed — cannot verify checksum." >&2
+    return 2
+  fi
+}
 
-  verify_one "${LAUNCHER}" || exit 1
-  verify_one "${RUNTIME}" || exit 1
-  echo "Checksums OK."
-fi
+verify_one "${LAUNCHER}" || exit 1
+verify_one "${RUNTIME}" || exit 1
+echo "Checksums OK."
 
 # Make both executable
 chmod +x "${TMPDIR}/${LAUNCHER}" "${TMPDIR}/${RUNTIME}"
@@ -229,19 +211,28 @@ elif [[ -f "${LAUNCHER_PATH}" ]]; then
   echo "Existing install detected at ${LAUNCHER_PATH}. It will be overwritten."
 fi
 
+SUDO=""
+if [[ ! -w "${PREFIX}" ]]; then
+  echo "Installing to ${PREFIX} requires sudo (it is not user-writable)..."
+  echo "  To avoid sudo, re-run with --prefix ~/.local/bin" >&2
+  SUDO="sudo"
+fi
+
+# Copy beside the destination, then rename over it. The temp directory is often on
+# another filesystem, where mv is a slow copy onto the live path: an agent hook firing
+# meanwhile would find a truncated binary.
 install_file() {
-  local src="$1" dest="$2"
-  if [[ -w "${PREFIX}" ]]; then
-    mv "${src}" "${dest}"
-  else
-    echo "Installing to ${dest} (requires sudo — ${PREFIX} is not user-writable)..."
-    echo "  To avoid sudo, re-run with --prefix ~/.local/bin" >&2
-    sudo mv "${src}" "${dest}"
+  local src="$1" dest="$2" staged="$2.new.$$"
+  if ! { ${SUDO} cp "${src}" "${staged}" && ${SUDO} chmod 755 "${staged}" && ${SUDO} mv -f "${staged}" "${dest}"; }; then
+    ${SUDO} rm -f "${staged}"
+    echo "Failed to install ${dest}" >&2
+    exit 1
   fi
 }
 
-install_file "${TMPDIR}/${LAUNCHER}" "${LAUNCHER_PATH}"
+# Runtime first: a launcher without its runtime cannot start anything.
 install_file "${TMPDIR}/${RUNTIME}" "${RUNTIME_PATH}"
+install_file "${TMPDIR}/${LAUNCHER}" "${LAUNCHER_PATH}"
 
 echo ""
 echo "Installed: ${LAUNCHER_PATH} (launcher)"

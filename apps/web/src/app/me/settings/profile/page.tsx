@@ -13,11 +13,11 @@ export default async function SettingsProfilePage() {
     <div className="space-y-6 max-w-lg">
       <div>
         <h2 className="font-display text-lg font-semibold text-text">Profile</h2>
-        <p className="mt-0.5 text-sm text-text-2">Update your display name and email address.</p>
+        <p className="mt-0.5 text-sm text-text-2">How you appear to your team.</p>
       </div>
       <ProfileForm
         initialDisplayName={user.displayName}
-        initialEmail={user.email}
+        email={user.email}
         githubLogin={user.githubLogin}
       />
     </div>

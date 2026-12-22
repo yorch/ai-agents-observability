@@ -2,6 +2,7 @@ export type { DeviceCodeStartResult, DevicePollResult } from './device-code';
 export { pollDeviceFlow, startDeviceFlow } from './device-code';
 export { GitHubProvider } from './github-provider';
 export { deleteToken, loadToken, saveToken } from './keychain';
+export { keyedUuid } from './keyed-uuid';
 export { getPrivateKey, getPublicKey, resetKeys, setKeysForTesting } from './keys';
 export type {
   McpAccessClaims,
@@ -23,12 +24,15 @@ export {
 export { NoopProvider } from './noop-provider';
 export { hashPassword, verifyPassword } from './password';
 export type { ExternalIdentity, IdentityProvider, TeamMembership } from './provider';
-export type { AccessTokenPayload, OpaqueTokenPayload } from './tokens';
+export type { AccessTokenPayload, OpaqueTokenPayload, RefreshRefusal } from './tokens';
 export {
+  endWebSessions,
   hashToken,
   issueAccessToken,
   issueHookToken,
   issueRefreshToken,
+  RefreshTokenError,
+  refreshTokenUser,
   revokeToken,
   rotateRefreshToken,
   verifyAccessToken,

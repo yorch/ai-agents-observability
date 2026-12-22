@@ -93,3 +93,25 @@ export async function withDecompressedChunk<T>(
     await db.$queryRaw(Prisma.sql`SELECT compress_chunk(${target})::text`);
   }
 }
+
+/**
+ * Fold rows written into compressed chunks back into them.
+ *
+ * For a job that writes one session per transaction: Timescale decompresses just that
+ * session's rows for the write (`session_id` is a segmentby column) and leaves them
+ * uncompressed beside the rest. Decompressing whole chunks per session would redo the same
+ * chunks for every session in them. A chunk this never reaches is caught by the compression
+ * policy. `chunks` is the state from before the writes; the others are left as they were.
+ */
+export async function recompressChunks(db: ChunkDb, chunks: Iterable<EventChunk>): Promise<void> {
+  for (const chunk of chunks) {
+    if (chunk.isCompressed) {
+      await db.$queryRaw(Prisma.sql`
+        SELECT compress_chunk(
+          format('%I.%I', ${chunk.chunkSchema}::text, ${chunk.chunkName}::text)::regclass,
+          if_not_compressed => true
+        )::text
+      `);
+    }
+  }
+}

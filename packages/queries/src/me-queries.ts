@@ -1,4 +1,4 @@
-import { Prisma } from '@ai-agents-observability/db';
+import { Prisma, toolCallsSql } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
 import { labelToolRows } from './tool-usage';
 
@@ -86,19 +86,15 @@ export async function getUsageSummary(
 export async function getTopTools(userId: string, since: Date, limit = 5): Promise<ToolUsage[]> {
   const prisma = getPrisma();
 
-  // Real per-tool breakdown from the events firehose. We count PostToolUse events
-  // (one per completed tool call, matching sessions.tool_call_count semantics) so
-  // PreToolUse doesn't double-count. Previously this grouped sessions by
-  // primary_model and mislabeled model names as tools.
+  // Real per-tool breakdown from the events firehose, one row per call.
   const rows = await prisma.$queryRaw<
     { agent_type: string; call_count: bigint; tool_name: string }[]
   >(Prisma.sql`
     SELECT agent_type, tool_name, COUNT(*) AS call_count
-    FROM interactive_events
-    WHERE user_id = ${userId}::uuid
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id = ${userId}::uuid
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
-      AND tool_name IS NOT NULL
+    `)} c
     GROUP BY agent_type, tool_name
     ORDER BY call_count DESC
     LIMIT ${limit}

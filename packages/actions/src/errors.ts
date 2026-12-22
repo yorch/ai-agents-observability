@@ -1,5 +1,3 @@
-import type { Denied } from '@ai-agents-observability/access';
-
 /**
  * Typed domain errors for write actions. Domain code never throws framework
  * errors: web adapters map these to `notFound()` / `redirect()` / `ActionResult`,
@@ -51,11 +49,6 @@ export class ActionFailure extends Error {
 
 export function isActionFailure(err: unknown): err is ActionFailure {
   return err instanceof ActionFailure;
-}
-
-/** The access layer's refusal reasons are a subset of the action error codes. */
-export function fromDenied(reason: Denied): ActionError {
-  return reason;
 }
 
 export type ActionOutcome<T> =

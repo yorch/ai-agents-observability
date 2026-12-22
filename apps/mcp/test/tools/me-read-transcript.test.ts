@@ -166,10 +166,14 @@ describe('me_get_session_transcript', () => {
   });
 
   it('is not_found when no transcript is stored, or the object is gone', async () => {
-    fx.sessions.push({ key: null, sessionId: 'no-key', userId: USER_A });
+    fx.sessions.push({
+      key: null,
+      sessionId: '7e7e7e7e-7e7e-47e7-87e7-7e7e7e7e7e7e',
+      userId: USER_A,
+    });
     const { h, sessionId, token } = await setup(USER_A);
     const noKey = await h.call(token, sessionId, 'me_get_session_transcript', {
-      session_id: 'no-key',
+      session_id: '7e7e7e7e-7e7e-47e7-87e7-7e7e7e7e7e7e',
     });
     const gone = await h.call(token, sessionId, 'me_get_session_transcript', {
       session_id: SESSION_NO_OBJECT,
@@ -238,7 +242,11 @@ describe('me_get_session_transcript', () => {
 
   it('refuses a cursor used on a different session', async () => {
     fx.objects.set('k/a', Array.from({ length: 30 }, () => userLine('y'.repeat(300))).join('\n'));
-    fx.sessions.push({ key: 'k/a', sessionId: 'other-own', userId: USER_A });
+    fx.sessions.push({
+      key: 'k/a',
+      sessionId: '6e6e6e6e-6e6e-46e6-86e6-6e6e6e6e6e6e',
+      userId: USER_A,
+    });
     const { h, sessionId, token } = await setup(USER_A);
     const first = await h.call(token, sessionId, 'me_get_session_transcript', {
       max_bytes: 2048,
@@ -248,7 +256,7 @@ describe('me_get_session_transcript', () => {
     const res = await h.call(token, sessionId, 'me_get_session_transcript', {
       cursor,
       max_bytes: 2048,
-      session_id: 'other-own',
+      session_id: '6e6e6e6e-6e6e-46e6-86e6-6e6e6e6e6e6e',
     });
     expect(res.errorBody?.error.code).toBe('invalid_input');
   });

@@ -8,6 +8,7 @@ import {
   getSessionFrequencyDistribution,
 } from '@/lib/org-queries';
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
+import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
 
@@ -134,7 +135,7 @@ export default async function OrgAdoptionPage({
                 <Row key={t.teamSlug}>
                   <Cell>
                     {isAdmin ? (
-                      <a href={`/team/${t.teamSlug}`} className="text-accent hover:underline">
+                      <a href={teamHref(t.teamSlug)} className="text-accent hover:underline">
                         {t.teamName}
                       </a>
                     ) : (

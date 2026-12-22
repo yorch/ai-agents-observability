@@ -60,6 +60,7 @@ Transfer the `.tar` files, `SHA256SUMS-images`, and SBOMs via your approved tran
 docker load -i web-v1.0.0.tar
 docker load -i ingest-v1.0.0.tar
 docker load -i github-app-v1.0.0.tar
+docker load -i mcp-v1.0.0.tar
 docker load -i migrations-runner-v1.0.0.tar
 ```
 
@@ -86,13 +87,14 @@ bun run gen:keys -- --env-file=.env.production  # if Bun is available
 python3 scripts/prod-env.py check
 ```
 
-Set the `APP_IMAGE_*` variables to the loaded image names. If you loaded the images with their original GHCR refs, the defaults in `docker-compose.prod.yml` already match — but set them explicitly for clarity:
+Set the `APP_IMAGE_*` variables to the loaded image names. `init` writes the pins of the release you checked out, which match images loaded with their original GHCR refs; the defaults in `docker-compose.prod.yml` do not (they track `main`):
 
 ```bash
 # .env.production
 APP_IMAGE_WEB=ghcr.io/yorch/ai-agents-observability/web:v1.0.0
 APP_IMAGE_INGEST=ghcr.io/yorch/ai-agents-observability/ingest:v1.0.0
 APP_IMAGE_GITHUB=ghcr.io/yorch/ai-agents-observability/github-app:v1.0.0
+APP_IMAGE_MCP=ghcr.io/yorch/ai-agents-observability/mcp:v1.0.0
 APP_IMAGE_MIGRATIONS=ghcr.io/yorch/ai-agents-observability/migrations-runner:v1.0.0
 ```
 
@@ -114,6 +116,8 @@ services:
   ingest:
     pull_policy: never
   github-app:
+    pull_policy: never
+  mcp:
     pull_policy: never
   migrations:
     pull_policy: never
@@ -144,6 +148,6 @@ There is no auto-update. To update:
 ## Tradeoffs
 
 - **No auto-update by design.** Every update is a deliberate, verified transfer.
-- **Bundle size.** Four images at ~200 MB each = ~800 MB compressed. For very large images, consider splitting the transfer or using a different mechanism.
+- **Bundle size.** Five images at ~200 MB each = ~1 GB compressed. For very large images, consider splitting the transfer or using a different mechanism.
 - **Base images for infra.** The `docker-compose.infra.yml` file references `timescale/timescaledb`, `dxflrs/garage` (one image; the old MinIO and `mc` images are gone), etc. These also need to be available offline. Either pre-load them on the air-gapped Docker daemon, or mirror them to a local registry.
 - **Signature verification offline.** Cosign keyless signatures reference the online transparency log. For fully offline verification, export the cosign bundle during the online step and use `cosign verify --bundle` on the air-gapped machine.

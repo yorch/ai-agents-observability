@@ -1,4 +1,5 @@
 import { fieldBytes } from './bytes';
+import { isPlainRecord } from './fields';
 
 // Parser for OpenAI Codex CLI "rollout" session logs (P8-007). Codex's only
 // stable extension point is its `notify` program, which fires once per turn
@@ -21,6 +22,8 @@ export type CodexToolCall = {
   name: string;
   inputBytes: number;
   outputBytes: number;
+  /** Null when the output does not say: see {@link codexExitStatus}. */
+  exitStatus: number | null;
   wasDenied: boolean;
 };
 
@@ -40,10 +43,6 @@ export type RolloutParse = {
   cumulativeUsage: CodexUsage | null;
 };
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 function numOr0(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
@@ -52,10 +51,76 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v.length > 0 ? v : null;
 }
 
+/**
+ * A tool call's exit status, from whatever Codex handed back as its output, or null
+ * when that does not carry one. Codex has no exit-code FIELD on its PostToolUse hook
+ * or its rollout, only these shapes of the output itself:
+ *
+ *   "Exit code: N\\nWall time: ..."                      shell, as the model sees it
+ *   "Chunk ID: ...\\nWall time: ...\\nProcess exited with code N\\n...\\nOutput:\\n..."
+ *                                                      unified exec, in the rollout
+ *   {"output": ..., "metadata": {"exit_code": N}}      older versions, often as a string
+ *   { content, isError }                               an MCP result
+ *
+ * Unified exec gives its HOOK the bare command output, so there the status is unknown.
+ * Only the header is searched, never the command's own output.
+ */
+export function codexExitStatus(output: unknown): number | null {
+  if (typeof output === 'string') {
+    const shell = /^Exit code: (-?\d{1,9})\n/.exec(output);
+    if (shell) {
+      return Number(shell[1]);
+    }
+    if (/^(Chunk ID|Wall time): /.test(output)) {
+      const header = output.slice(0, output.indexOf('\nOutput:') + 1);
+      const exited = /^Process exited with code (-?\d{1,9})$/m.exec(header);
+      return exited ? Number(exited[1]) : null;
+    }
+    if (!output.startsWith('{') || !output.includes('"exit_code"')) {
+      return null;
+    }
+    try {
+      return codexExitStatus(JSON.parse(output));
+    } catch {
+      return null;
+    }
+  }
+  if (!isPlainRecord(output)) {
+    return null;
+  }
+  const code = isPlainRecord(output.metadata) ? output.metadata.exit_code : output.exit_code;
+  if (typeof code === 'number' && Number.isInteger(code)) {
+    return code;
+  }
+  return typeof output.isError === 'boolean' ? Number(output.isError) : null;
+}
+
+/**
+ * Whether an output is Codex saying that the call was not run: refused by the user or by
+ * policy. The words Codex puts there itself, at the start:
+ *
+ *   exec command rejected by user | patch rejected by user | rejected by user
+ *   exec command rejected: <reason> | `<command>` rejected: blocked by policy
+ *   user rejected MCP tool call | user cancelled MCP tool call
+ *   approval policy is Never; reject command ...
+ *
+ * An output with an exit status is from a call that ran, whatever it printed.
+ */
+const REFUSAL =
+  /^(?:(?:(?:exec )?command |patch )?rejected(?: by (?:the )?user\b|: )|`[^`]*` rejected: |user (?:rejected|cancelled) MCP tool call\b|approval policy is \w+; reject)/i;
+
+function isCodexRefusal(output: unknown): boolean {
+  return (
+    typeof output === 'string' &&
+    codexExitStatus(output) === null &&
+    REFUSAL.test(output.trimStart())
+  );
+}
+
 // Unwrap a rollout line into { type, body }. Newer Codex wraps the real record in
 // a `{ type, payload }` envelope; older versions are flat. Tolerate both.
 function unwrap(rec: Record<string, unknown>): { type: string; body: Record<string, unknown> } {
-  if (isRecord(rec.payload)) {
+  if (isPlainRecord(rec.payload)) {
     return {
       body: rec.payload,
       type: (str(rec.payload.type) ?? str(rec.type) ?? '').toLowerCase(),
@@ -71,7 +136,7 @@ function unwrap(rec: Record<string, unknown>): { type: string; body: Record<stri
 // Returns token counts only; the model is owned by parseRolloutRecords (it lives
 // on different records than the usage block), so it's attached there once.
 function extractUsage(body: Record<string, unknown>): Omit<CodexUsage, 'model'> | null {
-  const info = isRecord(body.info) ? body.info : undefined;
+  const info = isPlainRecord(body.info) ? body.info : undefined;
   const candidates: unknown[] = [
     body,
     info?.total_token_usage,
@@ -80,7 +145,7 @@ function extractUsage(body: Record<string, unknown>): Omit<CodexUsage, 'model'> 
     body.total_token_usage,
   ];
   for (const c of candidates) {
-    if (!isRecord(c)) {
+    if (!isPlainRecord(c)) {
       continue;
     }
     const input = c.input_tokens ?? c.input;
@@ -104,7 +169,7 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
   let cumulative: Omit<CodexUsage, 'model'> | null = null;
 
   for (const rec of records) {
-    if (!isRecord(rec)) {
+    if (!isPlainRecord(rec)) {
       continue;
     }
     const { type, body } = unwrap(rec);
@@ -119,9 +184,9 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
       const id = str(body.call_id);
       const call = id ? byCallId.get(id) : undefined;
       if (call) {
+        call.exitStatus = codexExitStatus(body.output ?? body.result) ?? call.exitStatus;
         call.outputBytes += fieldBytes(body.output ?? body.result);
-        const out = typeof body.output === 'string' ? body.output : '';
-        if (/declin|reject|denied|not allowed/i.test(out)) {
+        if (isCodexRefusal(body.output)) {
           call.wasDenied = true;
         }
       }
@@ -133,6 +198,7 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
       (str(body.name) !== null && (body.arguments !== undefined || str(body.call_id) !== null));
     if (isCall) {
       const call: CodexToolCall = {
+        exitStatus: null,
         inputBytes: fieldBytes(body.arguments ?? body.input ?? body.args),
         name: str(body.name) ?? 'unknown',
         outputBytes: 0,

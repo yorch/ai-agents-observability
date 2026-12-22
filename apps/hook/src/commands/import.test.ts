@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { Event } from '@ai-agents-observability/schemas';
+
+import { noteLiveSession } from '../lib/live-sessions';
 import { runImport } from './import';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -517,5 +520,83 @@ describe('runImport — --session filter', () => {
     } finally {
       server.stop(true);
     }
+  });
+});
+
+describe('runImport — sessions the hooks captured live', () => {
+  const ID = '3f8c2a1e-9d47-4b6a-8c25-1e7f0a9b4d63';
+
+  async function imported(...args: string[]): Promise<Event[]> {
+    writeFileSync(join(tmpHome, 'identity.json'), JSON.stringify({ token: 'test-token' }), 'utf8');
+    const { port, received, server } = startMockServer({});
+    process.env.INGEST_BASE_URL = `http://localhost:${port}`;
+    try {
+      expect(await runImport(['import', '--no-transcripts', '--quiet', ...args])).toBe(0);
+      return received
+        .filter((r) => r.url === '/v1/events')
+        .flatMap((r) => (r.body as { events: Event[] }).events);
+    } finally {
+      server.stop(true);
+    }
+  }
+  const types = (events: Event[]) => events.map((e) => e.event_type);
+
+  beforeEach(() => {
+    makeSessionFile(tmpProjects, ID, [
+      userEntry(ID, 'uuid-001', '2025-01-01T00:00:00.000Z'),
+      assistantEntry(ID, 'uuid-002', 'tool-001', '2025-01-01T00:00:01.000Z'),
+      toolResultEntry(ID, 'uuid-003', 'tool-001', '2025-01-01T00:00:02.000Z'),
+      userEntry(ID, 'uuid-004', '2025-01-01T00:00:03.000Z'),
+    ]);
+  });
+
+  it('sends only turns (same ids as live) and what is older than the capture', async () => {
+    expect(types(await imported())).toHaveLength(5);
+    noteLiveSession('CLAUDE_CODE', ID, Date.parse('2025-01-01T00:00:00.500Z'));
+    expect(types(await imported())).toEqual(['UserPromptSubmit', 'Stop']);
+    expect(types(await imported('--include-live'))).toHaveLength(5);
+  });
+
+  it('sends nothing for a Codex session: its first live turn billed the running total', async () => {
+    process.env.CODEX_HOME = join(tmpHome, 'codex');
+    try {
+      const dir = join(process.env.CODEX_HOME, 'sessions');
+      mkdirSync(dir, { recursive: true });
+      const ts = '2025-01-01T00:00:00.000Z';
+      const line = (type: string, payload: object) =>
+        `${JSON.stringify({ payload, timestamp: ts, type })}\n`;
+      writeFileSync(
+        join(dir, `rollout-2025-01-01T00-00-00-${ID}.jsonl`),
+        line('session_meta', { cwd: '/repo' }) + line('event_msg', { type: 'task_complete' }),
+      );
+      expect(await imported('--agent', 'codex')).toHaveLength(2);
+      noteLiveSession('CODEX', ID, Date.now());
+      expect(await imported('--agent', 'codex')).toEqual([]);
+    } finally {
+      delete process.env.CODEX_HOME;
+    }
+  });
+
+  it('includes the subagents’ usage and tools, under the parent session, without a turn number', async () => {
+    const dir = join(tmpProjects, 'proj', ID, 'subagents');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, 'agent-a1b2.jsonl'),
+      [
+        userEntry(ID, 'side-001'),
+        assistantEntry(ID, 'side-002', 'tool-s'),
+        toolResultEntry(ID, 'side-003', 'tool-s'),
+      ]
+        .map((e) => JSON.stringify(e))
+        .join('\n'),
+    );
+    const side = (await imported()).filter((e) => e.metadata.agent_id === 'a1b2');
+    expect(types(side)).toEqual(['Stop', 'PreToolUse', 'PostToolUse']); // not the agent's prompt
+    for (const e of side) {
+      expect(e.session_id).toBe(ID);
+      expect(e.turn_number ?? null).toBeNull();
+    }
+    expect(side[0]?.llm?.output_tokens).toBe(50);
+    expect(side[1]?.parent_event_id).toBe(side[0]?.event_id ?? '');
   });
 });

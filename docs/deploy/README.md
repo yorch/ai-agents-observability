@@ -74,7 +74,7 @@ front of Traefik, configure its CIDRs with `forwardedHeaders.trustedIPs` instead
 
 ### 2. Build from source
 
-Clone the repo at a pinned tag and build all four images locally. No external image trust required.
+Clone the repo at a pinned tag and build all five images locally. No external image trust required.
 
 ```bash
 just prod-source-up
@@ -90,7 +90,7 @@ See [air-gapped.md](./air-gapped.md).
 
 ### 4. Kubernetes (Helm chart)
 
-A Helm chart packages all four services + TimescaleDB + a bundled Garage object store. Supports internal registries, external DB/S3, ingress, and air-gapped deployments.
+A Helm chart packages all five services + TimescaleDB + a bundled Garage object store. Supports internal registries, external DB/S3, ingress, and air-gapped deployments.
 
 ```bash
 helm install ai-agents-observability deploy/helm/ai-agents-observability/ -f my-values.yaml
@@ -182,6 +182,39 @@ rejected. Run `just prod-check` before upgrading. It fails when:
   this includes untagged secret-looking variables such as `ADMIN_SECRET`;
 - a value is followed by a comment on the same line.
 
+### Upgrading a Compose stack from 3.3.0 or earlier
+
+- **Ports.** PostgreSQL, the object store, Prometheus and Grafana are now published on
+  `127.0.0.1` only. If you reach one from another host, set `POSTGRES_BIND`, `S3_BIND`,
+  `PROMETHEUS_BIND` or `GRAFANA_BIND` (for example `GRAFANA_BIND=0.0.0.0`), or use an SSH
+  tunnel. Web, ingest and github-app still listen on every interface; `WEB_BIND`,
+  `INGEST_BIND` and `GITHUB_APP_BIND` narrow them.
+- **Grafana** no longer shows dashboards to visitors who have not signed in. Set
+  `GRAFANA_ANONYMOUS_ENABLED=true` to allow it again.
+- **Image pins.** Add `APP_IMAGE_MCP` to an env file that lacks it, and set all five
+  `APP_IMAGE_*` to the same release. `prod-env.py check --fix` appends the template's
+  version, which may not be the one your other pins name.
+- **Secrets.** Each service gets only the secrets it reads, though all still load the same
+  env file. A compose override of yours that relies on another service's secret must set it.
+- **Ownership.** The one-shot `data-permissions` container gives `./data/prometheus` and
+  `./data/grafana` to the users those services run as. No action needed.
+- **TimescaleDB** is pinned; see below.
+
+### Upgrading TimescaleDB
+
+`docker-compose.infra.yml` and the Helm chart pin the TimescaleDB image. The image also
+carries the libraries of earlier extension versions, so a database keeps working on a newer
+image, with the extension version it already had. After the image changes, update it, with
+`-X` and as the first statement of the session:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.infra.yml exec postgres \
+  sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER EXTENSION timescaledb UPDATE"'
+```
+
+Never move the image to an older version than the extension, or to another PostgreSQL major
+(`-pg18`): the server will not open the data.
+
 ## Internal registry sync recipe
 
 If org policy requires images to live in your internal registry (Harbor, Artifactory, ECR, GAR, ACR), sync from GHCR on each release:
@@ -193,7 +226,7 @@ TAG=$1
 INTERNAL_REGISTRY="harbor.internal.corp.com"
 REPO="ai-agents-observability"
 
-for COMPONENT in web ingest github-app migrations-runner; do
+for COMPONENT in web ingest github-app mcp migrations-runner; do
   SRC="ghcr.io/yorch/ai-agents-observability/${COMPONENT}:${TAG}"
   DST="${INTERNAL_REGISTRY}/${REPO}/${COMPONENT}:${TAG}"
 

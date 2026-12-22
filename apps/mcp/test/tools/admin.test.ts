@@ -68,6 +68,7 @@ function addTables(db: McpHarness['db']) {
     'jobConfig',
     'modelPolicy',
     'accessGrant',
+    'session',
     'team',
   ]) {
     db.tables[t] = [];
@@ -179,8 +180,8 @@ function seed(h: McpHarness) {
   }
   // Event 7 fired on the budget rule (tier 1 to acknowledge); event 8 on the security rule.
   db.rows('alertEvent').push(
-    { acknowledgedAt: null, id: 7n, ruleId: R_BUD },
-    { acknowledgedAt: null, id: 8n, ruleId: R_SEC },
+    { acknowledgedAt: null, firedAt: new Date('2025-12-30'), id: 7n, ruleId: R_BUD },
+    { acknowledgedAt: null, firedAt: new Date('2025-12-31'), id: 8n, ruleId: R_SEC },
   );
 
   // The live checks (user probe and lock, token row lock) and the admin lock used by setOrgRole.
@@ -548,7 +549,7 @@ describe('alert rules: security classification drives tier and scope', () => {
       'not_found',
     );
     expect(code(await preview(e, 'admin_acknowledge_alert', { event_id: 'abc' }))).toBe(
-      'not_found',
+      'invalid_input',
     );
   });
 
@@ -570,10 +571,10 @@ describe('alert rules: security classification drives tier and scope', () => {
     expect(e.h.db.audits('ALERT_ACKNOWLEDGED')).toHaveLength(1);
   });
 
-  it('a malformed or unknown rule id is not_found, never an internal error', async () => {
+  it('a malformed rule id is invalid_input and an unknown one not_found, never an internal error', async () => {
     const e = await ready(T1);
     expect(code(await preview(e, 'admin_unsilence_alert_rule', { rule_id: 'x'.repeat(10) }))).toBe(
-      'not_found',
+      'invalid_input',
     );
     expect(code(await preview(e, 'admin_unsilence_alert_rule', { rule_id: uid(404) }))).toBe(
       'not_found',
@@ -582,6 +583,21 @@ describe('alert rules: security classification drives tier and scope', () => {
 });
 
 // ── confirmation integrity ───────────────────────────────────────────────────
+
+describe('every alert write names the rule it changes', () => {
+  it.each([
+    ['admin_acknowledge_alert', { event_id: '7' }],
+    ['admin_set_alert_rule_enabled', { enabled: false, rule_id: R_BUD }],
+    ['admin_silence_alert_rule', { hours: 4, rule_id: R_BUD }],
+    ['admin_unsilence_alert_rule', { rule_id: R_BUD }],
+    ['admin_update_budget_threshold', { params: { budgetUsd: 5 }, rule_id: R_BUD }],
+  ])('%s', async (tool, args) => {
+    const e = await ready(ALL);
+    const p = await previewOk(e, tool, args);
+    const name = { untrusted: true, value: 'Budget' };
+    expect(p.diff[0]).toEqual({ after: name, before: name, field: 'rule' });
+  });
+});
 
 describe('confirmation integrity', () => {
   it('refuses a replay of a consumed token and applies exactly once', async () => {
@@ -1173,6 +1189,55 @@ describe('grants', () => {
     expect(e.h.db.audits('GRANT_APPROVED')).toHaveLength(2);
   });
 
+  it('names who gains access to whose sessions, by id, with the full reason, per grant', async () => {
+    const e = await ready(ALL);
+    const reason = `${'because '.repeat(60)}LAST-WORD`;
+    row(e, 'accessGrant', (r) => r.id === G1).justification = reason;
+    Object.assign(
+      row(e, 'accessGrant', (r) => r.id === G2),
+      { scope: 'SINGLE_SESSION', targetSessionId: uid(700), targetUserId: null },
+    );
+    e.h.db.rows('session').push({ runKind: 'INTERACTIVE', sessionId: uid(700), userId: USER_D });
+    // A display name that imitates the id suffix must stay inside its quotes.
+    Object.assign(
+      row(e, 'user', (r) => r.id === USER_D),
+      { displayName: `x" (user ${USER_A})`, email: null, githubLogin: null },
+    );
+    const p = await previewOk(e, 'admin_approve_grants', { grant_ids: [G1, G2], hours: 24 });
+    const after = Object.fromEntries(
+      p.diff.map((d) => [d.field, (d.after as { value?: string } | null)?.value ?? d.after]),
+    );
+    const target = `${JSON.stringify(`x" (user ${USER_A})`)} (user ${USER_D})`;
+    expect(after).toMatchObject({
+      'grant 1 of 2: access to': `all sessions of ${target}`,
+      'grant 1 of 2: id': G1,
+      'grant 1 of 2: person': `"member-b" (user ${USER_B})`,
+      'grant 1 of 2: reason they gave': reason,
+      'grant 1 of 2: scope': 'USER_SESSIONS',
+      'grant 2 of 2: access to': `session ${uid(700)} of ${target}`,
+      'grant 2 of 2: id': G2,
+      'grant 2 of 2: scope': 'SINGLE_SESSION',
+    });
+    // The approval page reads the stored summary: nothing is clipped there either.
+    const stored = e.h.db.rows('oAuthConfirmation').at(-1) as Row;
+    expect(JSON.stringify(stored.summary)).toContain('LAST-WORD');
+  });
+
+  it('closes a request whose target user no longer exists, and keeps the closure', async () => {
+    const e = await ready(ALL);
+    row(e, 'accessGrant', (r) => r.id === G1).targetUserId = uid(888);
+    const { p, res } = await flow(e, 'admin_approve_grants', { grant_ids: [G1], hours: 24 });
+    expect(JSON.stringify(p.diff)).toContain('will be closed, not approved');
+    expect(res.structured).toMatchObject({
+      result: { approved: [], skipped: [{ id: G1, reason: 'target_missing' }] },
+      status: 'applied',
+    });
+    const g = row(e, 'accessGrant', (r) => r.id === G1);
+    expect(g.revokedAt).toBeInstanceOf(Date);
+    expect(g.grantedAt).toBeNull();
+    expect(e.h.db.audits('GRANT_REVOKED')).toHaveLength(1);
+  });
+
   it('has no approve-all and bounds ids and hours', async () => {
     const e = await ready(ALL);
     const many = Array.from({ length: 21 }, (_, i) => uid(500 + i));
@@ -1222,6 +1287,11 @@ describe('grants', () => {
   it('revokes a grant through step-up approval', async () => {
     const e = await ready(ALL);
     const { p, res } = await flow(e, 'admin_revoke_grant', { grant_id: G1 });
+    expect(p.diff).toContainEqual({
+      after: null,
+      before: { untrusted: true, value: `"member-b" (user ${USER_B})` },
+      field: 'grant: person',
+    });
     expect(p).toMatchObject({ approval_required: true, tier: 2 });
     expect(res.structured).toMatchObject({ result: { target_id: G1 }, status: 'applied' });
     expect(row(e, 'accessGrant', (r) => r.id === G1).revokedAt).toBeInstanceOf(Date);

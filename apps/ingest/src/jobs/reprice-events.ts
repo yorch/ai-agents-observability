@@ -8,7 +8,7 @@ import type { PriceTableRegistry } from '../lib/price-tables';
 import { type JobRunDb, withJobRun } from './job-run';
 
 export type RepriceDb = JobRunDb &
-  Pick<PrismaClient, 'sessionPRLink' | 'session' | 'pRRollup' | 'pullRequest'> & {
+  Pick<PrismaClient, 'pRCheckRun' | 'sessionPRLink' | 'session' | 'pRRollup' | 'pullRequest'> & {
     $executeRaw: PrismaClient['$executeRaw'];
     $executeRawUnsafe: PrismaClient['$executeRawUnsafe'];
   };
@@ -374,13 +374,13 @@ export async function runRepriceEvents(
       return;
     }
 
-    if (plan.rows.length === 0) {
-      logger?.info({ unpricedModels: plan.unpriced.length }, 'reprice: nothing to do');
-      return;
-    }
-
+    // The later stages run even when no event row is left to change. If an earlier apply failed
+    // after rewriting the events, the totals, rollups and aggregates still hold the old cost,
+    // and this rerun is the only thing that repairs them.
     const { rates } = await resolveRates(db, registry);
-    await repriceEventRows(db, rates, logger);
+    if (plan.rows.length > 0) {
+      await repriceEventRows(db, rates, logger);
+    }
     await repriceSessionTotals(db, logger);
     await repricePrRollups(db, logger);
     await refreshCostAggregates(db, logger);

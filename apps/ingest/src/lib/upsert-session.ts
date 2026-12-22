@@ -14,6 +14,7 @@ import pino from 'pino';
 
 import { computeCostUsd } from './cost';
 import type { PriceTableRegistry } from './price-tables';
+import { SessionOwnerRaceError } from './session-scope';
 
 // Minimal module-level logger for the rare case where git_remote_url redaction
 // triggers. The ingest app builds its primary logger from config in logger.ts;
@@ -72,6 +73,8 @@ type SessionAgg = {
   isResume: boolean;
   jiraKey: string | null;
   lastTs: Date;
+  // Latest event showing the agent at work (see isWorkEvent). Decides status.
+  lastWorkAt: Date | null;
   mode: string | null;
   // P13-002. Merged across the batch's events by `mergeRunKind`: the first
   // explicit non-interactive claim wins and is sticky. Absent means INTERACTIVE.
@@ -87,6 +90,8 @@ type SessionAgg = {
   prReviewDecision: string | null;
   repoId: string | null;
   sessionId: string;
+  // First subagent model of the batch: a stand-in until the main agent names its own.
+  subagentModel: string | null;
   teamId: string | null;
   toolCallCount: number;
   toolErrorCount: number;
@@ -122,6 +127,7 @@ function emptyAgg(sessionId: string, userId: string, event: Event): SessionAgg {
     // (event git, else batch-envelope git).
     jiraKey: null,
     lastTs: ts,
+    lastWorkAt: null,
     // Representative autonomy mode = the least-supervised mode seen across the
     // session's events; accumulated in applyEvent (incl. the first event).
     mode: null,
@@ -137,6 +143,7 @@ function emptyAgg(sessionId: string, userId: string, event: Event): SessionAgg {
     repoId: null,
     runKind: runKindToDbEnum(event.session_context.run_kind),
     sessionId,
+    subagentModel: null,
     teamId: null,
     toolCallCount: 0,
     toolErrorCount: 0,
@@ -150,8 +157,23 @@ function emptyAgg(sessionId: string, userId: string, event: Event): SessionAgg {
   };
 }
 
+// `Stop` fires after every response, so a session has many of these and its end is the
+// latest one. `SubagentStop` is not one: the parent agent is still working.
 function isEndEvent(eventType: Event['event_type']): boolean {
-  return eventType === 'Stop' || eventType === 'SessionEnd' || eventType === 'SubagentStop';
+  return eventType === 'Stop' || eventType === 'SessionEnd';
+}
+
+// Events that mean the session is running again after a Stop. Deliberately not "any later
+// event": an idle Notification arrives a minute after the last Stop, and counting it would
+// leave finished sessions ACTIVE until the sweep called them ABANDONED.
+function isWorkEvent(eventType: Event['event_type']): boolean {
+  return (
+    eventType === 'UserPromptSubmit' || eventType === 'PreToolUse' || eventType === 'PostToolUse'
+  );
+}
+
+function isRunning(agg: SessionAgg): boolean {
+  return !agg.endedAt || (agg.lastWorkAt !== null && agg.lastWorkAt > agg.endedAt);
 }
 
 function applyEvent(agg: SessionAgg, event: Event, priceTables: PriceTableRegistry): void {
@@ -178,8 +200,12 @@ function applyEvent(agg: SessionAgg, event: Event, priceTables: PriceTableRegist
       undefined,
       event.agent_type,
     );
-    if (!agg.primaryModel) {
-      agg.primaryModel = event.llm.model;
+    // The hook marks a subagent's turn with the subagent's `agent_id`, and sends those turns
+    // before the parent's own.
+    if (event.metadata.agent_id === undefined) {
+      agg.primaryModel ??= event.llm.model;
+    } else {
+      agg.subagentModel ??= event.llm.model;
     }
   }
 
@@ -200,7 +226,8 @@ function applyEvent(agg: SessionAgg, event: Event, priceTables: PriceTableRegist
 
   if (event.event_type === 'PostToolUse' && event.tool) {
     agg.toolCallCount += 1;
-    if (event.tool.exit_status !== null && event.tool.exit_status !== 0) {
+    // A denied call is a denial, not an error, whatever status it carries (toolFailedSql).
+    if (event.tool.exit_status !== null && event.tool.exit_status !== 0 && !event.tool.was_denied) {
       agg.toolErrorCount += 1;
     }
     if (event.tool.was_denied) {
@@ -229,8 +256,11 @@ function applyEvent(agg: SessionAgg, event: Event, priceTables: PriceTableRegist
     agg.compactionCount += 1;
   }
 
-  if (isEndEvent(event.event_type) && !agg.endedAt) {
+  if (isEndEvent(event.event_type) && (!agg.endedAt || ts > agg.endedAt)) {
     agg.endedAt = ts;
+  }
+  if (isWorkEvent(event.event_type) && (!agg.lastWorkAt || ts > agg.lastWorkAt)) {
+    agg.lastWorkAt = ts;
   }
 }
 
@@ -303,7 +333,7 @@ export async function upsertSessions(
       ${a.firstTs},
       ${a.lastTs},
       ${a.endedAt},
-      ${a.endedAt ? 'COMPLETED' : 'ACTIVE'}::"SessionStatus",
+      ${isRunning(a) ? 'ACTIVE' : 'COMPLETED'}::"SessionStatus",
       ${a.isResume},
       ${a.compactionCount},
       ${a.clearCount},
@@ -338,7 +368,7 @@ export async function upsertSessions(
       ${a.interruptCount},
       ${a.userMessageCount},
       ${a.notificationCount},
-      ${a.primaryModel}
+      ${a.primaryModel ?? a.subagentModel}
     )`,
   );
 
@@ -372,6 +402,14 @@ export async function upsertSessions(
     }
   }
 
+  // The batch's latest work event per session. Not a column, so the status rule below
+  // reads it from here rather than from EXCLUDED.
+  const batchWork = Prisma.join(
+    Array.from(bySession.values()).map(
+      (a) => Prisma.sql`(${a.sessionId}::uuid, ${a.lastWorkAt}::timestamptz)`,
+    ),
+  );
+
   const affected = await db.$executeRaw(Prisma.sql`
     INSERT INTO sessions (
       session_id, user_id, agent_type,
@@ -388,9 +426,20 @@ export async function upsertSessions(
     ) VALUES ${Prisma.join(rows)}
     ON CONFLICT (session_id) DO UPDATE SET
       last_event_at        = GREATEST(sessions.last_event_at, EXCLUDED.last_event_at),
-      ended_at             = COALESCE(sessions.ended_at, EXCLUDED.ended_at),
+      -- The latest end event wins (GREATEST ignores NULLs).
+      ended_at             = GREATEST(sessions.ended_at, EXCLUDED.ended_at),
+      -- Status follows ended_at: work after the latest end reopens the session, and a
+      -- later end closes it again. The last_event_at test keeps a late-delivered old
+      -- batch from closing a session that has already moved on.
       status               = CASE
-                               WHEN EXCLUDED.ended_at IS NOT NULL AND sessions.ended_at IS NULL THEN 'COMPLETED'::"SessionStatus"
+                               WHEN (SELECT w.last_work_at
+                                     FROM (VALUES ${batchWork}) AS w (session_id, last_work_at)
+                                     WHERE w.session_id = sessions.session_id)
+                                  > COALESCE(GREATEST(sessions.ended_at, EXCLUDED.ended_at), '-infinity')
+                                 THEN 'ACTIVE'::"SessionStatus"
+                               WHEN EXCLUDED.ended_at > COALESCE(sessions.ended_at, '-infinity')
+                                    AND EXCLUDED.ended_at >= sessions.last_event_at
+                                 THEN 'COMPLETED'::"SessionStatus"
                                ELSE sessions.status
                              END,
       total_input_tokens   = sessions.total_input_tokens + EXCLUDED.total_input_tokens,
@@ -415,7 +464,27 @@ export async function upsertSessions(
                                  THEN EXCLUDED.mode
                                ELSE sessions.mode
                              END,
-      primary_model        = COALESCE(sessions.primary_model, EXCLUDED.primary_model),
+      -- The first model wins, except that one a subagent used gives way to the main agent's
+      -- first model. This batch's events are already stored, so the table can tell. The
+      -- probes run only when the batch brings a different model.
+      primary_model        = CASE
+                               WHEN sessions.primary_model IS NULL THEN EXCLUDED.primary_model
+                               WHEN EXCLUDED.primary_model <> sessions.primary_model
+                                    AND EXISTS (
+                                      -- run-kind-exempt: the write path, one session by id.
+                                      SELECT 1 FROM events e
+                                      WHERE e.session_id = sessions.session_id
+                                        AND e.model = sessions.primary_model
+                                        AND e.metadata->>'agent_id' IS NOT NULL)
+                                 THEN COALESCE(
+                                   (SELECT e.model FROM events e
+                                    WHERE e.session_id = sessions.session_id
+                                      AND e.model IS NOT NULL
+                                      AND e.metadata->>'agent_id' IS NULL
+                                    ORDER BY e.ts LIMIT 1),
+                                   sessions.primary_model)
+                               ELSE sessions.primary_model
+                             END,
       repo_id              = COALESCE(sessions.repo_id, EXCLUDED.repo_id),
       pr_ci_status         = COALESCE(sessions.pr_ci_status, EXCLUDED.pr_ci_status),
       pr_review_decision   = COALESCE(sessions.pr_review_decision, EXCLUDED.pr_review_decision),
@@ -437,7 +506,13 @@ export async function upsertSessions(
                                  THEN EXCLUDED.run_kind
                                ELSE sessions.run_kind
                              END
+    -- Callers resolve ids with resolveSessionIds() first; this is the backstop for
+    -- another user claiming one in between.
+    WHERE sessions.user_id = EXCLUDED.user_id
   `);
+  if (affected < bySession.size) {
+    throw new SessionOwnerRaceError();
+  }
 
   // Step 2 of 2. Keep events.run_kind (denormalized at ingest, and read without a
   // sessions join on most paths) in step with the row above. Only the escalating
@@ -458,15 +533,17 @@ export async function upsertSessions(
     // just-settled run_kind onto its own already-written events rows — it is
     // the mechanism that keeps events.run_kind in step with sessions.run_kind,
     // not a read that should be scoped to interactive rows.
+    // events.run_kind is TEXT and sessions.run_kind an enum; Postgres will not compare them
+    // without the cast.
     await db.$executeRaw(Prisma.sql`
       UPDATE events e
-      SET run_kind = s.run_kind
+      SET run_kind = s.run_kind::text
       FROM sessions s
       WHERE s.session_id = e.session_id
         AND e.session_id IN (${ids})
         AND e.ts >= s.started_at
         AND e.ts <= s.last_event_at
-        AND e.run_kind IS DISTINCT FROM s.run_kind
+        AND e.run_kind IS DISTINCT FROM s.run_kind::text
     `);
   }
 

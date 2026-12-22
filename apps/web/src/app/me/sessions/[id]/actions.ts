@@ -2,6 +2,7 @@
 
 import {
   linkSessionPR as linkSessionPRAction,
+  lookupShareRecipient as lookupShareRecipientAction,
   revokeShare as revokeShareAction,
   shareSession as shareSessionAction,
   submitSessionFeedback as submitSessionFeedbackAction,
@@ -16,8 +17,28 @@ import { webActionCtx } from '@/lib/web-action-ctx';
 const ALLOWED_DAYS = [1, 7, 30];
 const DEFAULT_DAYS = 7;
 
-export type ShareResult = { error: string } | { email: string; ok: true; sessionId: string };
+export type ShareResult =
+  | { error: string }
+  | { email: string; ok: true; recipientLogin: string | null; sessionId: string };
 
+export type ShareRecipientResult =
+  | { error: string }
+  | { displayName: string | null; githubLogin: string | null; ok: true; recipientId: string };
+
+/** First step of sharing: who the address belongs to. Gives nobody access. */
+export async function lookupShareRecipient(formData: FormData): Promise<ShareRecipientResult> {
+  const user = await currentUser();
+  if (!user) {
+    return redirectToLogin();
+  }
+  const out = await lookupShareRecipientAction(await webActionCtx(user.id), {
+    email: String(formData.get('email') ?? ''),
+    sessionId: String(formData.get('sessionId') ?? ''),
+  });
+  return out.ok ? { ...out.value, ok: true } : { error: out.message };
+}
+
+/** Second step: shares with the account the owner was shown (`recipientId`). */
 export async function shareSession(formData: FormData): Promise<ShareResult> {
   const user = await currentUser();
   if (!user) {
@@ -31,16 +52,27 @@ export async function shareSession(formData: FormData): Promise<ShareResult> {
   const daysRaw = Number(formData.get('days') ?? DEFAULT_DAYS);
   const days = ALLOWED_DAYS.includes(daysRaw) ? daysRaw : DEFAULT_DAYS;
 
+  const recipientId = String(formData.get('recipientId') ?? '');
+  if (!recipientId) {
+    return { error: 'Check who the recipient is first: refresh the page and try again.' };
+  }
+
   const out = await shareSessionAction(await webActionCtx(user.id), {
     days,
     email: targetEmail,
+    recipientId,
     sessionId,
   });
   if (!out.ok) {
     return { error: out.message };
   }
   revalidatePath(`/me/sessions/${sessionId}`);
-  return { email: out.value.email, ok: true, sessionId };
+  return {
+    email: out.value.email,
+    ok: true,
+    recipientLogin: out.value.recipientLogin,
+    sessionId,
+  };
 }
 
 /**
@@ -114,7 +146,7 @@ export async function unlinkSessionPR(formData: FormData): Promise<PRLinkResult>
 }
 
 /**
- * Lets the session owner revoke any active share on their own session. Every
+ * Lets the session owner revoke a share they made on their own session. Every
  * rejection names what went wrong; the stale-share rejections also revalidate
  * because the row the owner just clicked is stale either way.
  */

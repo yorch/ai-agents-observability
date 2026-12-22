@@ -27,7 +27,10 @@ spec:
             - name: POSTGRES_USER
               value: {{ .Values.timescaledb.auth.username | quote }}
             - name: POSTGRES_PASSWORD
-              value: {{ .Values.timescaledb.auth.password | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ai-agents-observability.backendSecretName" . }}
+                  key: POSTGRES_PASSWORD
             - name: POSTGRES_DB
               value: {{ .Values.timescaledb.auth.database | quote }}
           ports:
@@ -61,6 +64,11 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql
+      {{- if not .Values.timescaledb.persistence.enabled }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
   {{- if .Values.timescaledb.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:
