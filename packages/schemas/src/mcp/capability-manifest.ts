@@ -58,6 +58,9 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
   'action:me/settings/connections/actions.ts#revokeConnectionFamily': x(
     'managing MCP connections governs the MCP credential itself, so it is web-only',
   ),
+  'action:me/settings/privacy/actions.ts#cancelDeletion': x(
+    'withdrawing a deletion request keeps data, and is done on the page that shows the request',
+  ),
   'action:me/settings/privacy/actions.ts#savePrivacySettings': t('me_update_privacy_settings'),
   'action:me/settings/profile/actions.ts#saveProfile': {
     note: 'display name only; the email half is virtual:me-email-change',
@@ -87,6 +90,7 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
     'admin_set_alert_channel_enabled',
     'admin_delete_alert_channel',
   ),
+  'page:/admin/audit': x('the admin activity log is read in the web UI only'),
   'page:/admin/jobs': t('admin_get_settings', 'admin_update_job_config', 'admin_trigger_job'),
   'page:/admin/model-policy': t('admin_get_settings', 'admin_set_model_policy'),
   'page:/admin/org-roles': t('admin_get_settings', 'admin_set_org_role'),
@@ -99,6 +103,9 @@ export const CAPABILITY_MANIFEST: Readonly<Record<string, CapabilityEntry>> = {
   // ── pages: me ─────────────────────────────────────────────────────────────
   'page:/me': t('me_get_usage_summary', 'me_get_profile'),
   'page:/me/grants': t('grants_list_mine'),
+  'page:/me/grants/[id]': x(
+    'lists the sessions a person-wide grant opens; no tool lists another person’s sessions by grant',
+  ),
   'page:/me/grants/new': t('grants_request'),
   'page:/me/insights': t('me_get_insights'),
   'page:/me/prs': t('me_list_pull_requests'),

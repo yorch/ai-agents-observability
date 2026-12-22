@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import type { ActionResult } from '@/lib/action-result';
+import { useActionNotify } from './ActionNotices';
 import { Button } from './Button';
 
 /**
@@ -50,7 +51,8 @@ export function submitOnce(
  * `<form action={…}>` swallowed both. Children stay server-rendered. The
  * fields keep what was typed whatever the outcome; pass `resetOnSuccess` on a form
  * that adds a new thing, so it is empty for the next one. While a submit runs the form takes no
- * other. A rejection with `confirm` renders the button that carries the confirmation.
+ * other. Inside `ActionNotices` the outcome shows there instead. A rejection with `confirm` always
+ * shows here, with the button that carries the confirmation.
  */
 export function ActionForm({
   action,
@@ -63,8 +65,15 @@ export function ActionForm({
   className?: string;
   resetOnSuccess?: boolean;
 }) {
+  const notify = useActionNotify();
   const [state, formAction, isPending] = useActionState(
-    async (_prev: ActionResult | null, formData: FormData) => action(formData),
+    async (_prev: ActionResult | null, formData: FormData) => {
+      const result = await action(formData);
+      if (result.ok || !result.confirm) {
+        notify?.(result);
+      }
+      return result;
+    },
     null,
   );
   const formRef = useRef<HTMLFormElement>(null);
@@ -104,11 +113,15 @@ export function ActionForm({
       className={className}
     >
       {children}
-      {!isPending && state && !state.ok && state !== dismissed && (
-        <p role="alert" className="basis-full text-xs text-crit">
-          {state.error}
-        </p>
-      )}
+      {(!notify || (state && !state.ok && state.confirm)) &&
+        !isPending &&
+        state &&
+        !state.ok &&
+        state !== dismissed && (
+          <p role="alert" className="basis-full text-xs text-crit">
+            {state.error}
+          </p>
+        )}
       {!isPending && state && !state.ok && state.confirm && state !== dismissed && (
         <span className="flex basis-full flex-wrap gap-2">
           <Button
@@ -125,7 +138,7 @@ export function ActionForm({
           </Button>
         </span>
       )}
-      {!isPending && state?.ok && (
+      {!notify && !isPending && state?.ok && (
         <p role="status" className="basis-full text-xs text-good">
           {state.message ?? 'Saved.'}
         </p>

@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
@@ -152,22 +153,17 @@ export default async function TeamSkillDetailPage({
               { align: 'right', label: 'Sessions', mono: true },
             ]}
           >
-            {topUsers.map((u, i) => (
-              <Row key={u.githubLogin ?? i}>
+            {topUsers.map((u) => (
+              <Row key={u.userId}>
                 <Cell>
-                  {u.githubLogin ? (
-                    <Link
-                      href={teamHref(slug, 'member', u.githubLogin)}
-                      className="text-text hover:text-text"
-                    >
-                      {u.displayName ?? u.githubLogin}
-                    </Link>
-                  ) : (
-                    // The member page is addressed by GitHub login, so there is no link.
-                    <p className="text-text">{u.displayName ?? 'Unnamed user'}</p>
-                  )}
-                  {u.displayName && u.githubLogin && (
-                    <p className="text-xs text-text-3">@{u.githubLogin}</p>
+                  <Link
+                    href={teamHref(slug, 'member', u.githubLogin ?? u.userId)}
+                    className="text-text hover:text-text"
+                  >
+                    {personLabel(u)}
+                  </Link>
+                  {u.displayName && u.displayName !== personLabel(u) && (
+                    <p className="text-xs text-text-3">{u.displayName}</p>
                   )}
                 </Cell>
                 <Cell num className="text-text-2">

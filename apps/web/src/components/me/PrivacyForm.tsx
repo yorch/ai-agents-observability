@@ -6,8 +6,11 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { cx } from '@/components/ui/cx';
 import { useActionResult } from '@/lib/use-action-result';
+import { PRIVACY_LABELS } from './privacy-labels';
 
 type Toggle = {
+  /** Why the switch cannot be used now. */
+  blocked?: string;
   description: string;
   label: string;
   name: string;
@@ -36,18 +39,19 @@ function ToggleRow({
           {toggle.label}
         </p>
         <p className="mt-0.5 text-xs text-text-2" id={descriptionId}>
-          {toggle.description}
+          {toggle.blocked ?? toggle.description}
         </p>
       </div>
       <button
         type="button"
         role="switch"
+        disabled={toggle.blocked !== undefined}
         aria-checked={toggle.value}
         aria-labelledby={labelId}
         aria-describedby={descriptionId}
         onClick={() => onChange(toggle.name, !toggle.value)}
         className={cx(
-          'relative inline-flex h-6 w-11 flex-shrink-0 rounded-full border-2 transition-colors focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-transparent',
+          'relative inline-flex h-6 w-11 flex-shrink-0 rounded-full border-2 transition-colors focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-transparent disabled:cursor-not-allowed disabled:opacity-50',
           toggle.value ? 'border-accent bg-accent' : 'border-border-strong bg-surface-2',
         )}
       >
@@ -77,34 +81,43 @@ export function PrivacyForm({ initialPolicy }: { initialPolicy: InitialPolicy | 
     shareMetadataWithOrg: initialPolicy?.shareMetadataWithOrg ?? true,
     shareMetadataWithTeam: initialPolicy?.shareMetadataWithTeam ?? true,
     shareTranscriptsWithOrg: initialPolicy?.shareTranscriptsWithOrg ?? false,
-    shareTranscriptsWithTeam: initialPolicy?.shareTranscriptsWithTeam ?? false,
+    // Hidden sessions hide their transcripts, so show what is in effect.
+    shareTranscriptsWithTeam:
+      (initialPolicy?.shareMetadataWithTeam ?? true) &&
+      (initialPolicy?.shareTranscriptsWithTeam ?? false),
   });
 
   const toggles: Toggle[] = [
     {
       description:
         'Allow your team leads and maintainers to see session metadata (duration, cost, repo) but not transcripts.',
-      label: 'Share metadata with team',
+      label: PRIVACY_LABELS.shareMetadataWithTeam,
       name: 'shareMetadataWithTeam',
       value: policy.shareMetadataWithTeam,
     },
     {
       description: 'Include your sessions in organization-wide dashboards, reports and search.',
-      label: 'Share metadata with org',
+      label: PRIVACY_LABELS.shareMetadataWithOrg,
       name: 'shareMetadataWithOrg',
       value: policy.shareMetadataWithOrg,
     },
     {
+      ...(policy.shareMetadataWithTeam
+        ? {}
+        : {
+            blocked:
+              'Turn on "Share metadata with team" first: hidden sessions hide their transcripts.',
+          }),
       description:
         'Allow your team leads and maintainers to read your session transcripts (full conversation content).',
-      label: 'Share transcripts with team',
+      label: PRIVACY_LABELS.shareTranscriptsWithTeam,
       name: 'shareTranscriptsWithTeam',
       value: policy.shareTranscriptsWithTeam,
     },
     {
       description:
         'Allow organization admins to read your session transcripts without writing a justification.',
-      label: 'Share transcripts with org',
+      label: PRIVACY_LABELS.shareTranscriptsWithOrg,
       name: 'shareTranscriptsWithOrg',
       value: policy.shareTranscriptsWithOrg,
     },
@@ -114,14 +127,19 @@ export function PrivacyForm({ initialPolicy }: { initialPolicy: InitialPolicy | 
     {
       description:
         'Allow an automated evaluator to read your transcripts and label your sessions. Results are visible only to you, and every read appears in your audit log.',
-      label: 'Allow automated session evaluation',
+      label: PRIVACY_LABELS.allowJudgeAnalysis,
       name: 'allowJudgeAnalysis',
       value: policy.allowJudgeAnalysis,
     },
   ];
 
   function handleToggle(name: string, value: boolean) {
-    setPolicy((prev) => ({ ...prev, [name]: value }));
+    setPolicy((prev) => ({
+      ...prev,
+      [name]: value,
+      // Switched off for good, so sharing metadata again does not bring transcripts back unasked.
+      ...(name === 'shareMetadataWithTeam' && !value ? { shareTranscriptsWithTeam: false } : {}),
+    }));
     reset();
   }
 
@@ -161,6 +179,10 @@ export function PrivacyForm({ initialPolicy }: { initialPolicy: InitialPolicy | 
           <li>
             Your sessions {policy.shareMetadataWithOrg ? 'contribute to' : 'are excluded from'}{' '}
             org-wide aggregate dashboards.
+          </li>
+          <li>
+            If you turn off metadata sharing, the cost of your sessions still counts in the total of
+            pull requests you worked on, without your name.
           </li>
           <li>
             Org admins{' '}

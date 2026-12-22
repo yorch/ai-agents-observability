@@ -51,6 +51,7 @@ export {
   UNKNOWN_MODEL_SURGE_DEFAULT,
   UNKNOWN_MODEL_WINDOW_HOURS,
 } from './alerts';
+export { auditUserRef, auditUserRefs, resolveAuditUserRefs } from './audit-user-ref';
 export type { AttributionEvent, AttributionRow, PriceLookup } from './cost-attribution';
 export {
   computeSessionAttribution,

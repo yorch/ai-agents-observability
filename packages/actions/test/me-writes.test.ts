@@ -269,7 +269,8 @@ describe('shareSession / revokeShare', () => {
     expect(tx.accessGrant.create).not.toHaveBeenCalled();
     expect(tx.auditLog.create.mock.calls[0]?.[0].data).toMatchObject({
       action: 'GRANT_REQUESTED',
-      justification: expect.stringContaining('a@b.co'),
+      // The id, not the address: erasing the recipient must leave no email in this row.
+      justification: expect.stringMatching(/user:m\./),
       targetSessionId: sid,
       targetUserId: ME,
     });

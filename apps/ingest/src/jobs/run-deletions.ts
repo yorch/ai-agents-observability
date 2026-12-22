@@ -48,13 +48,14 @@ export class LastAdminErasureError extends Error {
  *    foreign key at all;
  *  - ids inside `pr_rollups` arrays. The PR totals stay: they describe the PR;
  *  - audit rows where the user is the actor (their `audit_log_context` cascades). Rows
- *    where the user is only the target keep the actor's trail with `target_user_id` NULL.
+ *    where the user is only the target keep the actor's trail with `target_user_id` NULL;
+ *  - the user's email and `[@login]` in the free text of anyone's audit row.
  *
  * `beforeCommit` gets the S3 keys the deleted rows pointed at and must store them
  * durably: after the commit nothing in the database knows them. If it throws, the
  * erasure rolls back.
  *
- * Returns false when the user was already gone.
+ * Returns false when the user was already gone, or withdrew the request in the meantime.
  */
 export async function eraseUserRows(
   db: PrismaClient,
@@ -69,6 +70,20 @@ export async function eraseUserRows(
   );
 }
 
+/**
+ * Postgres patterns for the ways an audit justification can name a person: their email as a whole
+ * address, and the `[@login]` prefix of an access request. Matched case-insensitively.
+ */
+function personPatterns(user: { email: string | null; github_login: string | null }): string[] {
+  const literal = (s: string) => s.replace(/[^A-Za-z0-9]/g, '\\$&');
+  return [
+    ...(user.email
+      ? [`(?<![[:alnum:]._%+-])${literal(user.email)}(?![[:alnum:]-]|\\.[[:alnum:]])`]
+      : []),
+    ...(user.github_login ? [`\\[@${literal(user.github_login)}\\]`] : []),
+  ];
+}
+
 async function eraseInTx(
   tx: Tx,
   userId: string,
@@ -76,9 +91,13 @@ async function eraseInTx(
 ): Promise<boolean> {
   // Before the user row, in the same order as every other caller, so they cannot deadlock.
   const admins = await lockActiveAdmins(tx);
-  const locked = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
-  if (locked.length === 0) {
+  const [user] = await tx.$queryRaw<{ email: string | null; github_login: string | null }[]>`
+    SELECT email, github_login FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+  if (!user) {
+    return false;
+  }
+  // `cancelAccountDeletion` takes the same lock, so this answer cannot change any more.
+  if ((await tx.deletionRequest.count({ where: { processedAt: null, userId } })) === 0) {
     return false;
   }
   // The request was checked too, but the other admins may have left since.
@@ -91,6 +110,11 @@ async function eraseInTx(
   // Joins this transaction (a handle, not a client): consents first, then tokens.
   await revokeAllForUser(tx, userId, 'user_deleted', now);
   await tx.auditLog.deleteMany({ where: { actorUserId: userId } });
+  for (const pattern of personPatterns(user)) {
+    await tx.$executeRaw`
+      UPDATE audit_log SET justification = regexp_replace(justification, ${pattern}, '[deleted account]', 'gi')
+      WHERE justification ~* ${pattern}`;
+  }
 
   // run-kind-exempt: GDPR erasure. Every row of the user goes, whatever kind of run made it.
   const sessions = await tx.$queryRaw<{ session_id: string; transcript_s3_key: string | null }[]>`

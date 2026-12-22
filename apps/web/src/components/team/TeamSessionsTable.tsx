@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { StatusBadge } from '@/components/me/StatusBadge';
 import { ShapeBadge } from '@/components/me/shape';
@@ -59,7 +60,6 @@ export function TeamSessionsTable({
         ]}
       >
         {sessions.map((s) => {
-          const login = s.ownerLogin;
           const sessionPath = teamHref(slug, 'sessions', s.sessionId);
           // Null means "not scored". Estimating a band here would contradict the
           // friction filter and the detail page, which both read the stored score.
@@ -67,18 +67,16 @@ export function TeamSessionsTable({
           return (
             <Row key={s.sessionId}>
               <Cell className="text-text-2 text-xs">
-                {login ? (
-                  <Link
-                    href={teamHref(slug, 'member', login)}
-                    className="hover:text-accent transition-colors"
-                  >
-                    {s.ownerDisplayName ?? `@${login}`}
-                  </Link>
-                ) : (
-                  <span className={s.ownerDisplayName ? undefined : 'text-text-3'}>
-                    {s.ownerDisplayName ?? '—'}
-                  </span>
-                )}
+                <Link
+                  href={teamHref(slug, 'member', s.ownerLogin ?? s.ownerUserId)}
+                  className="hover:text-accent transition-colors"
+                >
+                  {personLabel({
+                    displayName: s.ownerDisplayName,
+                    email: s.ownerEmail,
+                    githubLogin: s.ownerLogin,
+                  })}
+                </Link>
               </Cell>
               <Cell className="text-text-2 text-xs">
                 <Link href={sessionPath} className="hover:text-accent transition-colors">

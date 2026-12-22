@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -49,7 +50,7 @@ export default async function OrgTranscriptPage({
     notFound();
   }
 
-  const owner = ctx.displayName ?? (ctx.ownerLogin ? `@${ctx.ownerLogin}` : 'Unknown user');
+  const owner = personLabel({ ...ctx, githubLogin: ctx.ownerLogin });
   const labels = { assistant: agentDisplayName(session.agentType), user: owner };
 
   if (!session.transcriptS3Key) {

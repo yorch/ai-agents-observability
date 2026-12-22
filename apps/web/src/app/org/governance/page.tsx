@@ -80,8 +80,9 @@ export default async function GovernancePage({
           />
         </div>
         <p className="text-xs text-text-3">
-          Every privileged transcript view is the owner or a time-boxed, approved grant — logged and
-          visible to the viewed user.
+          Someone other than the owner can read a transcript if the owner shares it, an approved
+          grant covers it, or an org admin writes down a reason. Each view is logged and visible to
+          the owner.
         </p>
       </section>
 

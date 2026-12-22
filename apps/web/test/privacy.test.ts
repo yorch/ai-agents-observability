@@ -183,7 +183,7 @@ describe('privacy enforcement — property tests (≥200 runs each)', () => {
     );
   });
 
-  it('shareTranscriptsWithTeam=false → canViewTranscripts=false in getMemberForTeam', async () => {
+  it('team transcripts need both team switches: hidden sessions hide their transcripts', async () => {
     const { getMemberForTeam } = await import('../src/lib/team-queries.js');
 
     await fc.assert(
@@ -208,7 +208,9 @@ describe('privacy enforcement — property tests (≥200 runs each)', () => {
           const profile = await getMemberForTeam('team-id', 'testuser');
 
           expect(profile).not.toBeNull();
-          expect(profile?.canViewTranscripts).toBe(member.shareTranscriptsWithTeam);
+          expect(profile?.canViewTranscripts).toBe(
+            member.shareMetadataWithTeam && member.shareTranscriptsWithTeam,
+          );
           expect(profile?.canViewStats).toBe(member.shareMetadataWithTeam);
         },
       ),

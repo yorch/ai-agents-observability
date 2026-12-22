@@ -45,7 +45,7 @@ export type NavGroup = { items: NavItem[]; label: string };
  * sixteen org sections no longer compete for one row, and grouping them makes
  * the shape of each scope legible at a glance.
  */
-export function meNav(showGrants: boolean): NavGroup[] {
+export function meNav(): NavGroup[] {
   return [
     {
       items: [
@@ -61,7 +61,7 @@ export function meNav(showGrants: boolean): NavGroup[] {
     },
     {
       items: [
-        ...(showGrants ? [{ href: '/me/grants', icon: KeyIcon, label: 'Grants' }] : []),
+        { href: '/me/grants', icon: KeyIcon, label: 'Sharing and access' },
         { href: '/me/settings', icon: GearIcon, label: 'Settings' },
       ],
       label: 'Account',
@@ -96,7 +96,7 @@ export function teamNav(slug: string): NavGroup[] {
   ];
 }
 
-export const ORG_NAV: NavGroup[] = [
+const ORG_NAV: NavGroup[] = [
   {
     items: [
       { href: '/org/dashboard', icon: DashboardIcon, label: 'Dashboard' },
@@ -133,6 +133,15 @@ export const ORG_NAV: NavGroup[] = [
     label: 'Governance',
   },
 ];
+
+/** Pages about individual sessions, which only an org admin can open. */
+const ADMIN_ONLY = new Set(['/org/search', '/org/sessions/compare']);
+
+export function orgNav(isAdmin: boolean): NavGroup[] {
+  return isAdmin
+    ? ORG_NAV
+    : ORG_NAV.map((g) => ({ ...g, items: g.items.filter((i) => !ADMIN_ONLY.has(i.href)) }));
+}
 
 export const ADMIN_NAV: NavGroup[] = [
   {
@@ -173,7 +182,6 @@ export function navGroupsFor(
     activeTeam: string | null;
     canViewOrg: boolean;
     isAdmin: boolean;
-    showGrants: boolean;
   },
 ): NavGroup[] {
   if (scope === null) {
@@ -183,12 +191,12 @@ export function navGroupsFor(
     return teamNav(viewer.activeTeam);
   }
   if (scope === 'org' && viewer.canViewOrg) {
-    return ORG_NAV;
+    return orgNav(viewer.isAdmin);
   }
   if (scope === 'admin' && viewer.isAdmin) {
     return ADMIN_NAV;
   }
-  return meNav(viewer.showGrants);
+  return meNav();
 }
 
 export function scopeOf(pathname: string): Scope | null {

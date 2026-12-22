@@ -1,5 +1,6 @@
 'use server';
-import { updatePrivacySettings } from '@ai-agents-observability/actions';
+import { cancelAccountDeletion, updatePrivacySettings } from '@ai-agents-observability/actions';
+import { revalidatePath } from 'next/cache';
 import { withActionResult } from '@/lib/action-result';
 import { currentUser } from '@/lib/auth';
 import { webActionCtx } from '@/lib/web-action-ctx';
@@ -25,4 +26,17 @@ export const savePrivacySettings = withActionResult(async (formData) => {
     return { error: out.message, ok: false };
   }
   return { ok: true };
+});
+
+/** Withdraws the pending deletion request. */
+export const cancelDeletion = withActionResult(async () => {
+  const user = await currentUser();
+  if (!user) {
+    return { error: 'Your session has expired. Sign in again to cancel.', ok: false };
+  }
+  const out = await cancelAccountDeletion(await webActionCtx(user.id));
+  revalidatePath('/me/settings/privacy');
+  return out.ok
+    ? { message: 'Deletion cancelled. Your data stays.', ok: true }
+    : { error: out.message, ok: false };
 });

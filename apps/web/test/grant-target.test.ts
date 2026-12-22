@@ -4,7 +4,12 @@ import { parseLogin, parseSessionRef, resolveGrantTarget } from '../src/lib/gran
 const ID = '0190a1b2-0000-7000-8000-00000000000a';
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const dbWith = (user: { id: string } | null) => ({ user: { findFirst: vi.fn(async () => user) } });
+const dbWith = (user: { id: string } | null) => ({
+  user: {
+    findFirst: vi.fn(async () => user),
+    findMany: vi.fn(async () => (user ? [{ email: 'ann@example.com', ...user }] : [])),
+  },
+});
 const byUser = (db: ReturnType<typeof dbWith>, user: string) =>
   resolveGrantTarget(db as never, { scope: 'USER_SESSIONS', session: '', user });
 
@@ -64,6 +69,15 @@ describe('resolveGrantTarget', () => {
     const first = await byUser(dbWith(null), 'nobody');
     vi.stubEnv('JWT_ED25519_PRIVATE_KEY', 'another-key');
     expect(await byUser(dbWith(null), 'nobody')).not.toEqual(first);
+  });
+
+  it('takes an email for people without a GitHub login, as silent about who exists', async () => {
+    const known = await byUser(dbWith({ id: ID }), ' Ann@Example.com ');
+    expect(known).toMatchObject({ login: 'ann@example.com', ok: true, targetUserId: ID });
+    const unknown = await byUser(dbWith(null), 'ann@example.com');
+    expect(Object.keys(unknown)).toEqual(Object.keys(known));
+    expect(unknown).toMatchObject({ ok: true, targetUserId: expect.stringMatching(UUID_V4) });
+    expect(unknown).toEqual(await byUser(dbWith(null), 'ANN@example.com'));
   });
 
   it('refuses only on format, before any lookup', async () => {

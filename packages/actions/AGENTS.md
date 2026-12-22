@@ -42,8 +42,10 @@ function is `(ctx, input) -> ActionOutcome`.
   cannot both pass at 4/5. The MCP tool reports a no-op as `conflict` (it writes nothing).
 - **`share.ts` / `grants.ts`**: an owner can revoke only shares they made (`grantedByUserId` is
   them). An admin-approved investigation grant is visible to the owner and refused with
-  `policy_denied`. Every grant audit row names the session's owner as `targetUserId`, so it shows
-  up in that person's own audit page.
+  `policy_denied`. The audit row of a requested or approved grant names the owner of the data as
+  `targetUserId`; a share names its recipient. `listOwnAuditLog` in `packages/queries` shows the
+  owner both. Text written into `justification` names people with `auditUserRef(id)`, never by
+  email or login, so erasing an account leaves nothing behind in other people's rows.
 - **`share.ts` `lookupShareRecipient`**: the web's confirm step before a share. It must not become a
   quieter way to probe for accounts than sharing is, so a hit writes a `GRANT_REQUESTED` row and
   there are `SHARE_LOOKUPS_PER_DAY` (30) a day. `shareSession` takes the confirmed `recipientId`.

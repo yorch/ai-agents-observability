@@ -28,7 +28,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { currentUser } from '@/lib/auth';
 import { getPrisma } from '@/lib/prisma';
 import '@/lib/queries-config';
-import { canRequestGrants, isOrgAdmin, isOrgViewer } from '@/lib/roles';
+import { isOrgAdmin, isOrgViewer } from '@/lib/roles';
 
 export const metadata = {
   description: 'Self-hosted observability for AI coding agents.',
@@ -90,7 +90,6 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <Rail
               canViewOrg={canViewOrg}
               isAdmin={isAdmin}
-              showGrants={canRequestGrants(user.orgRole)}
               teams={teams}
               userLabel={user.displayName ?? user.githubLogin ?? user.email ?? 'User'}
             />

@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
@@ -34,7 +35,7 @@ export default async function TeamRosterPage({
 
   // Audit write is fire-and-forget per P3-005: never throws, errors logged to stderr.
   void writeAuditLog({
-    action: AuditAction.EXPORT_TEAM,
+    action: AuditAction.VIEW_SESSION,
     actorUserId: user.id,
     targetTeamId: teamId,
   });
@@ -62,27 +63,24 @@ export default async function TeamRosterPage({
             ]}
           >
             {members.map((m) => {
-              // githubLogin is nullable (password-auth users); the member route is
-              // keyed on it, so no login means no link and no "@" line.
-              const name =
-                m.displayName ?? (m.githubLogin ? `@${m.githubLogin}` : 'Unknown member');
+              const label = personLabel(m);
               return (
                 <Row key={m.userId}>
                   <Cell>
                     <div className="flex items-center gap-3">
                       <div>
-                        {m.canViewStats && m.githubLogin ? (
+                        {m.canViewStats ? (
                           <Link
-                            href={teamHref(slug, 'member', m.githubLogin)}
+                            href={teamHref(slug, 'member', m.githubLogin ?? m.userId)}
                             className="font-medium text-text hover:text-text-2"
                           >
-                            {name}
+                            {label}
                           </Link>
                         ) : (
-                          <p className="font-medium text-text">{name}</p>
+                          <p className="font-medium text-text">{label}</p>
                         )}
-                        {m.displayName && m.githubLogin && (
-                          <p className="text-xs text-text-3">@{m.githubLogin}</p>
+                        {m.displayName && m.displayName !== label && (
+                          <p className="text-xs text-text-3">{m.displayName}</p>
                         )}
                       </div>
                     </div>

@@ -190,12 +190,16 @@ describe('ShareSessionButton', () => {
       grantee: 'ann@example.com',
       id: 'g',
       ownShare: true,
+      reason: null,
       userWide: false,
     };
     expect(shareNote(share)).toBe('5h left');
     expect(shareNote({ ...share, ownShare: false })).toBe('5h left · approved by an administrator');
     expect(shareNote({ ...share, ownShare: false, userWide: true })).toBe(
       '5h left · all your sessions · approved by an administrator',
+    );
+    expect(shareNote({ ...share, ownShare: false, reason: 'INC-1' })).toBe(
+      '5h left · approved by an administrator · reason: INC-1',
     );
   });
 });

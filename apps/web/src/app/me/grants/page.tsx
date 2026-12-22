@@ -1,200 +1,268 @@
-import { listOwnAccessGrants } from '@ai-agents-observability/queries/page-queries/me';
+import { personLabel } from '@ai-agents-observability/access';
+import {
+  getSharingOverview,
+  type SharingGrant,
+} from '@ai-agents-observability/queries/page-queries/me';
+import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
-import { ArrowRightIcon } from '@/components/icons';
-import { buttonClasses, Card, EmptyState, PageHeader } from '@/components/ui';
-import { fmtDate, fmtDateTime } from '@/lib/fmt';
-import { isGrantExpiringSoon } from '@/lib/grant-policy';
+import type { ReactNode } from 'react';
+import {
+  Badge,
+  type BadgeTone,
+  ButtonLink,
+  Card,
+  EmptyState,
+  PageHeader,
+  SectionHeader,
+} from '@/components/ui';
+import { currentUser, redirectToLogin } from '@/lib/auth';
+import { fmtDateTime } from '@/lib/fmt';
+import { type GrantStatus, grantStatus, isGrantExpiringSoon } from '@/lib/grant-policy';
+import { grantReason } from '@/lib/grant-text';
 import '@/lib/queries-config';
-import { requireGrantRequester } from '@/lib/roles';
+import { canRequestGrants, isOrgAdmin } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
 
-function grantStatus(g: {
-  expiresAt: Date | null;
-  grantedAt: Date | null;
-  revokedAt: Date | null;
-}): 'active' | 'expired' | 'pending' | 'revoked' {
-  if (g.revokedAt) {
-    return 'revoked';
-  }
-  if (!g.grantedAt) {
-    return 'pending';
-  }
-  if (g.expiresAt && g.expiresAt <= new Date()) {
-    return 'expired';
-  }
-  return 'active';
+const STATUS_TONE: Record<GrantStatus, BadgeTone> = {
+  active: 'good',
+  declined: 'crit',
+  expired: 'neutral',
+  pending: 'warn',
+  revoked: 'crit',
+};
+
+const LINK = 'text-accent underline underline-offset-2';
+
+function sessionText(g: SharingGrant): string {
+  const s = g.parties.session;
+  return s
+    ? [
+        `${fmtDateTime(s.startedAt)} UTC`,
+        agentDisplayName(s.agentType),
+        ...(s.repo ? [s.repo] : []),
+      ].join(' · ')
+    : 'a session that no longer exists';
 }
 
-const STATUS_STYLES = {
-  active: 'bg-good-soft text-good',
-  expired: 'bg-surface-2 text-text-3',
-  pending: 'bg-warn-soft text-warn',
-  revoked: 'bg-crit-soft text-crit',
-};
+/** When the access started and stopped, or will stop. */
+function period(g: SharingGrant): string {
+  if (!g.grantedAt) {
+    return `Asked for on ${fmtDateTime(g.requestedAt)} UTC`;
+  }
+  const from = `From ${fmtDateTime(g.grantedAt)} UTC`;
+  return g.revokedAt
+    ? `${from}, ended early on ${fmtDateTime(g.revokedAt)} UTC`
+    : `${from} until ${fmtDateTime(g.expiresAt)} UTC`;
+}
 
-type Grant = {
-  expiresAt: Date | null;
-  grantedAt: Date | null;
-  grantedByUserId: string | null;
-  id: string;
-  justification: string;
-  requestedAt: Date;
-  revokedAt: Date | null;
-  scope: string;
-  targetSessionId: string | null;
-  targetUserId: string | null;
-};
+function GrantCard({
+  children,
+  grant,
+  showStatus = true,
+  title,
+}: {
+  children?: ReactNode;
+  grant: SharingGrant;
+  showStatus?: boolean;
+  title: ReactNode;
+}) {
+  const status = grantStatus(grant);
+  return (
+    <Card className="text-sm" contentClassName="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        {showStatus && <Badge tone={STATUS_TONE[status]}>{status}</Badge>}
+        <span className="min-w-0 text-text [overflow-wrap:anywhere]">{title}</span>
+        {status === 'active' && isGrantExpiringSoon(grant.expiresAt) && (
+          <span className="rounded bg-warn-soft px-1.5 py-0.5 text-xs text-warn">
+            expiring soon
+          </span>
+        )}
+      </div>
+      <p className="text-xs text-text-2">{period(grant)}</p>
+      {children}
+    </Card>
+  );
+}
+
+function Section({
+  children,
+  description,
+  empty,
+  title,
+}: {
+  children: ReactNode[];
+  description: ReactNode;
+  empty: string;
+  title: string;
+}) {
+  return (
+    <section>
+      <SectionHeader>{title}</SectionHeader>
+      <p className="mb-3 text-sm text-text-2">{description}</p>
+      {children.length === 0 ? (
+        <EmptyState>{empty}</EmptyState>
+      ) : (
+        <div className="space-y-3">{children}</div>
+      )}
+    </section>
+  );
+}
+
+/** What a requester asked for. The owner is named only once an administrator approved it. */
+function requestTitle(g: SharingGrant): ReactNode {
+  const active = grantStatus(g) === 'active';
+  const owner = g.parties.owner ? personLabel(g.parties.owner) : null;
+  if (g.scope === 'USER_SESSIONS') {
+    const text = owner ? `All sessions of ${owner}` : 'All sessions of one person';
+    return active && owner ? (
+      <Link href={`/me/grants/${g.id}`} className={LINK}>
+        {text}
+      </Link>
+    ) : (
+      text
+    );
+  }
+  const text = owner
+    ? `Session of ${owner} · ${sessionText(g)}`
+    : `Session ${g.targetSessionId ?? 'unknown'}`;
+  return active && owner ? (
+    <Link href={`/org/sessions/${g.targetSessionId}`} className={LINK}>
+      {text}
+    </Link>
+  ) : (
+    text
+  );
+}
 
 export default async function GrantsPage() {
-  const { orgRole, user } = await requireGrantRequester();
-  const isAdmin = orgRole === 'ORG_ADMIN';
-
-  const rawGrants = await listOwnAccessGrants(user.id);
-
-  const grants: Grant[] = rawGrants.map((g: Grant & { scope: unknown }) => ({
-    expiresAt: g.expiresAt,
-    grantedAt: g.grantedAt,
-    grantedByUserId: g.grantedByUserId,
-    id: g.id,
-    justification: g.justification,
-    requestedAt: g.requestedAt,
-    revokedAt: g.revokedAt,
-    scope: g.scope as string,
-    targetSessionId: g.targetSessionId,
-    targetUserId: g.targetUserId,
-  }));
-
-  const active = grants.filter((g) => grantStatus(g) === 'active');
-  const pending = grants.filter((g) => grantStatus(g) === 'pending');
-  const past = grants.filter((g) => {
-    const s = grantStatus(g);
-    return s === 'expired' || s === 'revoked';
-  });
+  const user = await currentUser();
+  if (!user) {
+    return redirectToLogin();
+  }
+  const { accessToMyData, myRequests, sharedByMe, sharedWithMe } = await getSharingOverview(
+    user.id,
+  );
+  const canRequest = canRequestGrants(user.orgRole);
 
   return (
     <div className="space-y-8">
       <PageHeader
-        title="My access grants"
-        description={
-          <>
-            Time-boxed grants give you access to another user&apos;s sessions and transcripts.
-            {isAdmin
-              ? ' As org admin you also have standing access to all individual sessions.'
-              : ' Each grant must be approved by an org admin before it becomes active.'}
-          </>
-        }
-        action={
-          <Link href="/me/grants/new" className={buttonClasses('primary', 'sm')}>
-            Request grant
-          </Link>
-        }
+        title="Shared with me and access to my data"
+        description="Sessions other people let you open, and who can open yours."
+        {...(canRequest
+          ? {
+              action: (
+                <ButtonLink size="sm" href="/me/grants/new">
+                  Request access
+                </ButtonLink>
+              ),
+            }
+          : {})}
       />
 
-      {grants.length === 0 && (
-        <EmptyState
-          title="No access grants yet."
-          action={
-            <Link href="/me/grants/new" className={buttonClasses('primary', 'sm')}>
-              Request grant
-            </Link>
+      <Section
+        title="Shared with me"
+        description="Sessions a colleague shared with you, including the transcript."
+        empty="Nobody is sharing a session with you right now."
+      >
+        {sharedWithMe.map((g) => (
+          <GrantCard
+            key={g.id}
+            grant={g}
+            showStatus={false}
+            title={
+              <Link href={`/org/sessions/${g.targetSessionId}`} className={LINK}>
+                Session of {personLabel(g.parties.owner ?? {})} · {sessionText(g)}
+              </Link>
+            }
+          />
+        ))}
+      </Section>
+
+      {(canRequest || myRequests.length > 0) && (
+        <Section
+          title="Access I asked for"
+          description={
+            isOrgAdmin(user.orgRole)
+              ? 'As an org admin you can already open individual sessions. Another admin decides on your requests.'
+              : 'An org admin decides on each request. The person whose data it is can see access you were given.'
           }
+          empty="You have not asked for access yet."
         >
-          Request a grant to gain time-boxed access to a specific user&apos;s sessions or a single
-          session.
-        </EmptyState>
-      )}
-
-      {active.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-mono text-[10px] uppercase tracking-widest text-text-3">Active</h2>
-          {active.map((g) => (
-            <GrantCard key={g.id} grant={g} status="active" />
+          {myRequests.map((g) => (
+            <GrantCard key={g.id} grant={g} title={requestTitle(g)}>
+              <p className="text-xs text-text-3 [overflow-wrap:anywhere]">
+                Reason: {g.justification}
+              </p>
+            </GrantCard>
           ))}
-        </section>
+        </Section>
       )}
 
-      {pending.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-mono text-[10px] uppercase tracking-widest text-text-3">
-            Pending approval
-          </h2>
-          {pending.map((g) => (
-            <GrantCard key={g.id} grant={g} status="pending" />
-          ))}
-        </section>
-      )}
+      <Section
+        title="Shared by me"
+        description="Your sessions that colleagues can open. To stop sharing one, open it and use Share."
+        empty="You are not sharing any session."
+      >
+        {sharedByMe.map((g) => (
+          <GrantCard
+            key={g.id}
+            grant={g}
+            showStatus={false}
+            title={
+              <>
+                {personLabel(g.parties.requester ?? {})} can open{' '}
+                <Link href={`/me/sessions/${g.targetSessionId}`} className={LINK}>
+                  {sessionText(g)}
+                </Link>
+              </>
+            }
+          />
+        ))}
+      </Section>
 
-      {past.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-mono text-[10px] uppercase tracking-widest text-text-3">Past</h2>
-          {past.map((g) => (
-            <GrantCard key={g.id} grant={g} status={grantStatus(g)} />
-          ))}
-        </section>
-      )}
-    </div>
-  );
-}
-
-function GrantCard({
-  grant: g,
-  status,
-}: {
-  grant: Grant;
-  status: 'active' | 'expired' | 'pending' | 'revoked';
-}) {
-  const sessionLink =
-    status === 'active' && g.scope === 'SINGLE_SESSION' && g.targetSessionId
-      ? `/org/sessions/${g.targetSessionId}`
-      : null;
-
-  return (
-    <Card className="text-sm" contentClassName="space-y-2">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs">
-          <span className={`rounded px-1.5 py-0.5 font-medium ${STATUS_STYLES[status]}`}>
-            {status}
-          </span>
-          <span className="text-text-3">
-            · {g.scope === 'SINGLE_SESSION' ? 'single session' : 'all sessions of one user'}
-          </span>
-          <span className="text-text-3">· requested {fmtDate(new Date(g.requestedAt))}</span>
-        </div>
-        {sessionLink && (
-          <Link
-            href={sessionLink}
-            className="inline-flex items-center gap-1 text-xs text-accent hover:opacity-80 transition-opacity"
+      <Section
+        title="Access to my data"
+        description={
+          <>
+            Investigation access an org admin approved. You can see it here but not end it: ask the
+            admin who approved it. What was opened is in your{' '}
+            <Link href="/me/settings/audit" className={LINK}>
+              audit log
+            </Link>
+            .
+          </>
+        }
+        empty="Nobody has been given investigation access to your sessions."
+      >
+        {accessToMyData.map((g) => (
+          <GrantCard
+            key={g.id}
+            grant={g}
+            title={
+              <>
+                {personLabel(g.parties.requester ?? {})}:{' '}
+                {g.scope === 'USER_SESSIONS' ? (
+                  'all your sessions'
+                ) : (
+                  <Link href={`/me/sessions/${g.targetSessionId}`} className={LINK}>
+                    {sessionText(g)}
+                  </Link>
+                )}
+              </>
+            }
           >
-            View session <ArrowRightIcon />
-          </Link>
-        )}
-      </div>
-
-      <p className="text-text-2">{g.justification}</p>
-
-      <div className="text-xs text-text-3 font-mono">
-        {g.scope === 'SINGLE_SESSION'
-          ? g.targetSessionId
-            ? `session ${g.targetSessionId}`
-            : 'no session specified'
-          : g.targetUserId
-            ? `all sessions for user id ${g.targetUserId}`
-            : 'all sessions for unspecified user'}
-      </div>
-
-      {g.grantedAt && (
-        <div className="text-xs text-text-3">
-          Approved {fmtDateTime(new Date(g.grantedAt))} UTC
-          {g.expiresAt && ` · expires ${fmtDateTime(new Date(g.expiresAt))} UTC`}
-          {status === 'active' && isGrantExpiringSoon(g.expiresAt) && (
-            <span className="ml-2 rounded bg-warn-soft px-1.5 py-0.5 text-warn">expiring soon</span>
-          )}
-        </div>
-      )}
-      {g.revokedAt && (
-        <div className="text-xs text-crit">Revoked {fmtDateTime(new Date(g.revokedAt))} UTC</div>
-      )}
-    </Card>
+            <p className="text-xs text-text-3 [overflow-wrap:anywhere]">
+              Reason: {grantReason(g.justification)}
+            </p>
+            <p className="text-xs text-text-3">
+              Approved by{' '}
+              {g.parties.approver ? personLabel(g.parties.approver) : 'a deleted account'}
+            </p>
+          </GrantCard>
+        ))}
+      </Section>
+    </div>
   );
 }

@@ -37,6 +37,17 @@ describe('POST /api/me/delete', () => {
     expect(await res.json()).toEqual({ error: 'Promote another admin first.' });
   });
 
+  it('says so when a request is already pending', async () => {
+    mocks.requestAccountDeletion.mockResolvedValue({
+      code: 'conflict',
+      message: 'Already asked.',
+      ok: false,
+    });
+    const res = await post();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Already asked.' });
+  });
+
   it('still answers 401 when the actor is no longer active', async () => {
     mocks.requestAccountDeletion.mockResolvedValue({ code: 'forbidden', message: 'x', ok: false });
     expect((await post()).status).toBe(401);
