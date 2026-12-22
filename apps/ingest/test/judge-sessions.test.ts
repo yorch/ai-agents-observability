@@ -554,7 +554,6 @@ describe('rationale lifecycle', () => {
       s3 as unknown as S3Client,
       'transcripts',
       [OWN_SESSION],
-      { clearRefs: true },
     );
 
     expect(purged).toBe(1);
@@ -562,18 +561,20 @@ describe('rationale lifecycle', () => {
     expect(db._cleared).toHaveLength(1);
   });
 
-  it('leaves the score rows alone on the deletion path, which removes them anyway', async () => {
-    const db = makeRationaleDb([`judge-rationales/${OWN_SESSION}/v1.json`]);
-    const s3 = { send: vi.fn(async () => ({})) };
+  it('keeps the pointer of a rationale S3 failed to delete', async () => {
+    const key = `judge-rationales/${OWN_SESSION}/v1.json`;
+    const db = makeRationaleDb([key]);
+    // DeleteObjects reports per-key failures inside a successful response.
+    const s3 = { send: vi.fn(async () => ({ Errors: [{ Code: 'AccessDenied', Key: key }] })) };
 
-    await purgeJudgeRationales(
+    const purged = await purgeJudgeRationales(
       db as unknown as Parameters<typeof purgeJudgeRationales>[0],
       s3 as unknown as S3Client,
       'transcripts',
       [OWN_SESSION],
-      { clearRefs: false },
     );
 
+    expect(purged).toBe(0);
     expect(db._cleared).toEqual([]);
   });
 

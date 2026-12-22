@@ -70,20 +70,31 @@ export async function runRefreshCaggs(
   logger?: Logger,
   now: Date = new Date(),
 ): Promise<void> {
-  await withJobRun(db, 'refresh-caggs', logger, async () => {
-    const end = startOfUtcDay(now).toISOString();
+  await withJobRun(db, 'refresh-caggs', logger, () => refreshCaggs(db, logger, now));
+}
 
-    for (const cagg of REFRESHED_CAGGS) {
-      const startedAt = Date.now();
-      // Interpolated, not parameterized: `cagg` is a compile-time constant from
-      // REFRESHED_CAGGS and `end` is an ISO string off a Date, so neither is
-      // user input. `refresh_continuous_aggregate` also cannot run inside the
-      // implicit transaction a parameterized statement would imply.
-      await db.$executeRawUnsafe(`CALL refresh_continuous_aggregate('${cagg}', NULL, '${end}')`);
-      logger?.info(
-        { cagg, durationMs: Date.now() - startedAt, through: end },
-        'refresh-caggs: refreshed continuous aggregate',
-      );
-    }
-  });
+/**
+ * The refresh itself, without the job wrapper. `run-deletions` calls it too: the
+ * aggregates are keyed by user_id, so an erased user stays in them until a refresh, and
+ * the policy never revisits anything older than 32 days.
+ */
+export async function refreshCaggs(
+  db: Pick<RefreshCaggsDb, '$executeRawUnsafe'>,
+  logger?: Logger,
+  now: Date = new Date(),
+): Promise<void> {
+  const end = startOfUtcDay(now).toISOString();
+
+  for (const cagg of REFRESHED_CAGGS) {
+    const startedAt = Date.now();
+    // Interpolated, not parameterized: `cagg` is a compile-time constant from
+    // REFRESHED_CAGGS and `end` is an ISO string off a Date, so neither is
+    // user input. `refresh_continuous_aggregate` also cannot run inside the
+    // implicit transaction a parameterized statement would imply.
+    await db.$executeRawUnsafe(`CALL refresh_continuous_aggregate('${cagg}', NULL, '${end}')`);
+    logger?.info(
+      { cagg, durationMs: Date.now() - startedAt, through: end },
+      'refresh-caggs: refreshed continuous aggregate',
+    );
+  }
 }

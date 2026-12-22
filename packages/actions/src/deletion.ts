@@ -1,13 +1,15 @@
 import { auditInTx } from '@ai-agents-observability/access';
 
 import type { ActionCtx } from './ctx';
-import { type ActionOutcome, actionOk } from './errors';
-import { inTransaction, lockActor } from './roles';
+import { type ActionOutcome, actionFail, actionOk } from './errors';
+import { inTransaction, lockActiveAdmins, lockActor, wouldOrphanAdmins } from './roles';
 
 /**
  * Queue erasure of the actor's own data (executed later by the ingest
- * `run-deletions` job). Any active user may do this; the request row and its
- * audit row commit together.
+ * `run-deletions` job). Any active user may do this, except the last active org
+ * admin: nobody could then grant the role again. The job checks once more, since
+ * other admins can leave while the request waits. The request row and its audit
+ * row commit together.
  */
 export async function requestAccountDeletion(
   ctx: ActionCtx,
@@ -15,7 +17,15 @@ export async function requestAccountDeletion(
 ): Promise<ActionOutcome<{ queued: true }>> {
   const reason = typeof input.reason === 'string' ? input.reason : 'user_requested';
   return inTransaction(ctx, async (tx) => {
-    await lockActor(tx, ctx, 'any');
+    // Admins first, then the actor: the lock order setOrgRole uses.
+    const admins = await lockActiveAdmins(tx);
+    const role = await lockActor(tx, ctx, 'any');
+    if (role === 'ORG_ADMIN' && wouldOrphanAdmins(admins, ctx.actor.userId)) {
+      return actionFail(
+        'last_admin',
+        "You're the last org admin. Promote another admin first, then delete your account.",
+      );
+    }
     await tx.deletionRequest.create({ data: { reason, userId: ctx.actor.userId } });
     await auditInTx(
       tx,

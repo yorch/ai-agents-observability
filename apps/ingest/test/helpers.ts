@@ -78,3 +78,49 @@ export function makeTestConfig(): Config {
     transcript_retention_days: 365,
   };
 }
+
+/** An in-memory object store behind the S3 client surface ingest uses. */
+export function makeMemoryS3() {
+  const objects = new Map<string, { body: Uint8Array; lastModified: Date }>();
+  /** Keys whose deletion fails the way S3 reports it: a 200 with an `Errors` entry. */
+  const undeletable = new Set<string>();
+  const remove = (key: string) => {
+    if (undeletable.has(key)) {
+      return [{ Code: 'AccessDenied', Key: key }];
+    }
+    objects.delete(key);
+    return [];
+  };
+  const send = async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+    const input = cmd.input as {
+      Body?: Uint8Array;
+      Delete?: { Objects: { Key: string }[] };
+      Key?: string;
+      Prefix?: string;
+    };
+    const key = input.Key ?? '';
+    switch (cmd.constructor.name) {
+      case 'PutObjectCommand':
+        objects.set(key, { body: input.Body ?? new Uint8Array(), lastModified: new Date() });
+        return {};
+      case 'GetObjectCommand': {
+        const text = new TextDecoder().decode(objects.get(key)?.body);
+        return { Body: { transformToString: async () => text } };
+      }
+      case 'ListObjectsV2Command':
+        return {
+          Contents: [...objects]
+            .filter(([k]) => k.startsWith(input.Prefix ?? ''))
+            .map(([Key, o]) => ({ Key, LastModified: o.lastModified })),
+        };
+      case 'DeleteObjectCommand':
+        remove(key);
+        return {};
+      case 'DeleteObjectsCommand':
+        return { Errors: (input.Delete?.Objects ?? []).flatMap((o) => remove(o.Key)) };
+      default:
+        throw new Error(`makeMemoryS3: unexpected ${cmd.constructor.name}`);
+    }
+  };
+  return { client: { send } as unknown as S3Client, objects, undeletable };
+}
