@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { selectAdapter } from '.';
 import { conformanceErrors } from './conformance';
+import { loadModule } from './module-fixture';
 import { piAdapter } from './pi';
 
 // Pi session ids are UUIDs natively — the one adapter where deriving a new id
@@ -212,5 +213,81 @@ describe('pi adapter', () => {
     expect(snippet).toContain("'hook', kind, '--agent', 'pi'");
     // The handler must not return a blocking verdict — pi.on('tool_call') can deny.
     expect(snippet).toContain('never blocks a tool');
+  });
+});
+
+// Pi and omp hand every handler the session through `ctx.sessionManager`'s methods, and a
+// turn's usage on `turn_end`'s message.
+describe.each([
+  ['pi', piAdapter],
+  ['omp', selectAdapter('omp')],
+] as const)('%s extension', (_name, adapter) => {
+  type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+  const ID = '0190abcd-1111-7000-8000-00000000000a';
+  const ctx = {
+    cwd: '/home/dev/proj',
+    sessionManager: { getSessionFile: () => '/s/x.jsonl', getSessionId: () => ID },
+  };
+
+  async function load(bin?: string) {
+    const extension = await loadModule(adapter, bin);
+    const handlers = new Map<string, Handler>();
+    extension.module.default({ on: (name: string, h: Handler) => handlers.set(name, h) });
+    return { extension, handlers };
+  }
+
+  it('forwards the session, usage and tool outcome', async () => {
+    const { extension, handlers } = await load();
+    try {
+      await handlers.get('turn_end')?.(
+        {
+          message: {
+            model: 'claude-sonnet-4-5-20250929',
+            role: 'assistant',
+            usage: { cacheRead: 5, cacheWrite: 0, input: 100, output: 20 },
+          },
+          type: 'turn_end',
+        },
+        ctx,
+      );
+      await handlers.get('tool_result')?.(
+        {
+          content: [{ text: 'boom', type: 'text' }],
+          input: { command: 'make' },
+          isError: true,
+          toolName: 'bash',
+          type: 'tool_result',
+        },
+        ctx,
+      );
+      const events = (await extension.calls(2)).map((c) => adapter.mapPayload(c.kind, c.payload));
+      expect(events).toHaveLength(2);
+      for (const e of events) {
+        expect(conformanceErrors(e)).toEqual([]);
+        expect(e.session_id).toBe(ID);
+        expect(JSON.stringify(e)).not.toContain('boom');
+      }
+      expect(events.find((e) => e.event_type === 'Stop')?.llm).toMatchObject({
+        cache_read_tokens: 5,
+        input_tokens: 100,
+        model: 'claude-sonnet-4-5-20250929',
+        output_tokens: 20,
+      });
+      const tool = events.find((e) => e.event_type === 'PostToolUse')?.tool;
+      expect(tool?.exit_status).toBe(1);
+      expect(tool?.output_bytes).toBeGreaterThan(0);
+    } finally {
+      extension.cleanup();
+    }
+  });
+
+  it('survives a missing binary', async () => {
+    const { extension, handlers } = await load('/nonexistent/aiot');
+    try {
+      await handlers.get('session_start')?.({ type: 'session_start' }, ctx);
+      await Bun.sleep(50); // an unhandled spawn error would fail the run here
+    } finally {
+      extension.cleanup();
+    }
   });
 });

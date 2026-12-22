@@ -330,18 +330,40 @@ describe('omp auto-wire', () => {
   });
 
   it('writes a TypeScript hook module', () => {
-    mkdir('.omp/agent/hooks');
+    mkdir('.omp/agent/extensions');
     const result = cfg().apply?.(BIN);
     expect(result).toBeTruthy();
-    expect(exists('.omp/agent/hooks/telemetry.ts')).toBe(true);
+    expect(exists('.omp/agent/extensions/telemetry.ts')).toBe(true);
   });
 
   it('removes the hook module on uninstall', () => {
-    mkdir('.omp/agent/hooks');
+    mkdir('.omp/agent/extensions');
     cfg().apply?.(BIN);
-    expect(exists('.omp/agent/hooks/telemetry.ts')).toBe(true);
+    expect(exists('.omp/agent/extensions/telemetry.ts')).toBe(true);
     cfg().remove?.();
-    expect(exists('.omp/agent/hooks/telemetry.ts')).toBe(false);
+    expect(exists('.omp/agent/extensions/telemetry.ts')).toBe(false);
+  });
+});
+
+describe('omp config root and old module', () => {
+  const cfg = () => cfgFor('omp');
+
+  it('wires ~/.oh-omp when that is the only config root', () => {
+    mkdir('.oh-omp');
+    cfg().apply?.(BIN);
+    expect(exists('.oh-omp/agent/extensions/telemetry.ts')).toBe(true);
+    expect(exists('.omp')).toBe(false);
+  });
+
+  it('removes our module from agent/hooks, where omp never loaded it, but not a foreign one', () => {
+    mkdir('.omp/agent/hooks');
+    const old = join(tmpHome, '.omp/agent/hooks/telemetry.ts');
+    writeFileSync(old, 'export default () => {}; // mine');
+    cfg().apply?.(BIN);
+    expect(existsSync(old)).toBe(true);
+    writeFileSync(old, "spawn(bin, ['hook', kind, '--agent', 'omp'])");
+    cfg().apply?.(BIN);
+    expect(existsSync(old)).toBe(false);
   });
 });
 

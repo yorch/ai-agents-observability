@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -14,9 +14,11 @@ import { createPiFamilyAdapter, renderExtensionSnippet } from './pi-family';
 
 // OMP (oh-my-pi) adapter (P12-008). OMP is a fork of Pi that went the opposite
 // direction — subagents, plan mode, LSP/DAP, a Rust core with a TypeScript
-// extension layer — but its hooks are Pi's: ES modules receiving a `HookAPI`
-// object, not stdin JSON. So it shares Pi's implementation (pi-family.ts) and
-// differs only in where things live.
+// extension layer — but its extensions are Pi's: ES modules receiving an API
+// object, not stdin JSON. They are auto-loaded from `<config>/agent/extensions/`; a
+// module directly under `agent/hooks/` is not loaded at all (checked against 19.8).
+// So it shares Pi's implementation (pi-family.ts) and differs only in where things
+// live.
 //
 // Three OMP-specific traps, all handled here:
 //
@@ -78,33 +80,39 @@ function renderSnippet(bin: string): string {
       `// "${bin} hook <kind> --agent omp" there instead. We ship the native module`,
       '// because it needs no third-party package to keep working.',
     ],
-    header: '// ~/.omp/agent/hooks/telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)',
+    header: '// ~/.omp/agent/extensions/telemetry.ts   (or ~/.oh-omp/agent/extensions/)',
     paramName: 'omp',
-    sessionFileExpr: 'ctx?.session?.path ?? undefined',
-    sessionIdExpr: 'ctx?.session?.id ?? event?.sessionId',
   });
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
 
+/** The config root to wire: `~/.oh-omp` only for a machine that has just that one. */
 function ompHome(): string {
-  return process.env.OMP_HOME ?? join(homeDir(), '.omp');
-}
-
-function ompHooksDir(): string {
-  return join(ompHome(), 'agent', 'hooks');
+  if (process.env.OMP_HOME) {
+    return process.env.OMP_HOME;
+  }
+  const homes = OMP_HOME_CANDIDATES.map((name) => join(homeDir(), name));
+  return homes.find((home) => dirExists(home)) ?? join(homeDir(), '.omp');
 }
 
 function ompPluginFile(): string {
-  return join(ompHooksDir(), 'telemetry.ts');
+  return join(ompHome(), 'agent', 'extensions', 'telemetry.ts');
+}
+
+/** Remove the module older versions wrote to `agent/hooks/`, where omp never loaded it. */
+function removeLegacyModule(): boolean {
+  const file = join(ompHome(), 'agent', 'hooks', 'telemetry.ts');
+  if (!existsSync(file) || !readFileSync(file, 'utf8').includes("'--agent', 'omp'")) {
+    return false; // not there, or not ours
+  }
+  rmSync(file, { force: true });
+  removeBackup(file);
+  return true;
 }
 
 function detectOmp(): boolean {
-  // Check both documented config roots.
-  if (dirExists(ompHome())) {
-    return true;
-  }
-  return dirExists(join(homeDir(), '.oh-omp'));
+  return dirExists(ompHome());
 }
 
 function applyOmp(bin: string): string | null {
@@ -112,6 +120,7 @@ function applyOmp(bin: string): string | null {
   try {
     createBackupIfAbsent(pluginFile);
     writeTextFile(pluginFile, renderSnippet(bin));
+    removeLegacyModule();
     return `wrote ${pluginFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring omp: ${(err as Error).message}\n`);
@@ -127,9 +136,10 @@ function removeOmp(): RemoveOutcome {
       rmSync(pluginFile, { force: true });
     }
     removeBackup(pluginFile);
-    return existed ? 'removed' : 'unchanged';
+    const legacy = removeLegacyModule();
+    return existed || legacy ? 'removed' : 'unchanged';
   } catch (err) {
-    process.stderr.write(`Error removing omp hook module: ${(err as Error).message}\n`);
+    process.stderr.write(`Error removing omp extension: ${(err as Error).message}\n`);
     return 'failed';
   }
 }
@@ -142,7 +152,7 @@ export const ompAdapter: HookAdapter = createPiFamilyAdapter({
     detect: detectOmp,
     remove: removeOmp,
     renderSnippet,
-    settingsHint: 'Add an OMP hook module (~/.omp/agent/hooks/telemetry.ts):',
+    settingsHint: 'Add an OMP extension (~/.omp/agent/extensions/telemetry.ts):',
   },
   sessionRoots,
 });

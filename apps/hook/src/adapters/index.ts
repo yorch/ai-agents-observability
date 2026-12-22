@@ -1,4 +1,5 @@
 import type { Event } from '@ai-agents-observability/schemas';
+import { log } from '../lib/log';
 
 import { claudeCodeAdapter } from './claude-code';
 import { codexAdapter } from './codex';
@@ -127,5 +128,11 @@ export const DEFAULT_ADAPTER = 'claude-code';
  */
 export function selectAdapter(agent: string = DEFAULT_ADAPTER): HookAdapter {
   const key = agent.toLowerCase().replaceAll('_', '-');
-  return ADAPTERS[key] ?? claudeCodeAdapter;
+  const adapter = ADAPTERS[key];
+  if (!adapter) {
+    // Never an error (a hook always exits 0), but a typo in a hook command would
+    // otherwise file another agent's events under Claude Code without a trace.
+    log('warn', 'hook.unknown_agent', { agent, using: DEFAULT_ADAPTER });
+  }
+  return adapter ?? claudeCodeAdapter;
 }

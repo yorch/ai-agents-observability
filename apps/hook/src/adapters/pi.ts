@@ -51,8 +51,6 @@ function renderSnippet(bin: string): string {
     bin,
     header: '// ~/.pi/agent/extensions/telemetry.ts  (or .pi/extensions/telemetry.ts)',
     paramName: 'pi',
-    sessionFileExpr: 'ctx?.sessionManager?.path ?? undefined',
-    sessionIdExpr: 'ctx?.sessionManager?.sessionId ?? event?.sessionId',
   });
 }
 

@@ -30,7 +30,7 @@ const AGENT_INFO: {
   },
   { configPath: '~/.copilot/hooks/', flag: 'copilot', importable: false, type: 'COPILOT' },
   { configPath: '~/.pi/agent/extensions/', flag: 'pi', importable: true, type: 'PI' },
-  { configPath: '~/.omp/agent/hooks/', flag: 'omp', importable: true, type: 'OMP' },
+  { configPath: '~/.omp/agent/extensions/', flag: 'omp', importable: true, type: 'OMP' },
   {
     configPath: '~/.config/opencode/plugin/',
     flag: 'opencode',
