@@ -202,7 +202,7 @@ file you didn't think of.
 this app that reads `process.env`, and it's Zod-validated. Missing config kills the
 process at boot. Don't reach for `process.env` in a handler.
 
-The object store is **not** checked at boot. `/readyz` runs `HeadBucketCommand` on every
+The object store is **not** checked at boot. `/readyz` runs `HeadBucketCommand` (3 s limit) on every
 call, so a wrong bucket or credential shows up as an unready container, not a crash.
 
 Optional subsystems stay optional by *config presence*, not by flag — the SMTP alert
