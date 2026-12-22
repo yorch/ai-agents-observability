@@ -284,8 +284,9 @@ What this costs, stated plainly:
   logged out never turns into data loss. Connection errors (refused, DNS,
   unreachable), a 502/503/504 from a proxy, and an answer that is not from ingest
   (a login redirect, a captive portal) never count toward a row's 10-attempt cap;
-  a timeout or a 500 counts only when ingest's `/health` answers, i.e. when the
-  batch, not the network, is the likely culprit. The reason shows as
+  a timeout or a 500 counts only when ingest's `/health` answers and its `/readyz`,
+  where reachable, does not report Postgres down, i.e. when the batch, not an
+  outage, is the likely culprit. The reason shows as
   `last error` in `aiot status`.
 - **Late-delivered events can miss PR linking.** Enrichment (branch, PR number,
   CI/review state) is resolved on the first delivery attempt and then stored with

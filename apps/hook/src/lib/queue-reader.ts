@@ -15,7 +15,7 @@ export type QueueRow = {
 
 /**
  * Max server rejections (a 4xx other than 401/404/405/429) before a row is abandoned
- * (dropped) by the flusher, plus 500s and request timeouts when /health shows the
+ * (dropped) by the flusher, plus 500s and request timeouts when /health (and /readyz) show the
  * server is up (so the batch itself is the problem). Connection errors, timeouts with
  * the server unreachable, 502/503/504, 404/405, 429s and answers that are not from
  * ingest never count — see the flusher loop — so an outage cannot burn this budget.

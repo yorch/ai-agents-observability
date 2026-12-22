@@ -458,8 +458,12 @@ Each one is here because the obvious version of it is wrong.
   mode makes every deferred row and marker due at once, so the recovered drainer delivers
   the backlog in the same pass; a pass that was merely idle resets nothing. Only a response that
   can blame the payload counts toward `MAX_ATTEMPTS` (`lib/ingest.ts`): a 4xx other than
-  401/404/405/429, or a 500 or timeout while `/health` answers. 502/503/504 are a proxy in
-  front of a dead ingest and cost nothing, like a refused connection. **A 2xx is "delivered"
+  401/404/405/429, or a 500 or timeout while `/health` answers and `/readyz` does not say
+  `checks.postgres` is down. 502/503/504 are a proxy in front of a dead ingest, or ingest
+  without its database, and cost nothing, like a refused connection. Ingest answers 503 for a
+  Postgres outage itself; `/readyz` is for one that is not upgraded yet (it answered 500 to
+  everything, and `/health` makes no database call). A server or proxy without `/readyz`
+  gives no verdict, and then `/health` decides alone: production proxies do not expose it. **A 2xx is "delivered"
   only with ingest's JSON body**, and every request uses `redirect: 'manual'`: a login page's
   200 used to delete the rows. A drainer prunes 7-day-old rows only while it has a usable
   token, like the resident flusher.
