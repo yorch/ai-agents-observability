@@ -52,6 +52,7 @@ logs/
 
 # ── Testing & coverage ──────────────────────────────────────────
 coverage/
+/e2e/results/
 
 # ── Project-specific ────────────────────────────────────────────
 bun.lockb

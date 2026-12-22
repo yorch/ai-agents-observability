@@ -28,6 +28,7 @@ This is a **bun + Turbo** monorepo. All commands run from the repo root.
 bun run build              # turbo run build
 bun run typecheck          # turbo run typecheck
 bun run test               # turbo run test
+bun run test:e2e           # a few real-browser tests (not part of `test`); needs DATABASE_URL, see e2e/README.md
 bun run check              # biome check + the source-encoding gate
 bun run format             # biome format --write .
 bun run clean              # remove build artifacts + tool caches; --dry-run to preview
@@ -83,7 +84,7 @@ that decides whether a diff renders. A genuinely binary asset is allowed by addi
 its extension to `BINARY_EXTENSIONS` in that script — an exemption argued in a
 diff, like `run-kind-exempt`.
 
-**CI is weaker than this gate — that is deliberate, and it is on you.** `.github/workflows/ci.yml` runs typecheck, lint, and test, but **not `bun run build`**. A build break passes CI. Run all four locally.
+**CI is weaker than this gate — that is deliberate, and it is on you.** `.github/workflows/ci.yml` runs typecheck, lint, test and the browser tests, but **not `bun run build`** (only `apps/web` is built, for the browser tests). Another build break passes CI. Run all four locally.
 
 **One idiom for workspace commands.** Use `bun run --cwd <path> <script>` (e.g. `bun run --cwd apps/web typecheck`). `bun --filter '@ai-agents-observability/web' <script>` also works and appears in `README.md`; prefer `--cwd` in new docs and scripts so there is one form to learn.
 
