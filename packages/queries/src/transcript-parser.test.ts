@@ -160,6 +160,20 @@ describe('Claude Code user lines', () => {
 });
 
 describe('computeStats', () => {
+  it('counts the usage of a message once, however many lines it takes', () => {
+    const line = (id: string, output: number) => ({
+      message: {
+        content: [{ text: 'x', type: 'text' }],
+        id,
+        usage: { cache_read_input_tokens: 5, input_tokens: 1, output_tokens: output },
+      },
+      type: 'assistant',
+    });
+    const lines = read([line('m1', 100), line('m1', 100), line('m1', 120), line('m2', 7)]);
+    expect(computeStats(lines).outputTokens).toBe(127);
+    expect(lines[1]).not.toHaveProperty('usage');
+  });
+
   it('counts array-content prompts as user turns', () => {
     const parser = createTranscriptParser();
     const lines = [
