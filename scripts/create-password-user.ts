@@ -22,10 +22,13 @@ import { hashPassword } from '@ai-agents-observability/auth/password';
 import {
   createClient,
   findUserForLogin,
+  lockActiveAdmins,
   normalizeEmail,
   type OrgRole,
   type PrismaClient,
+  stayingAdmins,
   type User,
+  wouldOrphanAdmins,
 } from '@ai-agents-observability/db';
 import { z } from 'zod';
 
@@ -126,12 +129,16 @@ async function findByGitHubLogin(db: PrismaClient, login: string): Promise<User>
 /** Sets the role and records it, without ever leaving the install with no org admin. */
 async function setRole(db: PrismaClient, user: User, role: OrgRole): Promise<void> {
   await db.$transaction(async (tx) => {
-    // Same lock and rule as setOrgRole in packages/actions, which needs a signed-in admin.
-    const admins = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM users WHERE org_role = 'ORG_ADMIN' AND deactivated_at IS NULL
-      ORDER BY id FOR NO KEY UPDATE`;
-    if (role !== 'ORG_ADMIN' && admins.length === 1 && admins[0]?.id === user.id) {
-      throw new Refused('This is the last org admin. Make someone else org admin first.');
+    // setOrgRole in packages/actions does the same, but needs a signed-in admin.
+    const admins = await lockActiveAdmins(tx);
+    if (role !== 'ORG_ADMIN' && admins.some((a) => a.id === user.id)) {
+      if (wouldOrphanAdmins(await stayingAdmins(tx, admins), user.id)) {
+        throw new Refused(
+          admins.length > 1
+            ? 'Every other org admin has asked for their account to be deleted. Make someone else org admin first.'
+            : 'This is the last org admin. Make someone else org admin first.',
+        );
+      }
     }
     await tx.user.update({ data: { orgRole: role }, where: { id: user.id } });
     await tx.auditLog.create({

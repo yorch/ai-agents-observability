@@ -1,8 +1,9 @@
 import { auditInTx } from '@ai-agents-observability/access';
+import { lockActiveAdmins, stayingAdmins, wouldOrphanAdmins } from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
-import { inTransaction, liveTx, lockActiveAdmins, lockActor, wouldOrphanAdmins } from './roles';
+import { inTransaction, liveTx, lockActor } from './roles';
 
 /**
  * Queue erasure of the actor's own data (executed later by the ingest
@@ -23,19 +24,13 @@ export async function requestAccountDeletion(
     // admins cannot both miss the other's request.
     const admins = await lockActiveAdmins(tx);
     const role = await lockActor(tx, ctx, 'any');
-    const pending = await tx.deletionRequest.findMany({
-      select: { userId: true },
-      where: { processedAt: null, userId: { in: [userId, ...admins.map((a) => a.id)] } },
-    });
-    const leaving = new Set(pending.map((r) => r.userId));
-    if (leaving.has(userId)) {
+    if ((await tx.deletionRequest.count({ where: { processedAt: null, userId } })) > 0) {
       return actionFail('conflict', 'You have already asked for your data to be deleted.');
     }
-    const staying = admins.filter((a) => !leaving.has(a.id));
-    if (role === 'ORG_ADMIN' && wouldOrphanAdmins(staying, userId)) {
+    if (role === 'ORG_ADMIN' && wouldOrphanAdmins(await stayingAdmins(tx, admins), userId)) {
       return actionFail(
         'last_admin',
-        leaving.size > 0
+        admins.length > 1
           ? 'Every other org admin has also asked to be deleted. Promote another admin first, then delete your account.'
           : "You're the last org admin. Promote another admin first, then delete your account.",
       );

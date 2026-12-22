@@ -79,6 +79,27 @@ describe.skipIf(process.env.RUN_DB_TESTS !== '1' || !url)('against Postgres', ()
     expect((await find()).passwordHash).toBe(before.passwordHash);
   });
 
+  it('does not count an admin who asked to be deleted as another admin', async () => {
+    await db.user.update({ data: { orgRole: 'ORG_ADMIN' }, where: { email } });
+    const leaver = await db.user.create({
+      data: { deletionRequests: { create: {} }, email: `leaver@${domain}`, orgRole: 'ORG_ADMIN' },
+    });
+    const others = await db.user.count({
+      where: {
+        deactivatedAt: null,
+        email: { not: { endsWith: domain } },
+        orgRole: 'ORG_ADMIN',
+      },
+    });
+    const r = run(['--email', email, '--role', 'member'], { db: url });
+    if (others === 0) {
+      expect(r.stderr).toContain('asked for their account to be deleted');
+      expect((await find()).orgRole).toBe('ORG_ADMIN');
+    }
+    await db.deletionRequest.deleteMany({ where: { userId: leaver.id } });
+    await db.user.delete({ where: { id: leaver.id } });
+  });
+
   it('gives a role to someone who signed in with GitHub', async () => {
     expect(run(['--github-login', login, '--role', 'org-admin'], { db: url }).stderr).toContain(
       'Sign in to the dashboard with GitHub once',

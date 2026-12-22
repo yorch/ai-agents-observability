@@ -7,6 +7,7 @@ export { expiredTranscriptsSql } from './expired-transcripts';
 export type * from './generated/client/client';
 export * from './generated/client/enums';
 export { getJiraProjectAllowlist, resetJiraProjectAllowlistCache } from './jira-projects';
+export { lockActiveAdmins, stayingAdmins, wouldOrphanAdmins } from './org-admins';
 export { buildPoolConfig, type ClientOptions } from './pool-config';
 export {
   computePRRollup,

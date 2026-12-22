@@ -73,6 +73,9 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
       }),
     },
     deletionRequest: {
+      count: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        (opts.leaving ?? []).includes(where.userId) ? 1 : 0,
+      ),
       create: vi.fn(async () => ({})),
       deleteMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })),
       findMany: vi.fn(async () => (opts.leaving ?? []).map((userId) => ({ userId }))),
@@ -431,6 +434,19 @@ describe('setOrgRole', () => {
   it('allows demoting another admin while one remains', async () => {
     const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }], target: { orgRole: 'ORG_ADMIN' } });
     expect(await setOrgRole(h.ctx, { role: 'MEMBER', userId: OTHER })).toMatchObject({ ok: true });
+  });
+
+  it('does not count an admin who asked to be deleted as remaining', async () => {
+    const h = harness({
+      admins: [{ id: ACTOR }, { id: OTHER }],
+      leaving: [ACTOR],
+      target: { orgRole: 'ORG_ADMIN' },
+    });
+    expect(await setOrgRole(h.ctx, { role: 'MEMBER', userId: OTHER })).toMatchObject({
+      code: 'last_admin',
+      message: expect.stringContaining('asked for their account to be deleted'),
+    });
+    expect(h.tx.user.update).not.toHaveBeenCalled();
   });
 
   it('honours the mcp policy: no ORG_ADMIN promotion, no changing an admin', async () => {
