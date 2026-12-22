@@ -1,6 +1,8 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,12 +18,13 @@ import { newSessionId } from './lib/e2e-harness';
 import { readMode, writeMode } from './lib/lease';
 import { openQueue } from './lib/queue';
 import { openQueueReader, queueFileId } from './lib/queue-reader';
-import { corruptQueueFiles, recoverQueue } from './lib/queue-recovery';
+import { corruptQueueFiles, recoverQueue, recoveryLockPath } from './lib/queue-recovery';
 
 // What used to be lost without a trace: payloads over the stdin cap, unusable stdin, and
 // everything behind a damaged queue.db. Real `aiot` processes, except where noted.
 
 const CLI = join(import.meta.dir, 'cli.ts');
+const RECOVERY = join(import.meta.dir, 'lib', 'queue-recovery.ts');
 const PATHS = join(import.meta.dir, 'lib', 'paths.ts');
 
 let home: string;
@@ -208,6 +211,80 @@ describe('a damaged queue.db', () => {
     expect(corruptQueueFiles()).toEqual([]);
   });
 
+  it('survives many hooks meeting it at once: one recovery, no event lost', async () => {
+    const HOOKS = 12;
+    writeFileSync(db(), GARBAGE);
+    // No service files under HOME, so the mode is inferred as on-demand.
+    const runs = await Promise.all(
+      Array.from({ length: HOOKS }, () => aiot(['hook', 'post-tool-use'], toolUse())),
+    );
+    expect(runs.map((r) => r.code)).toEqual(Array(HOOKS).fill(0));
+    expect(corruptQueueFiles()).toHaveLength(1);
+    // Every event is queued, or (a CPU-starved box) counted as dropped; never just gone.
+    const counted = drops().match(/\t1\n/g)?.length ?? 0;
+    expect(depth() + counted).toBe(HOOKS);
+    expect(drops().match(/\t\+\n/g)).toHaveLength(1);
+    const reader = openQueueReader(db());
+    expect(readMode(reader.db)).toBe('on-demand');
+    reader.close();
+  }, 30_000);
+
+  it('processes that saw the same damaged file replace it once, keeping the mode', async () => {
+    const PROCS = 6;
+    // Each child says it is ready, then all start on the same signal.
+    const code = `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { recoverQueue } from ${JSON.stringify(RECOVERY)};
+      const { DB, GO, READY, SEEN } = process.env;
+      writeFileSync(READY, '');
+      while (!existsSync(GO)) {}
+      recoverQueue(DB, SEEN);`;
+    for (let round = 1; round <= 4; round++) {
+      const old = openQueueReader(db());
+      writeMode(old.db, 'on-demand');
+      old.close();
+      const ready = Array.from({ length: PROCS }, (_, i) => join(home, `ready-${round}-${i}`));
+      const go = join(home, `go-${round}`);
+      const procs = ready.map((READY) =>
+        Bun.spawn([process.execPath, '-e', code], {
+          env: {
+            ...process.env,
+            AIOT_HOME: home,
+            DB: db(),
+            GO: go,
+            HOME: home,
+            READY,
+            SEEN: String(queueFileId(db())),
+          },
+        }),
+      );
+      while (!ready.every((f) => existsSync(f))) {
+        await Bun.sleep(5);
+      }
+      writeFileSync(go, '');
+      expect(await Promise.all(procs.map((p) => p.exited))).toEqual(Array(PROCS).fill(0));
+      expect(corruptQueueFiles().filter((f) => /\d$/.test(f))).toHaveLength(round);
+      const reader = openQueueReader(db());
+      expect(readMode(reader.db)).toBe('on-demand');
+      reader.close();
+    }
+  }, 30_000);
+
+  it('waits a bounded time for a recovery that hangs, and not at all for one that died', () => {
+    writeFileSync(db(), GARBAGE);
+    const holder = new Database(recoveryLockPath(db()), { create: true });
+    holder.exec('BEGIN EXCLUSIVE');
+    const seen = queueFileId(db());
+    const began = performance.now();
+    expect(() => recoverQueue(db(), seen, { waitMs: 200 })).toThrow(/locked/);
+    expect(performance.now() - began).toBeLessThan(2_000);
+    expect(readFileSync(db(), 'utf8')).toBe(GARBAGE);
+    holder.close(); // what the OS does to a dead process's lock; the file itself stays
+    recoverQueue(db(), seen, { waitMs: 200 });
+    expect(corruptQueueFiles()).toHaveLength(1);
+    expect(depth()).toBe(0);
+  });
+
   it('is reported by status, which changes nothing', async () => {
     writeFileSync(db(), GARBAGE);
     const r = await aiot(['status']);
@@ -231,6 +308,7 @@ describe('a damaged queue.db', () => {
     expect(corruptQueueFiles().length).toBeGreaterThan(0);
     await aiot(['purge-local', '--yes']);
     expect(corruptQueueFiles()).toEqual([]);
+    expect(existsSync(recoveryLockPath(db()))).toBe(false);
   });
 });
 

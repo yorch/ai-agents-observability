@@ -54,6 +54,9 @@ const TAIL_PAUSE_FACTOR = 3;
 const TAIL_MIN_PAUSE_MS = 2;
 const TAIL_MAX_PAUSE_MS = 20;
 
+/** A hook waits at most this long for another process that is replacing a damaged queue. */
+const RECOVERY_WAIT_MS = 500;
+
 /**
  * One chunk, retrying while another process holds the write lock (the connection's
  * 100 ms busy timeout already waited once). Gives up at the deadline by throwing,
@@ -261,7 +264,10 @@ export async function runHook(
       if (!isCorrupt(err)) {
         throw err;
       }
-      recoverQueue(queuePath(), queueFile, adapter.agentType);
+      recoverQueue(queuePath(), queueFile, {
+        agentType: adapter.agentType,
+        waitMs: Math.min(RECOVERY_WAIT_MS, deadline.remaining()),
+      });
       return openQueue(undefined, { deadline });
     };
     let queue: Queue;

@@ -15,7 +15,7 @@ import {
 } from '../lib/paths';
 import { openQueue } from '../lib/queue';
 import { openQueueReader } from '../lib/queue-reader';
-import { corruptQueueFiles, isCorrupt, salvagedMode } from '../lib/queue-recovery';
+import { corruptQueueFiles, isCorrupt, recoveryDebris, salvagedMode } from '../lib/queue-recovery';
 import { collatedDir } from '../lib/transcript-collate';
 
 export async function runPurge(args: string[]): Promise<number> {
@@ -104,7 +104,7 @@ export async function runPurge(args: string[]): Promise<number> {
   // local telemetry data", and a stale -wal can be replayed into a fresh DB.
   tryRemove(`${queuePath()}-wal`);
   tryRemove(`${queuePath()}-shm`);
-  for (const file of corruptQueueFiles()) {
+  for (const file of [...corruptQueueFiles(), ...recoveryDebris()]) {
     tryRemove(file);
   }
   tryRemove(shipQueueDir(), true);

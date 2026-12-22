@@ -305,8 +305,13 @@ not module import time, so daemon restarts and tests observe config changes.
   flusher, shipper and drain rename it to `queue.db.corrupt-<ms>`, count its events (a `+`
   line, "at least", when they cannot be read), and carry the install mode over. Only
   SQLITE_CORRUPT/SQLITE_NOTADB qualify, and only if the file is still the one that failed
-  (inode taken before the open), so two processes cannot move a fresh queue. `status` reports
-  the damage and changes nothing.
+  (inode taken before the open, compared again under the lock). Every process on the machine
+  meets the damage at once, so recovery is serialised by SQLite's own lock on an empty
+  `queue.db.recovery-lock` (the OS frees it when the holder dies; a hook waits at most 500 ms)
+  and the new queue is built, mode included, as `queue.db.new` and renamed over the old one: a
+  path that is missing or half-made for a moment is one another hook creates its own queue at,
+  and that queue was then moved aside with its events. `status` reports the damage and changes
+  nothing.
   **Reporting is the LAST thing a hook does and never happens on the tool path.** Only a hook whose events
   include a `DRAIN_TRIGGERS` type (Stop, SubagentStop, SessionEnd, SessionStart) reports, after the ship
   marker, the SessionEnd tail and the drainer spawn, and only while the 950 ms deadline has time left

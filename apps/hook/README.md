@@ -174,7 +174,7 @@ Deletes the `~/.aiot/paused` marker. Telemetry collection resumes on the next ho
 Removes all local telemetry data. Requires `--yes` to confirm.
 
 Removed paths:
-- `~/.aiot/queue.db` (pending events), and any `queue.db.corrupt-*` moved aside
+- `~/.aiot/queue.db` (pending events), its `-wal`/`-shm`/`.recovery-lock`, and any `queue.db.corrupt-*` moved aside
 - `~/.aiot/ship-queue/` (pending transcript markers)
 - `~/.aiot/collated/` (staged transcript collations — **unredacted**; redaction runs during upload, so a collation left behind by a killed shipper is plaintext history)
 - `~/.aiot/agent-state/` (per-agent working state: Codex rollout cursors, Gemini token accumulators, Claude Code transcript cursors)
