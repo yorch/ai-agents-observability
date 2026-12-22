@@ -125,6 +125,10 @@ directory runs exactly once on every fresh and every upgraded database, and
   Enum-only, `ADD VALUE IF NOT EXISTS`. `test/profile-updated-migration.test.ts` is its text
   guard; `oauth-migration.test.ts` (h) is the DB-gated apply-twice case.
 
+- Seventh user: `20261222000000_auth_token_machine` adds the nullable
+  `auth_tokens.machine_label` and `auth_tokens.last_used_at`, set on HOOK tokens only, so a
+  user can tell their machines apart before revoking one.
+
 ### Applied migrations are pinned (REVIEW-db M4)
 
 `test/migration-checksums.test.ts` compares the sha256 of every

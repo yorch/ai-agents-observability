@@ -3,16 +3,20 @@
 //   RUN_DB_TESTS=1 DATABASE_URL=postgresql://... bun run --cwd packages/auth test:db
 
 import { createClient, type PrismaClient } from '@ai-agents-observability/db';
-import { generateKeyPair } from 'jose';
+import { type CryptoKey, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { setKeysForTesting } from '../src/keys';
 import {
+  accessTokenUser,
   endWebSessions,
-  issueRefreshToken,
+  issueWebSession,
   RefreshTokenError,
   rotateRefreshToken,
 } from '../src/tokens';
+
+const issueRefreshToken = async (db: PrismaClient, userId: string) =>
+  (await issueWebSession(db, userId)).refresh;
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
@@ -20,10 +24,12 @@ const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
 describe.skipIf(!RUN_DB_TESTS)('web sessions (real Postgres)', () => {
   let db: PrismaClient;
   let userId: string;
+  let privateKey: CryptoKey;
 
   beforeAll(async () => {
-    const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
-    setKeysForTesting(privateKey, publicKey);
+    const keys = await generateKeyPair('EdDSA', { extractable: true });
+    privateKey = keys.privateKey;
+    setKeysForTesting(keys.privateKey, keys.publicKey);
     db = createClient(DATABASE_URL as string);
     userId = (await db.user.create({ data: { displayName: 'sessions-db-test' } })).id;
   });
@@ -57,5 +63,30 @@ describe.skipIf(!RUN_DB_TESTS)('web sessions (real Postgres)', () => {
         expect(r.reason).toMatchObject({ reason: 'race' });
       }
     }
+  });
+
+  it('ends an access token copied before the sign-out, and only then', async () => {
+    const { access, refresh } = await issueWebSession(db, userId);
+    expect(await accessTokenUser(db, access)).toBe(userId);
+
+    // A rotation spends the refresh token it was issued with. The copy must keep working: another
+    // tab may still hold it.
+    const next = await rotateRefreshToken(db, refresh);
+    expect(await accessTokenUser(db, access)).toBe(userId);
+    expect(await accessTokenUser(db, next.access)).toBe(userId);
+
+    await endWebSessions(db, userId);
+    expect(await accessTokenUser(db, access)).toBeNull();
+    expect(await accessTokenUser(db, next.access)).toBeNull();
+  });
+
+  it('accepts a token from before sessions were recorded in it, until it expires', async () => {
+    const legacy = await new SignJWT({ kind: 'ACCESS', sub: userId })
+      .setProtectedHeader({ alg: 'EdDSA' })
+      .setIssuedAt()
+      .setExpirationTime('8h')
+      .sign(privateKey);
+    expect(await accessTokenUser(db, legacy)).toBe(userId);
+    expect(await accessTokenUser(db, `${legacy}x`)).toBeNull();
   });
 });
