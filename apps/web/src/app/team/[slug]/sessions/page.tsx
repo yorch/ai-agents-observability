@@ -1,3 +1,4 @@
+import { parseDayBound } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import { TeamSessionsTable } from '@/components/team/TeamSessionsTable';
 import { ActiveSessionStream } from '@/components/team-org/ActiveSessionStream';
@@ -10,14 +11,6 @@ import { listTrendRepos } from '@/lib/trend-queries';
 export const dynamic = 'force-dynamic';
 
 const SESSION_STATUSES = ['ACTIVE', 'COMPLETED', 'CRASHED', 'TIMED_OUT', 'ABANDONED'] as const;
-
-function parseDate(raw: string | undefined): Date | undefined {
-  if (!raw) {
-    return undefined;
-  }
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-}
 
 type SearchParams = {
   from?: string;
@@ -52,11 +45,11 @@ export default async function TeamSessionsPage({
 
   const [{ sessions, total }, repos] = await Promise.all([
     listTeamSessions(visibleIds, {
-      from: parseDate(search.from),
+      from: parseDayBound(search.from, 'start'),
       page,
       repo: search.repo,
       status,
-      to: parseDate(search.to),
+      to: parseDayBound(search.to, 'end'),
     }),
     listTrendRepos(visibleIds),
   ]);

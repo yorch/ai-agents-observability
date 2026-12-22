@@ -21,6 +21,7 @@ import {
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
   asUntrusted,
+  parseDayBound,
   teamGetMember,
   teamGetRoster,
   teamGetSession,
@@ -123,20 +124,20 @@ type SessionFilters = {
 
 type KeysetCursor = { id: string; t: string };
 
-function parseDate(value: string | undefined): Date | undefined {
+function parseDate(value: string | undefined, bound: 'start' | 'end'): Date | undefined {
   if (value === undefined) {
     return undefined;
   }
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) {
+  const d = parseDayBound(value, bound);
+  if (!d) {
     throw new McpToolError('invalid_input', 'from and to must be ISO dates.');
   }
   return d;
 }
 
 function filterWhere(f: SessionFilters): Prisma.SessionWhereInput {
-  const from = parseDate(f.from);
-  const to = parseDate(f.to);
+  const from = parseDate(f.from, 'start');
+  const to = parseDate(f.to, 'end');
   const where: Prisma.SessionWhereInput = {};
   if (from || to) {
     where.startedAt = { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) };
