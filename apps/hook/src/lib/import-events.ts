@@ -32,10 +32,12 @@ export function importedEvent(
 }
 
 export function filterImportedEvents(events: Event[], since: Date | null): Event[] {
-  if (!since) {
-    return events;
-  }
-  const filtered = events.filter((event) => new Date(event.ts) >= since);
+  return since ? keepEvents(events, (event) => new Date(event.ts) >= since) : events;
+}
+
+/** The events `keep` accepts, with no `parent_event_id` left pointing at a dropped one. */
+export function keepEvents(events: Event[], keep: (event: Event) => boolean): Event[] {
+  const filtered = events.filter(keep);
   const emittedIds = new Set(filtered.map((event) => event.event_id));
   return filtered.map((event) => ({
     ...event,

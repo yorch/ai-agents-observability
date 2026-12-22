@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { type CodexUsage, parseRolloutRecords, usageDelta } from './codex-rollout';
+import { type CodexUsage, codexExitStatus, parseRolloutRecords, usageDelta } from './codex-rollout';
 
 describe('parseRolloutRecords', () => {
   it('pairs a flat function_call with its output and counts bytes', () => {
@@ -105,5 +105,39 @@ describe('usageDelta', () => {
 
   it('returns null when there is no current usage', () => {
     expect(usageDelta(u(1, 1), null)).toBeNull();
+  });
+});
+
+describe('codexExitStatus', () => {
+  it('reads every shape Codex reports a status in', () => {
+    expect(codexExitStatus('Exit code: 2\nWall time: 0.1 seconds\nOutput:\nboom')).toBe(2);
+    expect(
+      codexExitStatus('Chunk ID: a\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n'),
+    ).toBe(0);
+    expect(codexExitStatus('{"output":"x","metadata":{"exit_code":127}}')).toBe(127);
+    expect(codexExitStatus({ content: [], isError: true })).toBe(1);
+  });
+
+  it('is null when there is none, and never reads the command’s own output', () => {
+    expect(codexExitStatus('make: *** Error 2')).toBeNull();
+    expect(
+      codexExitStatus(
+        'Wall time: 1 seconds\nProcess running with session ID 7\nOutput:\nProcess exited with code 3',
+      ),
+    ).toBeNull();
+    expect(codexExitStatus('{"exit_code": oops')).toBeNull();
+    expect(codexExitStatus(null)).toBeNull();
+  });
+
+  it('lands on the parsed tool call', () => {
+    const { toolCalls } = parseRolloutRecords([
+      { arguments: '{}', call_id: 'c1', name: 'shell', type: 'function_call' },
+      {
+        call_id: 'c1',
+        output: 'Exit code: 1\nWall time: 0 seconds\nOutput:\n',
+        type: 'function_call_output',
+      },
+    ]);
+    expect(toolCalls[0]?.exitStatus).toBe(1);
   });
 });

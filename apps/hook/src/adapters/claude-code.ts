@@ -1,9 +1,17 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { Event } from '@ai-agents-observability/schemas';
 
-import { assistantTurn, isAssistantEntry, toolUseIdsMetadata } from '../lib/claude-turns';
+import { listSubagentFiles, subagentIdFromPath } from '../lib/claude-projects';
+import {
+  type AssistantTurn,
+  isAssistantEntry,
+  type NumberedTurn,
+  subagentMetadata,
+  TurnGrouper,
+  toolUseIdsMetadata,
+} from '../lib/claude-turns';
 import { dirExists, homeDir, mergeOwnedHooks, removeOwnedHooks } from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
 import { log } from '../lib/log';
@@ -17,6 +25,7 @@ import {
   type HookKind,
 } from '../lib/payload';
 import { NIL_UUID } from '../lib/session-id';
+import { pruneStaleCursors } from '../lib/state-sweep';
 import { readLinesWindow, readNewLines, safeJsonLine } from '../lib/tail-read';
 import type { ConformantEvent, HookAdapter, RemoveOutcome, TailChunk } from './index';
 import { createStdinHookAdapter } from './stdin-hook-factory';
@@ -29,15 +38,15 @@ import { createStdinHookAdapter } from './stdin-hook-factory';
 const HOOK_KINDS = Object.keys(HOOK_KIND_TO_EVENT_TYPE) as HookKind[];
 
 // Maps CLI arg kind (kebab-case) to the PascalCase event name Claude Code
-// expects as a key in ~/.claude/settings.json. Identical to the canonical
-// EventType for every kind today — but written out as its own literal, NOT
-// aliased to HOOK_KIND_TO_EVENT_TYPE. They are two different namespaces that
-// happen to agree: remapping a kind's canonical EventType (say `stop` →
+// expects as a key in ~/.claude/settings.json. Written out as its own literal, NOT
+// aliased to HOOK_KIND_TO_EVENT_TYPE: they are two different namespaces that
+// mostly agree (PostToolUseFailure maps to a canonical PostToolUse). Remapping a kind's canonical EventType (say `stop` →
 // SessionEnd) must not silently rewrite the settings key we ask Claude Code to
 // register, which would stop the hook firing at all.
 const HOOK_KIND_TO_SETTINGS_KEY: Record<HookKind, string> = {
   notification: 'Notification',
   'post-tool-use': 'PostToolUse',
+  'post-tool-use-failure': 'PostToolUseFailure',
   'pre-compact': 'PreCompact',
   'pre-tool-use': 'PreToolUse',
   'session-end': 'SessionEnd',
@@ -80,7 +89,9 @@ function renderSnippet(bin: string): string {
 //
 // TWO decisions here are load-bearing:
 //
-// 1. ONE Stop EVENT PER ASSISTANT TURN, not one per hook fire. Claude Code's Stop
+// 1. ONE Stop EVENT PER ASSISTANT TURN (one API message), not one per hook fire and
+//    not one per transcript line: a message is written as a line per content block,
+//    each repeating its full usage (lib/claude-turns.ts). Claude Code's Stop
 //    hook fires once per user-prompt response cycle, which can span many assistant
 //    turns; summing them into a single event would throw away the per-turn
 //    granularity the whole point of this work is to capture.
@@ -99,7 +110,8 @@ function renderSnippet(bin: string): string {
  *
  * `path` is part of it because an offset only means anything against the file it
  * was measured in; `turns` is the assistant-turn ordinal, carried across reads so
- * `turn_number` keeps counting from where the previous Stop left off.
+ * `turn_number` keeps counting from where the previous Stop left off. `messageIds`
+ * are the last API messages read, so one whose lines straddle two reads is billed once.
  *
  * WHY HERE AND NOT THE SQLITE QUEUE. The queue (lib/queue.ts) is the transport's,
  * opened by `hook-entry` purely to append rows; adding a cursor table would put a
@@ -110,17 +122,15 @@ function renderSnippet(bin: string): string {
  * once survived a "delete all local telemetry data". Codex's rollout cursors and
  * Gemini's token accumulators are already there; this is the same kind of thing.
  */
-type TurnCursor = { offset: number; path: string | null; turns: number };
-
-/** Cursors for sessions untouched this long are swept. See {@link pruneStaleCursors}. */
-const CURSOR_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+type TurnCursor = { messageIds: string[]; offset: number; path: string | null; turns: number };
 
 function cursorDir(): string {
   return agentStateDir('claude-code');
 }
 
-function cursorPath(sessionId: string): string {
-  return join(cursorDir(), `${sessionId}.json`);
+/** A session's cursor file, or that of one of its subagents' transcripts. */
+function cursorPath(key: string): string {
+  return join(cursorDir(), `${key}.json`);
 }
 
 /**
@@ -131,13 +141,22 @@ function cursorPath(sessionId: string): string {
  * another file would number the same turn differently from `import` and break the
  * id/ordinal agreement the whole design rests on. Re-reading a file from 0 is
  * cheap in consequence — the ids are deterministic, so the re-read turns dedupe.
+ *
+ * So does a cursor without `messageIds`: an older version wrote it, counting every
+ * transcript LINE as a turn, and its ordinal is wrong by that much.
  */
-function readCursor(sessionId: string, forPath: string): { cursor: TurnCursor; existed: boolean } {
+function readCursor(key: string, forPath: string): { cursor: TurnCursor; existed: boolean } {
   try {
-    const parsed = JSON.parse(readFileSync(cursorPath(sessionId), 'utf8'));
-    if (parsed && typeof parsed.offset === 'number' && parsed.path === forPath) {
+    const parsed = JSON.parse(readFileSync(cursorPath(key), 'utf8'));
+    if (
+      parsed &&
+      typeof parsed.offset === 'number' &&
+      parsed.path === forPath &&
+      Array.isArray(parsed.messageIds)
+    ) {
       return {
         cursor: {
+          messageIds: parsed.messageIds,
           offset: parsed.offset,
           path: forPath,
           turns: typeof parsed.turns === 'number' ? parsed.turns : 0,
@@ -148,11 +167,11 @@ function readCursor(sessionId: string, forPath: string): { cursor: TurnCursor; e
   } catch {
     // no cursor yet, or an unreadable one — start from the top of the file
   }
-  return { cursor: { offset: 0, path: forPath, turns: 0 }, existed: false };
+  return { cursor: { messageIds: [], offset: 0, path: forPath, turns: 0 }, existed: false };
 }
 
-function writeCursor(sessionId: string, cursor: TurnCursor): void {
-  const p = cursorPath(sessionId);
+function writeCursor(key: string, cursor: TurnCursor): void {
+  const p = cursorPath(key);
   // 0o700/0o600 like every other per-session state dir: this holds session ids,
   // a local file path and token counts.
   mkdirSync(dirname(p), { mode: 0o700, recursive: true });
@@ -160,52 +179,20 @@ function writeCursor(sessionId: string, cursor: TurnCursor): void {
 }
 
 /**
- * Sweep cursors for sessions that have not been written to in {@link CURSOR_TTL_MS}.
+ * One turn as a Stop-typed event: deterministic id, the `llm` block, `tool_use_ids`,
+ * and no transcript CONTENT (lib/claude-turns.ts). Shared by the Stop read and the
+ * tails so a turn is the same row from whichever hook mints it.
  *
- * Nothing drops a session's cursor when the session ends: the SessionEnd hook is
- * registered but only emits an event and a ship marker, it does not clean up
- * adapter state (and a killed session never fires it) — without a sweep
- * the directory grows one small file per session forever. Called ONLY on the first
- * Stop of a session (when no cursor existed), so it is one readdir per session,
- * never per turn and never on the tool hot path. Best-effort throughout: a
- * cursor we fail to delete is clutter, not a failure worth surfacing.
- */
-function pruneStaleCursors(): void {
-  const dir = cursorDir();
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return; // directory does not exist yet
-  }
-  const cutoff = Date.now() - CURSOR_TTL_MS;
-  for (const name of names) {
-    if (!name.endsWith('.json')) {
-      continue;
-    }
-    const p = join(dir, name);
-    try {
-      if (statSync(p).mtimeMs < cutoff) {
-        rmSync(p, { force: true });
-      }
-    } catch {
-      // vanished between readdir and stat, or not ours to remove
-    }
-  }
-}
-
-/**
- * One assistant transcript entry as a Stop-typed turn event: deterministic id, the
- * `llm` block, `tool_use_ids`, and no transcript CONTENT (lib/claude-turns.ts).
- * Shared by the Stop read and the SessionEnd tail so a turn is the same row from
- * whichever hook mints it.
+ * A subagent's turn (`agentId` set) belongs to the parent session but gets no
+ * `turn_number`: the ordinal counts the main transcript's turns, and a second sequence
+ * under the same session_id would make per-turn attribution mix the two.
  */
 function mintTurn(
   template: ConformantEvent,
-  entry: Parameters<typeof assistantTurn>[0],
+  turn: AssistantTurn,
   turnNumber: number,
+  agentId: string | null = null,
 ): ConformantEvent {
-  const turn = assistantTurn(entry);
   return {
     ...template,
     event_id: turn.eventId,
@@ -222,11 +209,19 @@ function mintTurn(
     metadata: {
       ...template.metadata,
       source: 'claude-jsonl',
+      ...subagentMetadata(agentId),
       ...toolUseIdsMetadata(turn.toolUseIds),
     },
     ts: turn.ts,
-    turn_number: turnNumber,
+    ...(agentId === null ? { turn_number: turnNumber } : {}),
   } as ConformantEvent;
+}
+
+/** A turn this read is the first to see, so the one that has to emit it. */
+type NewTurn = NumberedTurn & { turn: AssistantTurn };
+
+function isNewTurn(added: NumberedTurn): added is NewTurn {
+  return added.isNew && added.turn !== null;
 }
 
 /**
@@ -267,12 +262,12 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
 
     const { cursor, existed } = readCursor(template.session_id, transcriptPath);
     if (!existed) {
-      pruneStaleCursors();
+      pruneStaleCursors(cursorDir());
     }
     const { lines, newOffset } = readNewLines(transcriptPath, cursor.offset);
 
-    const events: ConformantEvent[] = [];
-    let turns = cursor.turns;
+    const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
+    const minted: NewTurn[] = [];
     for (const line of lines) {
       const entry = safeJsonLine(line);
       // A malformed line costs its own turn's usage and nothing else — the ordinal
@@ -281,9 +276,13 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
       if (!isAssistantEntry(entry)) {
         continue;
       }
-      turns += 1;
-      events.push(mintTurn(template, entry, turns));
+      const added = grouper.add(entry);
+      if (isNewTurn(added)) {
+        minted.push(added);
+      }
     }
+    // Built only now: a turn collects its later lines' tool ids until the end.
+    const events = minted.map((t) => mintTurn(template, t.turn, t.turnNumber));
 
     // Committed only once the events are QUEUED, not merely built. The old
     // comment here said "once the events exist", and that was the bug: existing
@@ -295,7 +294,12 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
     // usage, leaving sessions.total_cost_usd permanently low and nothing to say
     // so. See lib/deferred-commit.ts.
     deferCommit('claude.cursor', () =>
-      writeCursor(template.session_id, { offset: newOffset, path: transcriptPath, turns }),
+      writeCursor(template.session_id, {
+        messageIds: grouper.messageIdsThrough(grouper.count),
+        offset: newOffset,
+        path: transcriptPath,
+        turns: grouper.count,
+      }),
     );
     // No new turns (a Stop with nothing appended since the last one) falls back to
     // the ordinary single Stop, so the session's end signal is never lost.
@@ -347,7 +351,7 @@ function removeClaudeCode(): RemoveOutcome {
 
 const base = createStdinHookAdapter({
   agentType: 'CLAUDE_CODE',
-  buildTool: (raw) => buildClaudeToolInfo(raw),
+  buildTool: (raw, _aliases, kind) => buildClaudeToolInfo(raw, kind),
   enrich: (event, _kind, raw) => {
     enrichClaudeMetadata(event.metadata, event.event_type, raw);
   },
@@ -370,8 +374,9 @@ const base = createStdinHookAdapter({
 });
 
 /**
- * A SessionEnd payload dressed as the Stop whose turns it mints. Everything is kept
- * except SessionEnd's own `reason`, and `stop_hook_active` (a Stop-only flag) defaults
+ * A SessionEnd or SubagentStop payload dressed as the Stop whose turns it mints.
+ * Everything is kept except SessionEnd's own `reason`, SubagentStop's own agent fields
+ * (`mintTurn` names the agent), and `stop_hook_active` (a Stop-only flag) defaults
  * to false so the metadata keys line up. `admitsToMetadata` still decides what reaches
  * metadata, as for a real Stop.
  *
@@ -382,64 +387,78 @@ const base = createStdinHookAdapter({
  * (event_id, ts) arrives first, so a turn's mode follows the hook that reached it first.
  */
 function stopShaped(raw: Record<string, unknown>): Record<string, unknown> {
-  const { reason: _reason, ...rest } = raw;
+  const {
+    agent_id: _agentId,
+    agent_transcript_path: _agentTranscriptPath,
+    reason: _reason,
+    ...rest
+  } = raw;
   return { stop_hook_active: false, ...rest, hook_event_name: 'Stop' };
 }
 
 /** Bytes of transcript read per window at SessionEnd (a cold one can be 100 MB). */
 const TAIL_WINDOW_BYTES = 4 * 1024 * 1024;
 
+type TailOpts = { chunkSize: number; shouldStop(): boolean };
+
 /**
- * The turns after the last Stop, for the SessionEnd hook (see `HookAdapter.tail`).
+ * The turns of one transcript past its cursor, in chunks (see `HookAdapter.tail`):
+ * the session's own, or a subagent's (`agentId` set), which has a cursor of its own.
  *
  * Same cursor, same deterministic ids and same Stop-typed events as `stopWithUsage`,
  * so Stop-then-SessionEnd reads each turn once. Unlike Stop it is chunked and
  * time-boxed: each chunk's `commit` moves the cursor to the byte just past the last
  * line that chunk covered, with the turn ordinal at that point, so a kill, a full
  * queue or the deadline leave a cursor that is exact and the rest is read by the
- * next Stop, SessionEnd or import. An empty transcript tail commits nothing.
+ * next Stop, SessionEnd or import. A chunk ends where a NEW message begins, so the
+ * lines of one message land in one chunk. An empty transcript tail commits nothing.
  */
-function* sessionEndTail(
-  raw: Record<string, unknown>,
-  opts: { chunkSize: number; shouldStop(): boolean },
+function* transcriptTail(
+  template: ConformantEvent,
+  transcriptPath: string,
+  agentId: string | null,
+  opts: TailOpts,
 ): Generator<TailChunk, void, void> {
-  const transcriptPath = raw.transcript_path;
-  if (typeof transcriptPath !== 'string' || transcriptPath.length === 0) {
-    return;
-  }
-  let template: ConformantEvent;
-  try {
-    template = base.mapPayload('stop', stopShaped(raw));
-  } catch {
-    return;
-  }
-  const sessionId = template.session_id;
-  if (sessionId === NIL_UUID) {
-    return;
-  }
-  const { cursor, existed } = readCursor(sessionId, transcriptPath);
+  const key = agentId === null ? template.session_id : `${template.session_id}.${agentId}`;
+  const { cursor, existed } = readCursor(key, transcriptPath);
   if (!existed) {
-    pruneStaleCursors();
+    pruneStaleCursors(cursorDir());
   }
-  let offset = cursor.offset;
-  let turns = cursor.turns;
-  const commitAt = (at: number, ordinal: number) => () =>
-    writeCursor(sessionId, { offset: at, path: transcriptPath, turns: ordinal });
-
-  const startTurns = turns;
+  const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
+  let pending: NewTurn[] = [];
+  let offset = cursor.offset; // where the next window starts
+  let covered = offset; // the byte just past the last line looked at
   let doneAt = offset; // the byte just past the last chunk handed out
+
+  /** Everything pending, with a cursor at `covered` and the ordinal `turns`. */
+  const chunk = (turns: number): TailChunk => {
+    const next: TurnCursor = {
+      messageIds: grouper.messageIdsThrough(turns),
+      offset: covered,
+      path: transcriptPath,
+      turns,
+    };
+    const events = pending.map((t) => mintTurn(template, t.turn, t.turnNumber, agentId));
+    pending = [];
+    doneAt = covered;
+    return { commit: () => writeCursor(key, next), events };
+  };
   /** The time box ended the pass: say how much is left, so a silent cut-off is not invisible. */
-  const stoppedAtDeadline = () => {
+  const stoppedAtDeadline = (turns: number) => {
     let remaining = -1;
     try {
       remaining = statSync(transcriptPath).size - doneAt;
     } catch {
       // the log line is best effort
     }
-    log('info', 'hook.tail.deadline', { queued: turns - startTurns, remaining_bytes: remaining });
+    log('info', 'hook.tail.deadline', {
+      queued: turns - cursor.turns,
+      remaining_bytes: remaining,
+    });
   };
 
-  while (!opts.shouldStop()) {
+  let atEnd = false;
+  while (!atEnd && !opts.shouldStop()) {
     let window: ReturnType<typeof readLinesWindow>;
     try {
       window = readLinesWindow(transcriptPath, offset, TAIL_WINDOW_BYTES);
@@ -448,51 +467,95 @@ function* sessionEndTail(
       log('warn', 'claude.usage.read_failed', { message: (err as Error).message });
       return;
     }
-    const { lines, newOffset } = window;
-    if (newOffset === offset) {
-      return;
-    }
-    let events: ConformantEvent[] = [];
-    let covered = offset;
-    for (const { text, end } of lines) {
+    for (const { text, end } of window.lines) {
       const entry = safeJsonLine(text);
       if (isAssistantEntry(entry)) {
-        turns += 1;
-        events.push(mintTurn(template, entry, turns));
-      }
-      covered = end;
-      if (events.length >= opts.chunkSize) {
-        yield { commit: commitAt(covered, turns), events };
-        doneAt = covered;
-        events = [];
-        if (opts.shouldStop()) {
-          stoppedAtDeadline();
-          return;
+        const added = grouper.add(entry);
+        if (isNewTurn(added)) {
+          if (pending.length >= opts.chunkSize) {
+            const before = added.turnNumber - 1;
+            yield chunk(before);
+            if (opts.shouldStop()) {
+              stoppedAtDeadline(before);
+              return;
+            }
+          }
+          pending.push(added);
         }
       }
+      covered = end;
     }
-    yield { commit: commitAt(newOffset, turns), events };
-    offset = newOffset;
-    doneAt = newOffset;
+    atEnd = window.newOffset === offset;
+    offset = window.newOffset;
+    covered = offset;
   }
-  stoppedAtDeadline();
+  if (covered > doneAt) {
+    yield chunk(grouper.count);
+  }
+  if (!atEnd) {
+    stoppedAtDeadline(grouper.count);
+  }
+}
+
+/**
+ * The bulk usage reads: what the main transcript gained after the last Stop, at
+ * SessionEnd, and the subagents' transcripts, each at its SubagentStop.
+ *
+ * Claude Code writes a subagent's turns to a file of its own (lib/claude-projects.ts),
+ * never into the parent's, so the main reads cannot see them. SessionEnd also looks
+ * at every subagent file of the session, for agents whose SubagentStop never ran
+ * (killed, or wired after they finished); those already read are at their cursor.
+ * Usage only: no subagent transcript is uploaded.
+ */
+function* usageTail(
+  kind: string,
+  raw: Record<string, unknown>,
+  opts: TailOpts,
+): Generator<TailChunk, void, void> {
+  if (kind !== 'session-end' && kind !== 'subagent-stop') {
+    return;
+  }
+  let template: ConformantEvent;
+  try {
+    template = base.mapPayload('stop', stopShaped(raw));
+  } catch {
+    return;
+  }
+  if (template.session_id === NIL_UUID) {
+    return;
+  }
+  if (kind === 'subagent-stop') {
+    const path = raw.agent_transcript_path;
+    const agentId = typeof path === 'string' ? subagentIdFromPath(path) : null;
+    if (typeof path === 'string' && agentId !== null) {
+      yield* transcriptTail(template, path, agentId, opts);
+    }
+    return;
+  }
+  const transcriptPath = raw.transcript_path;
+  if (typeof transcriptPath !== 'string' || transcriptPath.length === 0) {
+    return;
+  }
+  yield* transcriptTail(template, transcriptPath, null, opts);
+  for (const path of listSubagentFiles(transcriptPath)) {
+    if (opts.shouldStop()) {
+      return;
+    }
+    yield* transcriptTail(template, path, subagentIdFromPath(path), opts);
+  }
 }
 
 export const claudeCodeAdapter: HookAdapter = {
   ...base,
 
   mapBatch(kind: string, raw: Record<string, unknown>): ConformantEvent[] | null {
-    // Only `stop`. SubagentStop deliberately does NOT read the transcript: a
-    // subagent's turns are written into the SAME file as sidechain entries, so the
-    // main Stop's incremental read already picks them up. Reading from both would
-    // race on one cursor and emit each subagent turn twice.
+    // Only `stop`. A SubagentStop is one event of its own; the subagent's usage is
+    // in another file and is read after that event is queued: see `tail`.
     return kind === 'stop' ? stopWithUsage(raw) : null;
   },
 
-  // SessionEnd's usage is bulk work done AFTER its own event is queued: see `tail`.
-  tail(kind, raw, opts) {
-    return sessionEndTail(kind === 'session-end' ? raw : {}, opts);
-  },
+  // Bulk work done AFTER the hook's own event is queued (see `HookAdapter.tail`).
+  tail: usageTail,
 };
 
 /**

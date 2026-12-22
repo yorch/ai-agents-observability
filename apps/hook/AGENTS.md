@@ -52,7 +52,9 @@ Rules the seam has accumulated, every one of them learned the hard way:
 - **Never invent an `event_type`.** An agent event with no canonical equivalent is
   dropped (Gemini's `BeforeModel`, Copilot's `errorOccurred`, Codex's
   `PostCompact`). Fold near-misses into an existing type instead — Copilot's
-  `postToolUseFailure` becomes a `PostToolUse` with a non-zero `exit_status`.
+  `postToolUseFailure` and Claude Code's `PostToolUseFailure` become a `PostToolUse` with
+  a non-zero `exit_status`. Where the agent does not say how a call ended (Codex's unified
+  exec hook, any `PreToolUse`) it stays null, never 0.
 - **Emit *disjoint* token counts.** Ingest's `computeCostUsd` bills `input`,
   `output`, `cache_read` and `cache_creation` each at its own rate and sums, which
   is Anthropic's shape — its `input_tokens` excludes both cache counters. OpenAI
@@ -61,6 +63,14 @@ Rules the seam has accumulated, every one of them learned the hard way:
   do); passing the provider's number straight through bills the cached tokens
   twice. Same trap in the other direction: Gemini's thinking tokens bill as output
   but sit *outside* `candidatesTokenCount`, so they have to be added in.
+- **One turn is one API message, not one transcript line.** Claude Code writes a line per
+  content block and repeats the message's whole usage on each; billing every line counted
+  a session several times over. `TurnGrouper` (`lib/claude-turns.ts`) folds them, for the
+  live reads and for import: the turn keeps the first line's id and `ts`.
+- **A subagent's turns are in its own file**, `<session>/subagents/agent-<id>.jsonl`, never
+  in the parent's. They become `Stop` events of the parent session with `metadata.agent_id`
+  and NO `turn_number` (that ordinal is the main transcript's). Their transcripts are not
+  uploaded.
 - **`metadata` is provenance, never content.** An adapter's known-key list is
   "captured elsewhere, don't duplicate" — it is *not* the privacy boundary. The
   boundary is `admitsToMetadata()` (`packages/schemas/src/metadata-safety.ts`),
@@ -164,7 +174,10 @@ configs, written as `bun hook <kind>`, with the suite green:
 flow. Agent-specific discovery and synthesis live behind `lib/import-source.ts`:
 Claude Code JSONL, Codex rollout JSONL, OpenCode's read-only SQLite store, and the
 Pi/OMP session JSONL family. Imported events use deterministic IDs and original
-timestamps so reruns deduplicate; imports must still walk skipped history to preserve
+timestamps so reruns deduplicate. Live events do not (only Claude Code's turns share
+their ids with import), so importing a live-captured session would count it twice:
+`hook-entry` notes each session it captures (`lib/live-sessions.ts`, non-tool hooks only)
+and import leaves out what `ImportSource.importsBesideLive` rejects. Imports must still walk skipped history to preserve
 turn ordinals and cumulative token baselines. Never put prompt, response, or tool
 content into event metadata. Transcript sources pass through the same client-side
 redaction and compression as live uploads; temporary OpenCode JSONL is owner-only,
@@ -192,7 +205,7 @@ not module import time, so daemon restarts and tests observe config changes.
   usage**, because that is the only place three agents' usage exists: codex's
   rollout JSONL, gemini's accumulator, and (P14-003) Claude Code's session
   transcript at Stop and, for the turns after the last Stop, at SessionEnd (the optional
-  `HookAdapter.tail`, below). Every one of them is behind a per-session byte cursor, so
+  `HookAdapter.tail`, below), which also reads a subagent's file at SubagentStop. Every one of them is behind a per-session byte cursor, so
   the read is proportional to what the agent appended since the last turn and not
   to the session — an uncursored read is O(n²) over a session and will blow the
   budget on a long one. The rule that stayed intact: **no tool-lifecycle hook
@@ -366,8 +379,10 @@ src/
 
 **Adapter working state goes under `agentStateDir(<agent>)`** (`lib/paths.ts`) —
 one root, so `purge-local` clears every agent's state without naming any of them.
-Codex's rollout cursors, Gemini's token accumulators and Claude Code's per-session
-transcript cursors all live there. Putting state
+Codex's rollout cursors, Gemini's token accumulators, Claude Code's per-session
+transcript cursors and the notes of live-captured sessions all live there. Codex's cursor
+must survive SessionEnd: usage is a running total, so a resumed session without its
+baseline bills its whole history again. Putting state
 anywhere else means `purge` silently leaves it behind, which is how unredacted
 per-session data survived a "delete all local telemetry data" once already.
 

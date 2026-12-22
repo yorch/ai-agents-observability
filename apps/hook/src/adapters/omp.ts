@@ -14,9 +14,11 @@ import { createPiFamilyAdapter, renderExtensionSnippet } from './pi-family';
 
 // OMP (oh-my-pi) adapter (P12-008). OMP is a fork of Pi that went the opposite
 // direction — subagents, plan mode, LSP/DAP, a Rust core with a TypeScript
-// extension layer — but its hooks are Pi's: ES modules receiving a `HookAPI`
-// object, not stdin JSON. So it shares Pi's implementation (pi-family.ts) and
-// differs only in where things live.
+// extension layer — but its extensions are Pi's: ES modules receiving an API
+// object, not stdin JSON. They are auto-loaded from `<config>/agent/extensions/`; a
+// module directly under `agent/hooks/` is not loaded at all (checked against 19.8).
+// So it shares Pi's implementation (pi-family.ts) and differs only in where things
+// live.
 //
 // Three OMP-specific traps, all handled here:
 //
@@ -78,38 +80,53 @@ function renderSnippet(bin: string): string {
       `// "${bin} hook <kind> --agent omp" there instead. We ship the native module`,
       '// because it needs no third-party package to keep working.',
     ],
-    header: '// ~/.omp/agent/hooks/aiot-telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)',
+    header: '// ~/.omp/agent/extensions/aiot-telemetry.ts   (or ~/.oh-omp/agent/extensions/)',
     paramName: 'omp',
-    sessionFileExpr: 'ctx?.session?.path ?? undefined',
-    sessionIdExpr: 'ctx?.session?.id ?? event?.sessionId',
   });
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
 
-function ompHome(): string {
-  return process.env.OMP_HOME ?? join(homeDir(), '.omp');
+function ompHomes(): string[] {
+  return process.env.OMP_HOME
+    ? [process.env.OMP_HOME]
+    : OMP_HOME_CANDIDATES.map((name) => join(homeDir(), name));
 }
 
-function ompHooksDir(): string {
-  return join(ompHome(), 'agent', 'hooks');
+/**
+ * The config root to wire: the one omp keeps sessions in, else the first that exists. A
+ * bare `~/.omp` proves nothing: earlier versions created it on a `~/.oh-omp` machine.
+ */
+function ompHome(): string {
+  const homes = ompHomes();
+  return (
+    homes.find((home) => dirExists(join(home, 'agent', 'sessions'))) ??
+    homes.find((home) => dirExists(home)) ??
+    (homes[0] as string)
+  );
 }
 
 function ompPluginFile(): string {
-  return join(ompHooksDir(), PLUGIN_FILE_NAME);
+  return join(ompHome(), 'agent', 'extensions', PLUGIN_FILE_NAME);
 }
 
-/** Where earlier versions wrote the module. */
+/**
+ * Where earlier versions wrote the module (`agent/hooks/`, where omp never loaded it,
+ * and always under `~/.omp`), plus the current places under the other config root.
+ */
 function ompLegacyFiles(): string[] {
-  return [join(ompHooksDir(), 'telemetry.ts')];
+  return ompHomes()
+    .flatMap((home) =>
+      ['extensions', 'hooks'].flatMap((dir) => [
+        join(home, 'agent', dir, 'telemetry.ts'),
+        join(home, 'agent', dir, PLUGIN_FILE_NAME),
+      ]),
+    )
+    .filter((file) => file !== ompPluginFile());
 }
 
 function detectOmp(): boolean {
-  // Check both documented config roots.
-  if (dirExists(ompHome())) {
-    return true;
-  }
-  return dirExists(join(homeDir(), '.oh-omp'));
+  return dirExists(ompHome());
 }
 
 function applyOmp(bin: string): string | null {
@@ -128,7 +145,7 @@ function removeOmp(): RemoveOutcome {
   try {
     return removeOwnedPlugin(pluginFile, ompLegacyFiles()) ? 'removed' : 'unchanged';
   } catch (err) {
-    process.stderr.write(`Error removing omp hook module: ${(err as Error).message}\n`);
+    process.stderr.write(`Error removing omp extension: ${(err as Error).message}\n`);
     return 'failed';
   }
 }
@@ -141,7 +158,7 @@ export const ompAdapter: HookAdapter = createPiFamilyAdapter({
     detect: detectOmp,
     remove: removeOmp,
     renderSnippet,
-    settingsHint: 'Add an OMP hook module (~/.omp/agent/hooks/aiot-telemetry.ts):',
+    settingsHint: 'Add an OMP extension (~/.omp/agent/extensions/aiot-telemetry.ts):',
   },
   sessionRoots,
 });

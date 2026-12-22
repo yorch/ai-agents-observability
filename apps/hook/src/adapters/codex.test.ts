@@ -435,6 +435,34 @@ describe('codex adapter — native lifecycle hooks', () => {
     expect(stop?.llm?.input_tokens).toBe(900);
   });
 
+  it('keeps the usage baseline across SessionEnd, so a resumed session is not re-billed', () => {
+    const usage = (input: number) => ({
+      info: { total_token_usage: { input_tokens: input, output_tokens: 1 } },
+      type: 'token_count',
+    });
+    const turn = (records: object[]) => {
+      const payload = { session_id: sessionId, transcript_path: writeRollout(records) };
+      const stop = codexAdapter.mapBatch?.('stop', payload)?.at(-1);
+      commitDeferred();
+      return stop?.llm?.input_tokens;
+    };
+    expect(turn([usage(2000)])).toBe(2000);
+    codexAdapter.mapBatch?.('session-end', { session_id: sessionId });
+    commitDeferred();
+    expect(turn([usage(2000), usage(2500)])).toBe(500);
+  });
+
+  it('reads a failed command’s exit status from the hook’s tool_response', () => {
+    const map = (tool_response: string) =>
+      codexAdapter.mapPayload('post-tool-use', {
+        session_id: sessionId,
+        tool_name: 'Bash',
+        tool_response,
+      }).tool?.exit_status;
+    expect(map('Exit code: 3\nWall time: 0 seconds\nOutput:\n')).toBe(3);
+    expect(map('plain output')).toBeNull();
+  });
+
   it('does not guess a rollout when the hook payload omits transcript_path', () => {
     // The scan returns the newest rollout of ANY session: with two Codex sessions
     // running it would bill one session's tokens to the other.

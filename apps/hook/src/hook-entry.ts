@@ -18,11 +18,13 @@ import {
   takeDrops,
 } from './lib/drop-counter';
 import { getGitContext } from './lib/git';
+import { noteLiveSession } from './lib/live-sessions';
 import { log } from './lib/log';
 import { pausedPath, queuePath } from './lib/paths';
 import { openQueue, type Queue, type QueuedEvent } from './lib/queue';
 import { queueFileId } from './lib/queue-reader';
 import { isCorrupt, recoverQueue } from './lib/queue-recovery';
+import { NIL_UUID } from './lib/session-id';
 import { readStdinBounded } from './lib/stdin';
 import { markShipFinal, writeShipMarker } from './shipper';
 
@@ -334,6 +336,13 @@ export async function runHook(
       discardDeferred('enqueue_failed');
     }
 
+    // Tell a later `aiot import` that this session is captured live. Tool hooks skip it:
+    // they do no file work, and every session has other hooks.
+    const first = events.find((e) => !e.tool);
+    if (enqueued > 0 && first && first.session_id !== NIL_UUID) {
+      noteLiveSession(first.agent_type, first.session_id, startedAt);
+    }
+
     // For terminal events, the adapter tells us where the transcript lives; write
     // a ship marker so the shipper can upload it.
     const ended = events.find((e) => e.event_type === 'SessionEnd');
@@ -348,12 +357,13 @@ export async function runHook(
       markShipFinal(ended.session_id);
     }
 
-    // The bulk part of a SessionEnd (usage for the turns after the last Stop) comes
-    // AFTER its own event is queued and its marker written, and BEFORE the drainer
-    // spawn, so the drainer finds the turns. A kill anywhere in here leaves the
-    // durable SessionEnd and marker (the next SessionStart's catch-up spawns the
-    // drainer) and a cursor that is exact for whatever was queued.
-    if (ended) {
+    // The bulk part of a SessionEnd (usage for the turns after the last Stop) or a
+    // SubagentStop (the usage in the subagent's own transcript) comes AFTER its own
+    // event is queued and its marker written, and BEFORE the drainer spawn, so the
+    // drainer finds the turns. A kill anywhere in here leaves the durable event and
+    // marker (the next SessionStart's catch-up spawns the drainer) and a cursor that
+    // is exact for whatever was queued.
+    if (ended || events.some((e) => e.event_type === 'SubagentStop')) {
       queueTail(queue, adapter, kind, payload, startedAt);
     }
 

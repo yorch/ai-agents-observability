@@ -22,6 +22,11 @@ export type HistoricalSession = {
 export type ImportSource = {
   agent: ImportAgent;
   discover(): HistoricalSession[];
+  /**
+   * For a session the hooks captured live from `liveSince` on (lib/live-sessions.ts):
+   * is this event still worth sending? Default: only when it is older than that.
+   */
+  importsBesideLive?(event: Event, liveSince: string): boolean;
 };
 
 const SOURCES: Record<ImportAgent, ImportSource> = {

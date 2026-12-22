@@ -340,18 +340,54 @@ describe('omp auto-wire', () => {
   });
 
   it('writes a TypeScript hook module', () => {
-    mkdir('.omp/agent/hooks');
+    mkdir('.omp/agent/extensions');
     const result = cfg().apply?.(BIN);
     expect(result).toBeTruthy();
-    expect(exists('.omp/agent/hooks/aiot-telemetry.ts')).toBe(true);
+    expect(exists('.omp/agent/extensions/aiot-telemetry.ts')).toBe(true);
   });
 
   it('removes the hook module on uninstall', () => {
-    mkdir('.omp/agent/hooks');
+    mkdir('.omp/agent/extensions');
     cfg().apply?.(BIN);
-    expect(exists('.omp/agent/hooks/aiot-telemetry.ts')).toBe(true);
+    expect(exists('.omp/agent/extensions/aiot-telemetry.ts')).toBe(true);
     cfg().remove?.();
-    expect(exists('.omp/agent/hooks/aiot-telemetry.ts')).toBe(false);
+    expect(exists('.omp/agent/extensions/aiot-telemetry.ts')).toBe(false);
+  });
+});
+
+describe('omp config root and old module', () => {
+  const cfg = () => cfgFor('omp');
+  const FILE = 'agent/extensions/aiot-telemetry.ts';
+  const OLD = '.omp/agent/hooks/telemetry.ts';
+  /** What earlier versions rendered, as far as ownership goes. */
+  const RELEASED =
+    "// ~/.omp/agent/hooks/telemetry.ts   (or .omp/hooks/)\nspawn(b, ['hook', kind, '--agent', 'omp'], {});\n";
+
+  it('wires ~/.oh-omp when that is the only config root', () => {
+    mkdir('.oh-omp');
+    cfg().apply?.(BIN);
+    expect(exists(`.oh-omp/${FILE}`)).toBe(true);
+    expect(exists('.omp')).toBe(false);
+  });
+
+  it('is not fooled by the ~/.omp an earlier install created beside ~/.oh-omp', () => {
+    mkdir('.oh-omp/agent/sessions');
+    writeFile(OLD, RELEASED);
+    cfg().apply?.(BIN);
+    expect(exists(`.oh-omp/${FILE}`)).toBe(true);
+    expect(exists(`.omp/${FILE}`)).toBe(false);
+    expect(exists(OLD)).toBe(false);
+  });
+
+  it('uninstall finds our module under either root, and leaves a foreign one', () => {
+    mkdir('.omp');
+    cfg().apply?.(BIN);
+    mkdir('.oh-omp/agent/sessions'); // the root changed after the install
+    writeFile(OLD, 'export default () => {}; // mine');
+    expect(cfg().remove?.()).toBe('removed');
+    expect(exists(`.omp/${FILE}`)).toBe(false);
+    expect(exists(OLD)).toBe(true);
+    expect(cfg().remove?.()).toBe('unchanged');
   });
 });
 
@@ -705,15 +741,16 @@ describe('plugin-file agents never touch a file aiot did not write', () => {
   for (const [key, dir, agent] of [
     ['opencode', '.config/opencode/plugin', 'opencode'],
     ['pi', '.pi/agent/extensions', 'pi'],
+    ['omp', '.omp/agent/extensions', 'omp'],
     ['omp', '.omp/agent/hooks', 'omp'],
   ] as const) {
-    const ours = `${dir}/aiot-telemetry.ts`;
+    const ours = `${dir.replace('agent/hooks', 'agent/extensions')}/aiot-telemetry.ts`;
     const generic = `${dir}/telemetry.ts`;
     // The unmarked module earlier versions wrote, reduced to what identifies it.
     const old = `// ~/${generic}\nspawn("/x/aiot", ['hook', kind, '--agent', '${agent}'], {});\n`;
     const text = (rel: string) => readFileSync(join(tmpHome, rel), 'utf8');
 
-    it(`${key}: a user's telemetry.ts survives install and uninstall`, () => {
+    it(`${key} (${dir}): a user's telemetry.ts survives install and uninstall`, () => {
       writeFile(generic, MINE);
       expect(cfgFor(key).remove?.()).toBe('unchanged');
       cfgFor(key).apply?.(BIN);
@@ -723,7 +760,7 @@ describe('plugin-file agents never touch a file aiot did not write', () => {
       expect(exists(ours)).toBe(false);
     });
 
-    it(`${key}: install replaces the old module and gives back the file it overwrote`, () => {
+    it(`${key} (${dir}): install replaces the old module and gives back the file it overwrote`, () => {
       writeFile(generic, old);
       writeFile(`${generic}.aiot-backup`, MINE);
       cfgFor(key).apply?.(BIN);
@@ -732,7 +769,7 @@ describe('plugin-file agents never touch a file aiot did not write', () => {
       expect(exists(`${generic}.aiot-backup`)).toBe(false);
     });
 
-    it(`${key}: uninstall alone cleans up an old module and a backup of our own`, () => {
+    it(`${key} (${dir}): uninstall alone cleans up an old module and a backup of our own`, () => {
       writeFile(generic, old);
       writeFile(`${generic}.aiot-backup`, old);
       expect(cfgFor(key).remove?.()).toBe('removed');

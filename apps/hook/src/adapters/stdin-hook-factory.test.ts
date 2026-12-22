@@ -43,7 +43,7 @@ describe('claude-code through the factory — golden output', () => {
         // P14-010: null, not 0 — this fixture's payload carries no `duration_ms`,
         // and PostToolUse omitting it means unmeasured, not instant.
         duration_ms: null,
-        exit_status: null,
+        exit_status: 0,
         input_bytes: 7,
         input_hash: null,
         mcp_server: 'github',

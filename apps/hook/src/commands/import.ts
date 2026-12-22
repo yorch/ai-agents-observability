@@ -2,14 +2,17 @@ import type { Event } from '@ai-agents-observability/schemas';
 
 import { getIngestBaseUrl } from '../lib/config';
 import { loadHookToken } from '../lib/identity';
+import { keepEvents } from '../lib/import-events';
 import { AuthError, checkServerReady, postEventBatch, uploadTranscript } from '../lib/import-ship';
 import {
   type HistoricalSession,
   IMPORT_AGENTS,
   type ImportAgent,
+  type ImportSource,
   importSource,
 } from '../lib/import-source';
 import { readMode, withLease } from '../lib/lease';
+import { liveSince } from '../lib/live-sessions';
 import { log } from '../lib/log';
 import { queuePath } from '../lib/paths';
 import { openQueueReaderRecovering } from '../lib/queue-recovery';
@@ -20,6 +23,7 @@ const BATCH_SIZE = 100;
 export type ImportOptions = {
   agent: ImportAgent;
   dryRun: boolean;
+  includeLive: boolean;
   noTranscripts: boolean;
   quiet: boolean;
   sessionId: string | null;
@@ -28,13 +32,19 @@ export type ImportOptions = {
 
 const IMPORT_HELP = `aiot import [options]
 
-Import historical coding-agent sessions into the observability server. Events and
-transcripts are deduplicated server-side and deterministic client-side — safe to re-run.
+Import historical coding-agent sessions into the observability server. Running the
+same import twice is safe: imported events have fixed ids and the server drops repeats.
+
+Sessions the hooks captured live are recognised by a note the hook leaves on this
+machine, and what was captured is left out. A session captured before that note existed
+(older aiot versions), on another machine, or before \`purge-local\` is NOT recognised:
+importing it counts its events a second time. Use --since or --session to avoid those.
 
 Options:
   --agent <name>          claude-code (default), codex, opencode, pi, or omp
   --since <YYYY-MM-DD>    Only import events on or after this date
   --session <id>          Import only this native or normalized session ID
+  --include-live          Import live-captured sessions in full (counts them twice)
   --no-transcripts        Import events only; skip transcript uploads
   --dry-run               Parse and count; do not POST anything (no auth required)
   --quiet                 Suppress per-session output
@@ -56,6 +66,7 @@ function parseImportArgs(args: string[]): ImportOptions | 'help' | 'error' {
 
   let agent: ImportAgent = 'claude-code';
   let dryRun = false;
+  let includeLive = false;
   let noTranscripts = false;
   let quiet = false;
   let sessionId: string | null = null;
@@ -68,6 +79,8 @@ function parseImportArgs(args: string[]): ImportOptions | 'help' | 'error' {
     }
     if (arg === '--dry-run') {
       dryRun = true;
+    } else if (arg === '--include-live') {
+      includeLive = true;
     } else if (arg === '--no-transcripts') {
       noTranscripts = true;
     } else if (arg === '--quiet') {
@@ -108,7 +121,20 @@ function parseImportArgs(args: string[]): ImportOptions | 'help' | 'error' {
     }
   }
 
-  return { agent, dryRun, noTranscripts, quiet, sessionId, since };
+  return { agent, dryRun, includeLive, noTranscripts, quiet, sessionId, since };
+}
+
+/** Leave out what the hooks already sent for a session captured live on this machine. */
+function withoutLive(source: ImportSource, events: Event[]): Event[] {
+  const first = events[0];
+  const since = first ? liveSince(first.agent_type, first.session_id) : null;
+  if (since === null) {
+    return events;
+  }
+  return keepEvents(
+    events,
+    (event) => source.importsBesideLive?.(event, since) ?? event.ts < since,
+  );
 }
 
 // A drainer holds the lease for at most DRAIN_CAP_MS (120s); wait that out.
@@ -227,6 +253,7 @@ async function runImportUnlocked(
   let totalAccepted = 0;
   let totalDeduped = 0;
   let totalErrors = 0;
+  let totalLive = 0;
   let totalRejected = 0;
   let totalSessions = 0;
   let totalTranscripts = 0;
@@ -237,10 +264,13 @@ async function runImportUnlocked(
       return 1;
     }
     try {
-      const events = await session.events(opts.since);
-      if (events.length === 0) {
+      const all = await session.events(opts.since);
+      if (all.length === 0) {
         continue;
       }
+      const events = opts.includeLive ? all : withoutLive(source, all);
+      const live = all.length - events.length;
+      totalLive += live;
       totalSessions += 1;
       let sessionAccepted = 0;
       let sessionDeduped = 0;
@@ -302,8 +332,9 @@ async function runImportUnlocked(
         const eventSummary = opts.dryRun
           ? `would import ${sessionAccepted}`
           : `accepted=${sessionAccepted} deduped=${sessionDeduped} rejected=${sessionRejected}`;
+        const liveSummary = live > 0 ? ` captured-live=${live}` : '';
         process.stdout.write(
-          `  ${session.sessionId}  events: ${eventSummary}  transcript: ${transcriptStatus}\n`,
+          `  ${session.sessionId}  events: ${eventSummary}${liveSummary}  transcript: ${transcriptStatus}\n`,
         );
       }
     } catch (err) {
@@ -335,6 +366,9 @@ async function runImportUnlocked(
       process.stdout.write(
         `\nImport complete: ${totalAccepted} accepted, ${totalDeduped} deduped, ${totalRejected} rejected, ${totalTranscripts} transcripts uploaded.\n`,
       );
+    }
+    if (totalLive > 0) {
+      process.stdout.write(`${totalLive} events left out: the hooks already captured them live.\n`);
     }
     if (totalErrors > 0) {
       process.stdout.write(`${totalErrors} session(s) had errors (see warnings above).\n`);
