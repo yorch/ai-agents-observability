@@ -1,4 +1,4 @@
-import { PrStateBadge } from '@/components/me/PrStateBadge';
+import { noPrCost, PrStateBadge } from '@/components/me/PrStateBadge';
 import {
   Button,
   ButtonLink,
@@ -127,7 +127,7 @@ function PRsTable({
                 {pr.hasRollup ? pr.sessionCount : '—'}
               </Cell>
               <Cell num className="text-text-2">
-                {pr.hasRollup ? fmtUsd(pr.totalCostUsd) : 'after merge'}
+                {pr.hasRollup ? fmtUsd(pr.totalCostUsd) : noPrCost(pr.state).cell}
               </Cell>
               <Cell num className="text-text-2 text-xs">
                 {pr.costPerLoc != null ? fmtUsdSession(pr.costPerLoc) : '—'}

@@ -1,4 +1,4 @@
-import type { ConfigurableJobName } from './jobs';
+import type { ConfigurableJobName, MaintenanceJobName } from './jobs';
 
 /**
  * What each job does, in the words an admin reads before starting or switching it: on
@@ -7,9 +7,12 @@ import type { ConfigurableJobName } from './jobs';
  * This is the ONE place for that text. A job that deletes, overwrites or sends anything also
  * needs an entry in `RUN_WARNINGS`, which makes the web page ask before running it.
  */
-export const JOB_DESCRIPTIONS: Record<ConfigurableJobName, string> & Record<string, string> = {
-  'backfill-redaction': 'Marks old transcripts that contain redacted secrets.',
-  'backfill-session-ends': 'Corrects the end time of old sessions.',
+export const JOB_DESCRIPTIONS: Record<ConfigurableJobName | MaintenanceJobName, string> &
+  Record<string, string> = {
+  'backfill-redaction':
+    'Corrects which old sessions are marked as containing a secret. Run once after upgrading from 3.3.0 or earlier, before turning on the secret-exposure alert.',
+  'backfill-session-ends':
+    'Corrects the end time of old sessions, which was too early. Run once after upgrading from 3.3.0 or earlier.',
   'compute-cost-attribution': 'Splits the cost of each agent turn across the tools it called.',
   'compute-effectiveness': 'Scores friction and shape for recent sessions.',
   'compute-subject-scores': 'Scores skills and MCP servers for the comparison panels.',
@@ -21,10 +24,14 @@ export const JOB_DESCRIPTIONS: Record<ConfigurableJobName, string> & Record<stri
   'link-turn-events': 'Links each tool call to the agent turn that made it.',
   'reconcile-cost': 'Compares estimated cost with the vendor invoice.',
   'refresh-caggs': 'Rebuilds the daily totals behind the dashboards, for example after an import.',
-  'repair-claude-usage': 'Reports usage that was counted twice. Changes nothing.',
-  'repair-claude-usage-apply': 'Removes usage that was counted twice and recomputes cost.',
-  'reprice-events': 'Reports what repricing history would change. Changes nothing.',
-  'reprice-events-apply': 'Rewrites historical cost with the current prices.',
+  'repair-claude-usage':
+    'Reports Claude Code usage that hooks up to 3.3.0 counted more than once, and what correcting it does to cost. Changes nothing.',
+  'repair-claude-usage-apply':
+    'Deletes the surplus usage the report found and recomputes cost. Read the report and back up the database first.',
+  'reprice-events':
+    'Reports what applying the current prices to past usage would change. Changes nothing.',
+  'reprice-events-apply':
+    'Overwrites past cost with the current prices. Read the report and back up the database first.',
   'run-deletions': 'Erases the data of people who asked for deletion.',
   'send-report-digest': 'Sends the weekly totals to every enabled alert channel.',
   'sweep-abandoned': 'Closes sessions that stopped sending events.',
@@ -36,11 +43,15 @@ export const JOB_DESCRIPTIONS: Record<ConfigurableJobName, string> & Record<stri
   'sync-teams': 'Updates teams and members from GitHub.',
 };
 
-/** Runs that delete or send something: what happens, said before anyone starts one. */
+/** Runs that delete, overwrite or send something: what happens, said before anyone starts one. */
 const RUN_WARNINGS: Record<string, string> = {
   'evaluate-alerts': 'This checks the alert rules and sends new alerts to every enabled channel.',
   'judge-sessions':
     'This sends a sample of developer transcripts to a paid model for grading. The model provider charges for it.',
+  'repair-claude-usage-apply':
+    'This deletes the surplus usage rows and lowers past cost. It cannot be undone. Run repair-claude-usage first to see what changes, and back up the database.',
+  'reprice-events-apply':
+    'This overwrites past cost with the current prices. It cannot be undone. Run reprice-events first to see what changes, and back up the database.',
   'send-report-digest':
     'This sends the weekly totals (sessions and cost) to every enabled alert channel now.',
   'sweep-retention':

@@ -440,6 +440,45 @@ export function mergeOwnedHooks(filePath: string, ours: HookEntries): void {
   writeJsonFile(filePath, { ...existing, hooks: merged });
 }
 
+/**
+ * What an agent's config holds of ours, against what this version of aiot writes:
+ * `outdated` means an older version wired it and `aiot install` would add something.
+ */
+export type WiringState = 'none' | 'current' | 'outdated';
+
+/**
+ * {@link WiringState} of a file {@link mergeOwnedHooks} writes. Only whether each event has an
+ * entry of ours is compared, not its content: the binary may have moved, and the user may have
+ * reordered keys or added a timeout.
+ */
+export function ownedHooksState(filePath: string, ours: HookEntries): WiringState {
+  const existing = readJsonFile<unknown>(filePath);
+  if (!isPlainRecord(existing) || !isPlainRecord(existing.hooks)) {
+    return 'none';
+  }
+  const wired = new Set(
+    Object.entries(existing.hooks)
+      .filter(([, entries]) => Array.isArray(entries) && entries.some((e) => stripEntry(e) !== e))
+      .map(([event]) => event),
+  );
+  if (wired.size === 0) {
+    return 'none';
+  }
+  return Object.keys(ours).every((event) => wired.has(event)) ? 'current' : 'outdated';
+}
+
+/** Stands for the binary's path when a generated file is compared with the one on disk. */
+const ANY_BIN = 'AIOT_BIN';
+
+/** Is `text` what `render` produces, for whichever binary path it was installed with? */
+export function isRenderedFor(text: string, render: (bin: string) => string): boolean {
+  const pattern = render(ANY_BIN)
+    .split(ANY_BIN)
+    .map((part) => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'))
+    .join('[^\\n]+');
+  return new RegExp(`^${pattern}$`).test(text);
+}
+
 /** Undo {@link mergeOwnedHooks}. Returns false when nothing of ours was there. */
 export function removeOwnedHooks(filePath: string): boolean {
   const existing = readJsonFile<unknown>(filePath);
@@ -522,10 +561,33 @@ export function writeOwnedPlugin(filePath: string, content: string, legacy: stri
   if (existsSync(filePath) && !isOwnedPlugin(readFileSync(filePath, 'utf8'))) {
     throw new Error(`${filePath} exists and was not written by aiot; not changed. Move it away`);
   }
-  writeTextFile(filePath, `${PLUGIN_MARKER}\n${content}\n`);
+  writeTextFile(filePath, pluginFile(content));
   for (const path of legacy) {
     removeLegacyPlugin(path);
   }
+}
+
+function pluginFile(content: string): string {
+  return `${PLUGIN_MARKER}\n${content}\n`;
+}
+
+/** {@link WiringState} of a module {@link writeOwnedPlugin} writes. */
+export function ownedPluginState(
+  filePath: string,
+  render: (bin: string) => string,
+  legacy: string[] = [],
+): WiringState {
+  const owned = [filePath, ...legacy].filter(
+    (path) => existsSync(path) && isOwnedPlugin(readFileSync(path, 'utf8')),
+  );
+  if (owned.length === 0) {
+    return 'none';
+  }
+  return owned.length === 1 &&
+    owned[0] === filePath &&
+    isRenderedFor(readFileSync(filePath, 'utf8'), (bin) => pluginFile(render(bin)))
+    ? 'current'
+    : 'outdated';
 }
 
 /** Delete our plugin module and any legacy copy. Files aiot did not write are left alone. */

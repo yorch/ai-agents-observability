@@ -30,7 +30,7 @@ export function SignOutButton() {
           });
         }}
         className="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-3 transition-colors hover:bg-surface-2 hover:text-text-2 disabled:opacity-50"
-        title="Sign out"
+        title="Sign out, also in your other browsers"
         aria-label="Sign out"
       >
         <SignOutIcon size={15} />

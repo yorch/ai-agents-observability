@@ -3,7 +3,12 @@ import type { AdminAuditEntry } from '@ai-agents-observability/queries/page-quer
 import { auditUserRef } from '@ai-agents-observability/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { AUDIT_LABELS, describeAdminAudit, describeAudit } from '../src/lib/audit-view';
+import {
+  AUDIT_LABELS,
+  describeAdminAudit,
+  describeAudit,
+  ownAuditActionOption,
+} from '../src/lib/audit-view';
 
 const ME = '00000000-0000-4000-8000-000000000001';
 const INES = '00000000-0000-4000-8000-000000000002';
@@ -26,6 +31,21 @@ const row = (over: Partial<OwnAuditEntry>): OwnAuditEntry => ({
   ...over,
 });
 const view = (over: Partial<OwnAuditEntry>) => describeAudit(row(over), ME, people);
+
+it('names a filter after everything its rows say', () => {
+  const own = { actorUserId: ME, ownSession: true, targetSessionId: SESSION };
+  expect(ownAuditActionOption('GRANT_REQUESTED').toLowerCase()).toContain(
+    view({ ...own, action: 'GRANT_REQUESTED' }).what,
+  );
+  expect(ownAuditActionOption('GRANT_APPROVED').toLowerCase()).toContain(
+    view({ ...own, action: 'GRANT_APPROVED' }).what,
+  );
+  expect(ownAuditActionOption('GRANT_APPROVED').toLowerCase()).toContain(
+    view({ action: 'GRANT_APPROVED' }).what,
+  );
+  expect(ownAuditActionOption('GRANT_REVOKED')).toContain('stopped sharing');
+  expect(ownAuditActionOption('VIEW_TRANSCRIPT')).toBe('Read a transcript');
+});
 
 describe('describeAudit', () => {
   it('names an actor who has no GitHub login, and the client they used', () => {

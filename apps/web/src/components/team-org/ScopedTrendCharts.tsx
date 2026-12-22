@@ -26,6 +26,8 @@ import { WeeklyDigestTable } from './WeeklyDigestTable';
 
 export type { TrendPeriod };
 
+/** A closed table does not print, and here nothing else is in the card. */
+const DATA_CARD = 'lg:col-span-2 print:has-[details:not([open])]:hidden';
 const MIN_POINTS = 2;
 const xTitleOf = (rows: Held<unknown>) =>
   rows.hidden ? 'Day (UTC), without hidden and inactive days' : 'Day (UTC), active days only';
@@ -128,11 +130,7 @@ export function ScopedTrendCharts({
           />
         )}
       </Card>
-      <Card
-        title="Trend data"
-        caption="The exact values behind the charts."
-        className="lg:col-span-2"
-      >
+      <Card title="Trend data" caption="The exact values behind the charts." className={DATA_CARD}>
         <HiddenNote noun="day" rows={rows} />
         {points.length === 0 ? (
           rows.hidden ? null : (
@@ -233,7 +231,7 @@ function ConcurrencyCharts({ rows }: { rows: Held<ConcurrencyPoint> }) {
       <Card
         title="Parallel session data"
         caption="The exact values behind the charts."
-        className="lg:col-span-2"
+        className={DATA_CARD}
       >
         <HiddenNote noun="day" rows={rows} />
         {active.length === 0 ? (

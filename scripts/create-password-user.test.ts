@@ -18,12 +18,36 @@ function run(args: string[], opts: { db?: string; stdin?: string } = {}) {
   };
 }
 
+/** Runs the script on a terminal and answers its prompts in turn. */
+async function runAtTerminal(args: string[], db: string, answers: string[]) {
+  let output = '';
+  const left = [...answers];
+  const proc = Bun.spawn(['bun', SCRIPT, ...args], {
+    env: { ...process.env, DATABASE_URL: db },
+    terminal: {
+      data(terminal, data) {
+        const text = Buffer.from(data).toString();
+        output += text;
+        // After the prompt, once the script has turned echo off and is reading.
+        if (/: $/.test(text) && left.length > 0) {
+          setTimeout(() => terminal.write(`${left.shift()}\n`), 200);
+        }
+      },
+    },
+  });
+  return { code: await proc.exited, output };
+}
+
 describe('arguments', () => {
   it.each([
     [['--email', 'nope'], 'Not a valid email address: nope'],
     [['--email', 'a@example.com', '--role', 'boss'], 'Unknown role: boss'],
     [['--email', 'a@example.com', '--rol', 'member'], "Unknown option '--rol'"],
     [['--github-login', 'octo'], '--github-login only goes with --role'],
+    [
+      ['--github-login', 'octo', '--role', 'member', '--reset-password'],
+      '--github-login only goes with --role',
+    ],
     [[], 'Usage:'],
     [['--email', 'a@example.com'], 'DATABASE_URL environment variable is required'],
   ])('refuses %j', (args, message) => {
@@ -53,15 +77,73 @@ describe.skipIf(process.env.RUN_DB_TESTS !== '1' || !url)('against Postgres', ()
   it('creates the first admin, with the password read from stdin', async () => {
     const r = run(['--email', ` ANN@${domain}`, '--role', 'org-admin'], {
       db: url,
-      stdin: ' s3cret pw \n',
+      stdin: ' s3cret password \n',
     });
     expect(r).toMatchObject({ code: 0, stderr: '' });
     expect(r.stdout).toContain(`Org role of ${email}: ORG_ADMIN`);
     const user = await find();
     expect(user.orgRole).toBe('ORG_ADMIN');
-    expect(await verifyPassword(' s3cret pw ', user.passwordHash as string)).toBe(true);
+    expect(await verifyPassword(' s3cret password ', user.passwordHash as string)).toBe(true);
     const audit = await db.auditLog.findMany({ where: { targetUserId: user.id } });
     expect(audit.map((a) => [a.action, a.actorUserId])).toEqual([['ROLE_GRANT', null]]);
+  });
+
+  it('refuses a short password, typed or given, and changes nothing', async () => {
+    const other = `short@${domain}`;
+    for (const r of [
+      run(['--email', other], { db: url, stdin: 'abc12\n' }),
+      run(['--email', other, '--password', 'abc12'], { db: url }),
+    ]) {
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain('at least 12 characters');
+    }
+    expect(await db.user.findUnique({ where: { email: other } })).toBeNull();
+  });
+
+  it('says that a role change keeps the password, and sets a new one on request', async () => {
+    const before = await find();
+    const again = run(['--email', email, '--role', 'org-admin'], {
+      db: url,
+      stdin: 'another password\n',
+    });
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('password is not changed');
+    expect(again.stdout).toContain('--reset-password');
+    expect((await find()).passwordHash).toBe(before.passwordHash);
+
+    const reset = run(['--email', email, '--role', 'org-admin', '--reset-password'], {
+      db: url,
+      stdin: 'another password\n',
+    });
+    expect(reset).toMatchObject({ code: 0, stderr: '' });
+    expect(reset.stdout).toContain('Updated password');
+    expect(await verifyPassword('another password', (await find()).passwordHash as string)).toBe(
+      true,
+    );
+    expect(run(['--email', `nobody@${domain}`, '--reset-password'], { db: url }).stderr).toContain(
+      'No account with email',
+    );
+  });
+
+  it('asks twice at a terminal, and refuses two different answers', async () => {
+    const before = await find();
+    const slip = await runAtTerminal(['--email', email, '--reset-password'], url, [
+      'terminal password',
+      'terminal passwrod',
+    ]);
+    expect(slip.output).toContain('The two passwords are not the same');
+    expect(slip.output).not.toContain('terminal pass');
+    expect(slip.code).toBe(1);
+    expect((await find()).passwordHash).toBe(before.passwordHash);
+
+    const ok = await runAtTerminal(['--email', email, '--reset-password'], url, [
+      'terminal password',
+      'terminal password',
+    ]);
+    expect(ok.code).toBe(0);
+    expect(await verifyPassword('terminal password', (await find()).passwordHash as string)).toBe(
+      true,
+    );
   });
 
   it('keeps the password on a role change, and the last admin', async () => {

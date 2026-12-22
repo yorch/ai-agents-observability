@@ -22,7 +22,7 @@ There are no dedicated OAuth metrics yet. For now rely on web and ingest logs.
 **Web logs:**
 
 ```bash
-docker compose -f docker-compose.app.yml logs -f web
+docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml logs -f web
 ```
 
 Search these logs for the support reference shown on the login page. It is the callback

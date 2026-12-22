@@ -2,7 +2,13 @@ import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EventType, ToolInfo } from '@ai-agents-observability/schemas';
 
-import { dirExists, homeDir, writeJsonFile } from '../lib/config-wire';
+import {
+  dirExists,
+  type HookEntries,
+  homeDir,
+  ownedHooksState,
+  writeJsonFile,
+} from '../lib/config-wire';
 
 import type { HookAdapter, RemoveOutcome } from './index';
 import {
@@ -225,8 +231,8 @@ function buildCopilotToolInfo(
 // local clock either way; the agent's value rides along in metadata untouched, so
 // neither encoding is lost or misparsed.
 
-function renderSnippet(bin: string): string {
-  const hooks: Record<string, unknown[]> = {};
+function copilotConfig(bin: string) {
+  const hooks: HookEntries = {};
   for (const [kind, copilotEvent] of Object.entries(HOOK_KIND_TO_COPILOT_EVENT)) {
     hooks[copilotEvent] = [
       {
@@ -238,7 +244,11 @@ function renderSnippet(bin: string): string {
       },
     ];
   }
-  return JSON.stringify({ disableAllHooks: false, hooks, version: 1 }, null, 2);
+  return { disableAllHooks: false, hooks, version: 1 };
+}
+
+function renderSnippet(bin: string): string {
+  return JSON.stringify(copilotConfig(bin), null, 2);
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
@@ -255,17 +265,7 @@ function applyCopilot(bin: string): string | null {
   const hookFile = COPILOT_HOOK_FILE();
   try {
     // We own this file entirely — no merge needed, just write it.
-    const hooks: Record<string, unknown[]> = {};
-    for (const [kind, copilotEvent] of Object.entries(HOOK_KIND_TO_COPILOT_EVENT)) {
-      hooks[copilotEvent] = [
-        {
-          command: [bin, 'hook', kind, '--agent', 'copilot'],
-          timeoutSec: 5,
-          type: 'command',
-        },
-      ];
-    }
-    writeJsonFile(hookFile, { disableAllHooks: false, hooks, version: 1 });
+    writeJsonFile(hookFile, copilotConfig(bin));
     return `wrote ${hookFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring Copilot CLI: ${(err as Error).message}\n`);
@@ -299,6 +299,7 @@ export const copilotAdapter: HookAdapter = createStdinHookAdapter({
     remove: removeCopilot,
     renderSnippet,
     settingsHint: 'Write this to ~/.copilot/hooks/aiot.json:',
+    wiring: () => ownedHooksState(COPILOT_HOOK_FILE(), copilotConfig('aiot').hooks),
   },
   nativeEvents: HOOK_KIND_TO_COPILOT_EVENT,
   // No `transcriptKinds`, so `transcriptTarget` stays the factory default (null)

@@ -1,5 +1,15 @@
 import Link from 'next/link';
-import { axisMoney, Card, CardEmpty, Cell, ChartHover, cx, Row, Table } from '@/components/ui';
+import {
+  axisMoney,
+  Card,
+  CardEmpty,
+  Cell,
+  ChartHover,
+  cx,
+  Row,
+  ScrollX,
+  Table,
+} from '@/components/ui';
 import { axisTicks, niceMax } from '@/components/ui/chart/scale';
 import { fmtDurationSec, fmtUsd, fmtUsdSession } from '@/lib/fmt';
 import type { CostDurationPoint, ScatterPoints } from '@/lib/scatter-queries';
@@ -89,73 +99,80 @@ export function CostDurationScatter({
     >
       <ChartHover>
         <p className="mb-3 text-[10px] text-text-3">Cost (USD)</p>
-        {/* biome-ignore lint/a11y/useSemanticElements: a chart is not a form fieldset */}
-        <div
-          className="relative mr-4 ml-12 h-64 border-b border-l border-border"
-          // A group, not an img: an img's children are presentational, and the
-          // marks inside are keyboard stops.
-          role="group"
-          aria-label="Scatter plot of session cost against duration"
-        >
-          {costTicks.map((tick) => (
+        <ScrollX label="Cost vs duration">
+          {/* On a phone the plot scrolls: squeezed, neighbouring circles cover each other's number. */}
+          <div className={cx('pt-4 pb-6', aggregate && 'min-w-[40rem]')}>
+            {/* biome-ignore lint/a11y/useSemanticElements: a chart is not a form fieldset */}
             <div
-              aria-hidden="true"
-              className="absolute inset-x-0 border-t border-grid"
-              key={tick}
-              style={{ bottom: `${(tick / maxCost) * 100}%` }}
+              className="relative mr-4 ml-12 h-64 border-b border-l border-border"
+              // A group, not an img: an img's children are presentational, and the
+              // marks inside are keyboard stops.
+              role="group"
+              aria-label="Scatter plot of session cost against duration"
             >
-              <span className="absolute top-0 -left-2 -translate-x-full -translate-y-1/2 font-mono text-[10px] text-text-3">
-                {axisMoney(tick)}
-              </span>
+              {costTicks.map((tick) => (
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 border-t border-grid"
+                  key={tick}
+                  style={{ bottom: `${(tick / maxCost) * 100}%` }}
+                >
+                  <span className="absolute top-0 -left-2 -translate-x-full -translate-y-1/2 font-mono text-[10px] text-text-3">
+                    {axisMoney(tick)}
+                  </span>
+                </div>
+              ))}
+              {xTicks.map((tick) => (
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-y-0 border-l border-grid"
+                  key={tick}
+                  style={{ left: `${(tick / maxDuration) * 100}%` }}
+                >
+                  <span className="absolute top-full left-0 mt-1.5 -translate-x-1/2 whitespace-nowrap font-mono text-[10px] text-text-3">
+                    {fmtEdge(tick)}
+                  </span>
+                </div>
+              ))}
+              {points.map((point, index) => {
+                // Aggregate marks sit at the middle of the range they stand for.
+                const left =
+                  ((point.durationSeconds +
+                    (aggregate ? (point.durationStepSeconds ?? 0) / 2 : 0)) /
+                    maxDuration) *
+                  100;
+                const bottom =
+                  ((point.costUsd + (aggregate ? (point.costStepUsd ?? 0) / 2 : 0)) / maxCost) *
+                  100;
+                const text = bucketLabels(point, aggregate);
+                // Area, not width, carries the count.
+                const size = aggregate
+                  ? Math.max(MIN_DOT_PX, MAX_DOT_PX * Math.sqrt(point.sessionCount / maxCount))
+                  : MIN_DOT_PX;
+                const label = `${text.duration} · ${text.cost}${point.sessionCount > 1 ? ` · ${point.sessionCount} sessions` : ''}`;
+                return (
+                  <span
+                    key={`${point.durationSeconds}-${point.costUsd}-${index}`}
+                    role="img"
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: chart marks need keyboard tooltip parity
+                    tabIndex={0}
+                    aria-label={label}
+                    data-tip={`${text.duration}|${text.cost}${point.sessionCount > 1 ? ` (${point.sessionCount})` : ''}`}
+                    className={cx(
+                      'absolute flex -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border border-accent outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent',
+                      aggregate ? 'bg-surface font-mono text-[10px] text-text' : 'bg-accent/60',
+                    )}
+                    style={{ bottom: `${bottom}%`, height: size, left: `${left}%`, width: size }}
+                  >
+                    {aggregate && size >= 18 ? point.sessionCount : null}
+                  </span>
+                );
+              })}
             </div>
-          ))}
-          {xTicks.map((tick) => (
-            <div
-              aria-hidden="true"
-              className="absolute inset-y-0 border-l border-grid"
-              key={tick}
-              style={{ left: `${(tick / maxDuration) * 100}%` }}
-            >
-              <span className="absolute top-full left-0 mt-1.5 -translate-x-1/2 whitespace-nowrap font-mono text-[10px] text-text-3">
-                {fmtEdge(tick)}
-              </span>
-            </div>
-          ))}
-          {points.map((point, index) => {
-            // Aggregate marks sit at the middle of the range they stand for.
-            const left =
-              ((point.durationSeconds + (aggregate ? (point.durationStepSeconds ?? 0) / 2 : 0)) /
-                maxDuration) *
-              100;
-            const bottom =
-              ((point.costUsd + (aggregate ? (point.costStepUsd ?? 0) / 2 : 0)) / maxCost) * 100;
-            const text = bucketLabels(point, aggregate);
-            // Area, not width, carries the count.
-            const size = aggregate
-              ? Math.max(MIN_DOT_PX, MAX_DOT_PX * Math.sqrt(point.sessionCount / maxCount))
-              : MIN_DOT_PX;
-            const label = `${text.duration} · ${text.cost}${point.sessionCount > 1 ? ` · ${point.sessionCount} sessions` : ''}`;
-            return (
-              <span
-                key={`${point.durationSeconds}-${point.costUsd}-${index}`}
-                role="img"
-                // biome-ignore lint/a11y/noNoninteractiveTabindex: chart marks need keyboard tooltip parity
-                tabIndex={0}
-                aria-label={label}
-                data-tip={`${text.duration}|${text.cost}${point.sessionCount > 1 ? ` (${point.sessionCount})` : ''}`}
-                className={cx(
-                  'absolute flex -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border border-accent outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent',
-                  aggregate ? 'bg-surface font-mono text-[10px] text-text' : 'bg-accent/60',
-                )}
-                style={{ bottom: `${bottom}%`, height: size, left: `${left}%`, width: size }}
-              >
-                {aggregate && size >= 18 ? point.sessionCount : null}
-              </span>
-            );
-          })}
-        </div>
+          </div>
+        </ScrollX>
       </ChartHover>
-      <p className="mt-6 text-center text-[10px] text-text-3">Duration</p>
+      <p className="text-center text-[10px] text-text-3">Duration</p>
       <details className="mt-4 text-sm text-text-2">
         <summary className="cursor-pointer text-text-3">View scatter data</summary>
         <Table

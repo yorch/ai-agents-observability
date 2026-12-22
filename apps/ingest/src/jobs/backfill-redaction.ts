@@ -156,6 +156,12 @@ export async function runBackfillRedaction(
       { candidates, failed, flagged, jobName, scanned, skipped },
       'Redaction-flag backfill complete',
     );
-    return itemOutcome(failed, candidates, 'transcript scans');
+    const missing =
+      skipped > 0 ? ` ${skipped} could not be read (missing or damaged) and stay as they are.` : '';
+    return (
+      itemOutcome(failed, candidates, 'transcript scans') ?? {
+        summary: `Read ${scanned} transcripts, corrected ${flagged}.${missing}`,
+      }
+    );
   });
 }

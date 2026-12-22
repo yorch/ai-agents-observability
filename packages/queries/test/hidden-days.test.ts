@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { whoCanBeWorkedOut } from '../test/subtracting-reader';
 import {
   type DaySlice,
   endOfUtcDay,
@@ -7,7 +6,8 @@ import {
   planDays,
   trendDayName,
   utcDay,
-} from './hidden-days';
+} from '../src/hidden-days';
+import { whoCanBeWorkedOut } from './subtracting-reader';
 
 const day = (n: number) => new Date(Date.UTC(2026, 0, n));
 const slice = (n: number, users: string, part = 1): DaySlice => ({

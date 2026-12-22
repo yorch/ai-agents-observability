@@ -106,7 +106,12 @@ export {
   jobRunWarning,
   jobScheduleWarning,
 } from './job-descriptions';
-export { CONFIGURABLE_JOBS, type ConfigurableJobName } from './jobs';
+export {
+  CONFIGURABLE_JOBS,
+  type ConfigurableJobName,
+  MAINTENANCE_JOBS,
+  type MaintenanceJobName,
+} from './jobs';
 export type {
   JudgeCoherenceLabel,
   JudgeCompletionLabel,

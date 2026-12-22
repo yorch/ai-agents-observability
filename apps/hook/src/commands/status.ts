@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 
+import { ADAPTERS } from '../adapters';
 import type { FlusherStatus } from '../flusher';
 import { heartbeatAgeSeconds } from '../flusher';
 import { type DrainStatus, readDrainStatus } from '../lib/lease';
@@ -101,23 +102,25 @@ export async function runStatus(): Promise<number> {
 
   // ── Damaged queue ─────────────────────────────────────────────────────────────
   const depthText = damaged === null ? String(queueDepth) : `UNREADABLE (${damaged})`;
-  const damageLines: string[] = [];
+  const warningLines: string[] = [];
   if (damaged !== null) {
-    damageLines.push(
+    warningLines.push(
       `WARNING: ${queuePath()} is damaged. The next agent hook moves it aside and starts a fresh queue.`,
     );
   }
   const kept = corruptQueueFiles().filter((file) => !/-(wal|shm)$/.test(file));
   if (kept.length > 0) {
-    damageLines.push(
+    warningLines.push(
       `note: a damaged queue was moved aside; its events were not delivered: ${kept.join(', ')}`,
     );
   }
 
+  warningLines.push(...outdatedWiringLines());
+
   // ── Output ────────────────────────────────────────────────────────────────────
   if (drain.mode === 'on-demand') {
     process.stdout.write(
-      `${[...onDemandLines({ authLine, depthText, drain, flusherState, oldestQueued, paused }), ...damageLines].join('\n')}\n`,
+      `${[...onDemandLines({ authLine, depthText, drain, flusherState, oldestQueued, paused }), ...warningLines].join('\n')}\n`,
     );
     // Without spawning anything: leftover units (a half-failed mode switch) would
     // keep a resident daemon running beside the drainers.
@@ -166,9 +169,28 @@ export async function runStatus(): Promise<number> {
     lines.push(`shipper:     ${shipperRunning}`);
   }
 
-  lines.push(...damageLines);
+  lines.push(...warningLines);
   process.stdout.write(`${lines.join('\n')}\n`);
   return 0;
+}
+
+/** Agents whose hooks an older aiot installed: a new binary alone does not add the new ones. */
+function outdatedWiringLines(): string[] {
+  const outdated = Object.values(ADAPTERS)
+    .map((adapter) => adapter.installConfig())
+    .filter((cfg) => {
+      try {
+        return cfg.wiring?.() === 'outdated';
+      } catch {
+        return false; // an unreadable config is `aiot install`'s to report
+      }
+    })
+    .map((cfg) => cfg.agentName);
+  return outdated.length === 0
+    ? []
+    : [
+        `WARNING: hooks installed by an older aiot, so some activity is not captured: ${outdated.join(', ')}. Run \`aiot install\` to update them.`,
+      ];
 }
 
 function age(ms: number): string {

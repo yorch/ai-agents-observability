@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import {
   homeDir as configHomeDir,
   dirExists,
+  ownedPluginState,
   PLUGIN_FILE_NAME,
   removeOwnedPlugin,
   writeOwnedPlugin,
@@ -94,6 +95,7 @@ export const piAdapter: HookAdapter = createPiFamilyAdapter({
     remove: removePi,
     renderSnippet,
     settingsHint: 'Add a Pi extension (~/.pi/agent/extensions/aiot-telemetry.ts):',
+    wiring: () => ownedPluginState(PI_PLUGIN_FILE(), renderSnippet, PI_LEGACY_FILES()),
   },
   sessionRoots: () => [join(PI_HOME(), 'agent', 'sessions')],
 });

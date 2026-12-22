@@ -443,6 +443,21 @@ export async function repairClaudeUsage(
   return report;
 }
 
+/** The report in a few words, for /admin/jobs. */
+export function repairSummary(r: RepairReport, apply: boolean): string {
+  const cost = `$${r.before.costUsd.toFixed(2)} to $${r.after.costUsd.toFixed(2)}`;
+  const unread = r.noTranscript + r.unusableTranscript;
+  return [
+    `Checked ${r.scanned} sessions.`,
+    r.repairable === 0
+      ? 'None left to repair.'
+      : apply
+        ? `Repaired ${r.repairable}. Total cost went from ${cost}.`
+        : `${r.repairable} counted usage more than once. A repair takes the total cost from ${cost}.`,
+    ...(unread > 0 ? [`${unread} have no usable transcript and stay as they are.`] : []),
+  ].join(' ');
+}
+
 export async function runRepairClaudeUsage(
   db: Db,
   s3: S3Client,
@@ -453,12 +468,15 @@ export async function runRepairClaudeUsage(
   const apply = opts.apply === true;
   const jobName = apply ? 'repair-claude-usage-apply' : 'repair-claude-usage';
   await withJobRun(db, jobName, opts.logger, async () => {
-    const { failed } = await repairClaudeUsage(db, s3, bucket, priceTables, {
+    const report = await repairClaudeUsage(db, s3, bucket, priceTables, {
       apply,
       logger: opts.logger,
     });
-    if (failed > 0) {
-      throw new Error(`${failed} session(s) failed and were left as they were; run it again`);
+    if (report.failed > 0) {
+      throw new Error(
+        `${report.failed} session(s) failed and were left as they were; run it again`,
+      );
     }
+    return { summary: repairSummary(report, apply) };
   });
 }

@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, ArrowRightIcon } from '@/components/icons';
-import { Button, Card, Input } from '@/components/ui';
+import { Button, ButtonLink, Card, EmptyState, Input } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
 import { parsePageParam } from '@/lib/pagination';
@@ -64,7 +64,7 @@ export default async function MeSearchPage({
             <h2 className="font-display text-sm font-semibold text-text">
               Matches {results.total > 0 && `(${results.total} sessions)`}
             </h2>
-            {totalPages > 1 && (
+            {totalPages > 1 && page <= totalPages && (
               <div className="flex items-center gap-2 text-sm">
                 {page > 1 && (
                   <a
@@ -89,7 +89,18 @@ export default async function MeSearchPage({
             )}
           </div>
 
-          {results.sessions.length === 0 ? (
+          {results.sessions.length === 0 && results.total > 0 ? (
+            <EmptyState
+              title="Nothing on this page"
+              action={
+                <ButtonLink variant="secondary" href={buildUrl(query, 1)}>
+                  Back to page 1
+                </ButtonLink>
+              }
+            >
+              The matching sessions start on an earlier page.
+            </EmptyState>
+          ) : results.sessions.length === 0 ? (
             <p className="text-sm text-text-3">
               No matching sessions. If the session is from today, try again tomorrow.
             </p>

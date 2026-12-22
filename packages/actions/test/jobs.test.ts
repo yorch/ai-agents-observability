@@ -89,7 +89,55 @@ describe('triggerJob', () => {
   });
 });
 
+describe('triggerJob, one-off maintenance jobs', () => {
+  it('requests a run without a stored row or a schedule, and audits it', async () => {
+    const db = makeDb();
+    const r = await triggerJob(makeCtx(db), { jobName: 'backfill-redaction' });
+    expect(r).toMatchObject({ ok: true, value: { tier: 1 } });
+    const now = new Date('2026-01-01T00:00:00Z');
+    expect(db.jobConfig.upsert).toHaveBeenCalledWith({
+      create: {
+        enabled: false,
+        jobName: 'backfill-redaction',
+        runHourUtc: 0,
+        runMinuteUtc: 0,
+        runRequestedAt: now,
+      },
+      update: { runRequestedAt: now },
+      where: { jobName: 'backfill-redaction' },
+    });
+    expect(audits(db)[0]?.action).toBe('ADMIN_JOB_TRIGGERED');
+  });
+
+  it('refuses a demoted actor, and jobs that are neither configurable nor maintenance', async () => {
+    const db = makeDb({ orgRole: 'MEMBER' });
+    expect(await triggerJob(makeCtx(db), { jobName: 'backfill-redaction' })).toMatchObject({
+      code: 'forbidden',
+    });
+    expect(
+      await triggerJob(makeCtx(makeDb()), { jobName: 'compute-effectiveness-backfill' }),
+    ).toMatchObject({ code: 'invalid_input' });
+    expect(db.jobConfig.upsert).not.toHaveBeenCalled();
+  });
+
+  it('never gives a maintenance job a schedule', async () => {
+    expect(
+      await updateJobConfig(makeCtx(makeDb()), {
+        enabled: true,
+        jobName: 'repair-claude-usage-apply',
+        runHourUtc: 1,
+        runMinuteUtc: 0,
+      }),
+    ).toMatchObject({ code: 'invalid_input' });
+  });
+});
+
 describe('classifyJobMutation', () => {
+  it.each(['repair-claude-usage-apply', 'reprice-events-apply', 'sweep-retention'])(
+    'a run of %s, which rewrites or deletes data, is tier 2',
+    (jobName) => expect(classifyJobMutation({ jobName, kind: 'trigger' })).toBe(2),
+  );
+
   it('flags enabling judge-sessions and disabling sweep-retention', () => {
     expect(
       classifyJobMutation({
