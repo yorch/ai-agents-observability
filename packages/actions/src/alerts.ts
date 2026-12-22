@@ -416,7 +416,10 @@ export async function addChannel(
       );
       return {
         channelId: row.id,
-        message: 'Channel added.',
+        message:
+          type === 'email'
+            ? 'Channel added. Email is sent by the ingest service and needs SMTP_HOST and SMTP_FROM set there; without them nothing is delivered.'
+            : 'Channel added.',
         tier: classifyAlertMutation({ kind: 'channel_add' }),
       };
     });

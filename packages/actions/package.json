@@ -12,7 +12,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "test:db": "RUN_DB_TESTS=1 vitest run --passWithNoTests test/locking.db.test.ts"
+    "test:db": "RUN_DB_TESTS=1 vitest run --passWithNoTests test/locking.db.test.ts test/admin-guards.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/access": "workspace:*",

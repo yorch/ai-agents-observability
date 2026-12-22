@@ -75,8 +75,14 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
         a.where.sessionId === SESSION ? { userId: OTHER } : null,
       ),
     },
-    team: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
-    teamMember: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
+    team: {
+      findUnique: vi.fn(async () => ({ retentionDays: null })),
+      updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })),
+    },
+    teamMember: {
+      findFirst: vi.fn(async () => ({ roleInTeam: 'MEMBER' })),
+      updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })),
+    },
     user: {
       findFirst: vi.fn(async (a: { where: { id: string } }) =>
         (opts.users ?? LIVE).includes(a.where.id) ? { id: a.where.id } : null,
@@ -380,7 +386,7 @@ describe('setOrgRole', () => {
     });
     expect(h.audits[0]).toMatchObject({
       action: 'ROLE_GRANT',
-      justification: 'Set org role to INVESTIGATOR',
+      justification: 'Set org role to INVESTIGATOR (was MEMBER)',
     });
   });
 
@@ -457,9 +463,13 @@ describe('setTeamRole', () => {
     });
     expect(h.tx.teamMember.updateMany).toHaveBeenCalledWith({
       data: { roleInTeam: 'LEAD' },
-      where: { leftAt: null, teamId: 't1', userId: OTHER },
+      where: { leftAt: null, teamId: 't1', user: { deactivatedAt: null }, userId: OTHER },
     });
-    expect(h.audits[0]).toMatchObject({ action: 'ROLE_GRANT', targetTeamId: 't1' });
+    expect(h.audits[0]).toMatchObject({
+      action: 'ROLE_GRANT',
+      justification: 'Set team role to LEAD (was MEMBER)',
+      targetTeamId: 't1',
+    });
   });
 
   it('refuses making yourself LEAD (F15), on web policy', async () => {
@@ -503,12 +513,12 @@ describe('setTeamRetention', () => {
     });
     expect(h.audits[0]).toMatchObject({
       action: 'RETENTION_OVERRIDE_CHANGED',
-      justification: 'Set retention override to 90 days',
+      justification: 'Set retention override to 90 days (was the global default)',
     });
     const c = harness();
     await setTeamRetention(c.ctx, { retentionDays: null, teamId: 't1' });
     expect(c.audits[0]?.justification).toBe(
-      'Cleared retention override (revert to global default)',
+      'Cleared retention override (revert to global default) (was the global default)',
     );
   });
 

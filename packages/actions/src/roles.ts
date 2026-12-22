@@ -259,7 +259,7 @@ export async function setOrgRole(
       {
         action: 'ROLE_GRANT',
         actorUserId: ctx.actor.userId,
-        justification: `Set org role to ${input.role}`,
+        justification: `Set org role to ${input.role} (was ${target.orgRole})`,
         targetUserId: input.userId,
       },
       ctx.meta,
@@ -297,9 +297,15 @@ export async function setTeamRole(
     }
     // `leftAt: null` matches the page (active members only); updateMany so a
     // removed row is a no-op, not a thrown P2025.
+    const member = { leftAt: null, teamId: input.teamId, userId: input.userId };
+    const before = await tx.teamMember.findFirst({
+      select: { roleInTeam: true },
+      where: member,
+    });
     const { count } = await tx.teamMember.updateMany({
       data: { roleInTeam: input.role },
-      where: { leftAt: null, teamId: input.teamId, userId: input.userId },
+      // A deactivated account only ever loses access.
+      where: input.role === 'MEMBER' ? member : { ...member, user: { deactivatedAt: null } },
     });
     if (count === 0) {
       return actionFail('conflict', 'Active member not found — refresh and try again.');
@@ -309,7 +315,7 @@ export async function setTeamRole(
       {
         action: 'ROLE_GRANT',
         actorUserId: ctx.actor.userId,
-        justification: `Set team role to ${input.role}`,
+        justification: `Set team role to ${input.role} (was ${before?.roleInTeam ?? 'unknown'})`,
         targetTeamId: input.teamId,
         targetUserId: input.userId,
       },
