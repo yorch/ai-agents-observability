@@ -181,6 +181,7 @@ describe.skipIf(!RUN_DB_TESTS)('days and totals, subtracted (real Postgres)', ()
 
   it('nothing is about one or two people, over many periods, repos and reports', async () => {
     let hidden = 0;
+    let shown = 0;
     for (let round = 0; round < 4; round++) {
       await store(randomSessions(Date.now()));
       const { answers, statusOf } = await everythingAsked(Date.now());
@@ -190,9 +191,11 @@ describe.skipIf(!RUN_DB_TESTS)('days and totals, subtracted (real Postgres)', ()
       );
       expect(who).toBeNull();
       hidden += [...statusOf.values()].filter((s) => s === 'hidden').length;
-      // Still worth a look: most days are there.
-      expect([...statusOf.values()].filter((s) => s === 'shown').length).toBeGreaterThan(40);
+      shown += [...statusOf.values()].filter((s) => s === 'shown').length;
     }
+    // Hiding every day would pass the check above. Counted over all rounds, because the days a
+    // round shows depend on the time of day it runs at: 24 to 65 in one, never under 130 in four.
+    expect(shown).toBeGreaterThan(100);
     expect(hidden).toBeGreaterThan(10);
   }, 120_000);
 
