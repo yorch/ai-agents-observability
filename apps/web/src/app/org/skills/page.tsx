@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { DailyTrendBars } from '@/components/team-org/DailyTrendBars';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import {
   DeprecationCandidates,
@@ -15,9 +16,10 @@ import {
   getOrgSkillSequences,
   getSkillAdoptionFunnel,
   getSkillUsage,
+  orgViewIsHidden,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import {
   getDeprecationCandidates,
   getSkillQuality,
@@ -32,20 +34,24 @@ export default async function OrgSkillsPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Skills" />;
+  }
 
   const visibleIds = await orgVisibleUserIds(since);
   const [skills, funnel, trend, sequences, quality, deprecation, coverage, uniqueAdopters] =
     await Promise.all([
-      getSkillUsage(since),
-      getSkillAdoptionFunnel(since),
-      getDailySkillVolume(since),
-      getOrgSkillSequences(since),
-      getSkillQuality(visibleIds, since),
-      getDeprecationCandidates(visibleIds, since),
+      getSkillUsage(since, canView),
+      getSkillAdoptionFunnel(since, canView),
+      getDailySkillVolume(since, canView),
+      getOrgSkillSequences(since, canView),
+      getSkillQuality(visibleIds, since, undefined, canView),
+      getDeprecationCandidates(visibleIds, since, canView),
       getAttributionCoverage(visibleIds, since),
       getOrgSkillAdopterCount(since),
     ]);
@@ -73,6 +79,8 @@ export default async function OrgSkillsPage({
 
       <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
 
+      <HiddenNote noun="day" rows={trend} />
+      <HiddenNote noun="skill" rows={skills} />
       {skills.length > 0 ? (
         <Card title="All skills">
           <Table
@@ -121,7 +129,7 @@ export default async function OrgSkillsPage({
           </Table>
           <CostAttributionNote className="mt-3" coverage={coverage} />
         </Card>
-      ) : (
+      ) : skills.hidden ? null : (
         <EmptyState>No skill activity in this period</EmptyState>
       )}
 
@@ -132,6 +140,8 @@ export default async function OrgSkillsPage({
         subjectNoun="Skill"
         title="Effectiveness"
       />
+
+      <HiddenNote noun="skill" rows={quality} />
 
       <DeprecationCandidates candidates={deprecation} windowDays={range} />
 

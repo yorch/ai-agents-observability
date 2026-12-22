@@ -60,7 +60,7 @@ export default async function MyReportPage({
         scatter={scatter}
         concurrency={concurrency}
         heatmap={heatmap}
-        drilldownHref={`/me/sessions?from=${report.period.start}&to=${report.period.end}`}
+        drilldownHref={`/me/sessions?from=${since.toISOString()}&to=${until.toISOString()}`}
       />
     </div>
   );

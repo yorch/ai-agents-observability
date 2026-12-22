@@ -53,6 +53,16 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
   const cacheDenom = input + cacheRead;
   const cacheShare = cacheDenom > 0 ? cacheRead / cacheDenom : null;
   const hasTools = points.some((point) => point.toolCalls > 0);
+  // Only the endings that occur, so a session without denials has no empty legend entry.
+  const toolSeries = [
+    {
+      count: (p: SessionVisualPoint) => p.toolCalls - p.toolErrors - p.toolDenies - p.toolUnknown,
+      label: 'Successful',
+    },
+    { count: (p: SessionVisualPoint) => p.toolErrors, label: 'Errors' },
+    { count: (p: SessionVisualPoint) => p.toolDenies, label: 'Denied' },
+    { count: (p: SessionVisualPoint) => p.toolUnknown, label: 'Result not reported' },
+  ].filter((s) => points.some((p) => s.count(p) > 0));
   const hasSubagents = points.some((point) => point.subagentCalls > 0);
 
   return (
@@ -141,15 +151,15 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
         </Card>
 
         {hasTools && (
-          <Card title="Tool activity" caption="Tool calls and errors by turn.">
+          <Card title="Tool activity" caption="Tool calls by turn and how they ended.">
             <BarChart
               integer
               data={points.map((point) => ({
                 label: point.label,
-                values: [point.toolCalls - point.toolErrors, point.toolErrors],
+                values: toolSeries.map((s) => s.count(point)),
               }))}
               format={(value) => value.toLocaleString()}
-              series={['Successful calls', 'Errors']}
+              series={toolSeries.map((s) => s.label)}
             />
           </Card>
         )}

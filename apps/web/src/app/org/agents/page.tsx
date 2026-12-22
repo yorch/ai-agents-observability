@@ -1,12 +1,18 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { AgentComparisonTable } from '@/components/team-org/AgentComparisonTable';
 import { AgentsTable } from '@/components/team-org/AgentsTable';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { EmptyState, Stat } from '@/components/ui';
 import { getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
-import { getAgentTypeComparison, getOrgSubagentStats, orgVisibleUserIds } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import {
+  getAgentTypeComparison,
+  getOrgSubagentStats,
+  orgViewIsHidden,
+  orgVisibleUserIds,
+} from '@/lib/org-queries';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
 
@@ -15,15 +21,19 @@ export default async function OrgAgentsPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Agents" />;
+  }
   const visibleIds = await orgVisibleUserIds(since);
   const [agents, agentComparison, coverage] = await Promise.all([
-    getOrgSubagentStats(since),
-    getAgentTypeComparison(since),
+    getOrgSubagentStats(since, canView),
+    getAgentTypeComparison(since, canView),
     getAttributionCoverage(visibleIds, since),
   ]);
 
@@ -44,6 +54,7 @@ export default async function OrgAgentsPage({
       />
 
       <AgentComparisonTable rows={agentComparison} />
+      <HiddenNote noun="agent" rows={agentComparison} />
 
       <h2 className="pt-2 text-sm font-semibold text-text-2">Sub-agent usage</h2>
 
@@ -66,8 +77,11 @@ export default async function OrgAgentsPage({
 
       <CostAttributionNote coverage={coverage} />
 
+      <HiddenNote noun="sub-agent type" rows={agents} />
       {agents.length === 0 ? (
-        <EmptyState>No sub-agent activity recorded in the last {range} days.</EmptyState>
+        agents.hidden ? null : (
+          <EmptyState>No sub-agent activity recorded in the last {range} days.</EmptyState>
+        )
       ) : (
         <AgentsTable agents={agents} totalSpawns={totalSpawns} />
       )}

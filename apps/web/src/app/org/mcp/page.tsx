@@ -1,12 +1,18 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { McpServerCard, mcpErrorRate } from '@/components/team-org/McpServerCard';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
 import { Card, Cell, EmptyState, Row, Stat, Table } from '@/components/ui';
 import { addNullable, getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtDurationOrDash, fmtUsdOrDash } from '@/lib/fmt';
-import { getMcpServerDetails, type McpServerDetailRow, orgVisibleUserIds } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import {
+  getMcpServerDetails,
+  type McpServerDetailRow,
+  orgViewIsHidden,
+  orgVisibleUserIds,
+} from '@/lib/org-queries';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import {
   getMcpFailureSplit,
   getMcpQuality,
@@ -20,16 +26,20 @@ export default async function OrgMcpPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="MCP" />;
+  }
   const visibleIds = await orgVisibleUserIds(since);
   const [details, quality, failureSplit, coverage] = await Promise.all([
-    getMcpServerDetails(since),
-    getMcpQuality(visibleIds, since),
-    getMcpFailureSplit(visibleIds, since),
+    getMcpServerDetails(since, canView),
+    getMcpQuality(visibleIds, since, undefined, canView),
+    getMcpFailureSplit(visibleIds, since, canView),
     getAttributionCoverage(visibleIds, since),
   ]);
 
@@ -135,6 +145,8 @@ export default async function OrgMcpPage({
       </div>
 
       <CostAttributionNote coverage={coverage} />
+      <HiddenNote noun="server" rows={quality} />
+      <HiddenNote noun="server" rows={failureSplit} />
 
       <SubjectQualityPanel
         caption={`How sessions that used each server compare with matched sessions that did not, over the trailing ${range} days.`}
@@ -184,8 +196,11 @@ export default async function OrgMcpPage({
         </Card>
       )}
 
+      <HiddenNote noun="tool" rows={details} />
       {servers.length === 0 ? (
-        <EmptyState>No MCP usage recorded in the last {range} days.</EmptyState>
+        details.hidden ? null : (
+          <EmptyState>No MCP usage recorded in the last {range} days.</EmptyState>
+        )
       ) : (
         <div className="space-y-4">
           {servers.map(([server, data]) => {

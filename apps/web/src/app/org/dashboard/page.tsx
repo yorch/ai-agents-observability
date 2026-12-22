@@ -5,6 +5,7 @@ import { AdoptionFunnel } from '@/components/team-org/AdoptionFunnel';
 import { CohortFrictionTable } from '@/components/team-org/CohortFrictionTable';
 import { CohortFrictionTrendChart } from '@/components/team-org/CohortFrictionTrendChart';
 import { DateRangePicker } from '@/components/team-org/DateRangePicker';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { ModelGovernanceTable } from '@/components/team-org/ModelGovernanceTable';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
 import { SpendForecast } from '@/components/team-org/SpendForecast';
@@ -37,6 +38,7 @@ import {
   getTeamModelGovernance,
   getTeamSpendForecast,
   getWeeklyCostTrend,
+  orgViewIsHidden,
 } from '@/lib/org-queries';
 import { getGuardMetrics, getSpendActuals } from '@/lib/projection-queries';
 import type { ProjectionInput, RegisteredProjection } from '@/lib/projections';
@@ -47,7 +49,8 @@ import {
   recordProjections,
   startOfUtcDay,
 } from '@/lib/projections';
-import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, isOrgAdmin, requireOrgViewer } from '@/lib/roles';
+import { VIEW_HIDDEN } from '@/lib/small-groups';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
@@ -71,6 +74,10 @@ export default async function OrgDashboardPage({
 
   const { orgRole } = await requireOrgViewer();
   const isAdmin = isOrgAdmin(orgRole);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Dashboard" />;
+  }
 
   // Calendar boundaries for the spend forecast: month-to-date pace and the
   // trailing-7d run rate. Kept out of the query so the "days elapsed" math is
@@ -98,19 +105,19 @@ export default async function OrgDashboardPage({
     budget,
     cohortFriction,
   ] = await Promise.all([
-    getOrgSummaryWithDelta(range),
-    getCostByTeam(since),
-    getCostByRepo(since),
-    getCostByModel(since),
-    getOrgTopTools(since),
-    getWeeklyCostTrend(12),
-    getAnomalies(),
-    getOrgEffectiveness(since),
-    getOrgFrictionTrend(since),
+    getOrgSummaryWithDelta(range, canView),
+    getCostByTeam(since, canView),
+    getCostByRepo(since, canView),
+    getCostByModel(since, canView),
+    getOrgTopTools(since, canView),
+    getWeeklyCostTrend(canView),
+    getAnomalies(canView),
+    getOrgEffectiveness(since, canView),
+    getOrgFrictionTrend(since, canView),
     getOrgAdoptionFunnel(range),
-    isAdmin ? getTeamModelGovernance(since) : Promise.resolve([]),
-    getSpendForecast(monthStart, last7Start),
-    getTeamSpendForecast(last7Start),
+    isAdmin ? getTeamModelGovernance(since, canView) : Promise.resolve([]),
+    getSpendForecast(monthStart, last7Start, canView),
+    getTeamSpendForecast(last7Start, canView),
     getActiveBudget(),
     getOrgCohortFriction(since),
   ]);
@@ -125,12 +132,15 @@ export default async function OrgDashboardPage({
   // range rather than picking one and printing it as a fact. Where they agree,
   // `rangeFrom` still widens to a minimum band: a run-rate extrapolation is not
   // precise just because two estimators of it happen to coincide.
-  const dailyRunRate = forecast.last7Spend / 7;
-  const mtdDailyRate = dayOfMonth > 0 ? forecast.mtdSpend / dayOfMonth : 0;
+  const forecastIsHidden = forecast.last7Spend === null || forecast.mtdSpend === null;
+  const last7Spend = forecast.last7Spend ?? 0;
+  const mtdSpend = forecast.mtdSpend ?? 0;
+  const dailyRunRate = last7Spend / 7;
+  const mtdDailyRate = dayOfMonth > 0 ? mtdSpend / dayOfMonth : 0;
   const daysLeftInMonth = Math.max(0, daysInMonth - dayOfMonth);
   const monthRange = rangeFrom([
-    forecast.mtdSpend + mtdDailyRate * daysLeftInMonth,
-    forecast.mtdSpend + dailyRunRate * daysLeftInMonth,
+    mtdSpend + mtdDailyRate * daysLeftInMonth,
+    mtdSpend + dailyRunRate * daysLeftInMonth,
   ]);
   const rolling30dRange = rangeFrom([dailyRunRate * 30, mtdDailyRate * 30]);
 
@@ -145,9 +155,9 @@ export default async function OrgDashboardPage({
   const claimStart = startOfUtcDay(now);
   const guardBaseline = await getGuardMetrics(daysAgo(range), now);
 
-  const claimInputs: ProjectionInput[] = [
+  const orgClaims: ProjectionInput[] = [
     {
-      baselineValue: forecast.mtdSpend,
+      baselineValue: mtdSpend,
       baselineWindowDays: dayOfMonth,
       claimType: 'monthly_spend',
       guardBaseline,
@@ -158,7 +168,7 @@ export default async function OrgDashboardPage({
       segment: 'org',
     },
     {
-      baselineValue: forecast.last7Spend,
+      baselineValue: last7Spend,
       baselineWindowDays: 7,
       claimType: 'rolling_30d_spend',
       guardBaseline,
@@ -171,7 +181,7 @@ export default async function OrgDashboardPage({
     ...(budget
       ? [
           {
-            baselineValue: forecast.last7Spend,
+            baselineValue: last7Spend,
             baselineWindowDays: 7,
             claimType: 'budget_window_spend' as const,
             guardBaseline,
@@ -183,6 +193,10 @@ export default async function OrgDashboardPage({
           },
         ]
       : []),
+  ];
+  const claimInputs: ProjectionInput[] = [
+    // A hidden sum is not a claim of $0.
+    ...(forecastIsHidden ? [] : orgClaims),
     // Per-team forecasts are claims too. One estimator each (trailing 7d), so
     // their range is the minimum band — narrower would overstate what a single
     // week of one team's spend can support.
@@ -293,6 +307,7 @@ export default async function OrgDashboardPage({
             format={axisMoney}
             series={['Spend']}
           />
+          <HiddenNote noun="week" rows={trend} />
         </Card>
       )}
 
@@ -317,6 +332,13 @@ export default async function OrgDashboardPage({
         />
       )}
 
+      {forecastIsHidden && (
+        <Card title="Spend forecast">
+          <CardEmpty>{VIEW_HIDDEN}</CardEmpty>
+        </Card>
+      )}
+      <HiddenNote noun="team" rows={teamForecast} />
+
       {/* …and how the closed months actually came out. */}
       <ProjectionRealization
         caption="Each month's spend projection is recorded when it is shown, then compared against what the month actually cost. Months with too few sessions behind them read as not yet measurable rather than as a delta."
@@ -330,8 +352,11 @@ export default async function OrgDashboardPage({
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Cost by team */}
         <Card title="Cost by team (top 10)" contentClassName="space-y-3">
+          <HiddenNote noun="team" rows={teamCost} />
           {teamCost.length === 0 ? (
-            <CardEmpty>No team activity in this period.</CardEmpty>
+            teamCost.hidden ? null : (
+              <CardEmpty>No team activity in this period.</CardEmpty>
+            )
           ) : (
             <Table
               columns={[
@@ -367,8 +392,11 @@ export default async function OrgDashboardPage({
 
         {/* Cost by repo */}
         <Card title="Cost by repo (top 10)" contentClassName="space-y-3">
+          <HiddenNote noun="repo" rows={repoCost} />
           {repoCost.length === 0 ? (
-            <CardEmpty>No repo activity in this period.</CardEmpty>
+            repoCost.hidden ? null : (
+              <CardEmpty>No repo activity in this period.</CardEmpty>
+            )
           ) : (
             <Table
               columns={[
@@ -396,8 +424,11 @@ export default async function OrgDashboardPage({
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Model mix */}
         <Card title="Cost by model" contentClassName="space-y-3">
+          <HiddenNote noun="model" rows={modelCost} />
           {modelCost.length === 0 ? (
-            <CardEmpty>No model usage in this period.</CardEmpty>
+            modelCost.hidden ? null : (
+              <CardEmpty>No model usage in this period.</CardEmpty>
+            )
           ) : (
             <div className="space-y-2">
               {modelCost.map((m) => {
@@ -422,7 +453,10 @@ export default async function OrgDashboardPage({
         </Card>
 
         {/* Top tools */}
-        <TopTools title="Top tools (org-wide)" tools={tools} />
+        <div className="space-y-2">
+          <TopTools title="Top tools (org-wide)" tools={tools} />
+          <HiddenNote noun="tool" rows={tools} />
+        </div>
       </div>
 
       {/* Per-team model governance (admin-only) */}
@@ -438,6 +472,7 @@ export default async function OrgDashboardPage({
       </div>
 
       <CohortFrictionTrendChart points={frictionTrend} title="Org friction trend (weekly)" />
+      <HiddenNote noun="week" rows={frictionTrend} />
 
       <CohortFrictionTable rows={cohortFriction} />
 

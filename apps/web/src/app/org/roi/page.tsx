@@ -17,6 +17,7 @@ import {
   getStoryPointEconomics,
 } from '@/lib/roi-queries';
 import { requireOrgViewer } from '@/lib/roles';
+import { PR_COST_NOTE } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const dynamic = 'force-dynamic';
@@ -517,8 +518,8 @@ export default async function OrgRoiPage({
       </Card>
 
       <p className="text-xs text-text-3 text-center pt-2">
-        Spend is the agent cost rolled up to each PR from its contributing sessions. Reverted spend
-        is cost that went into PRs later reverted — a rework signal, not necessarily waste.
+        {PR_COST_NOTE} Reverted spend is cost that went into PRs later reverted — a rework signal,
+        not necessarily waste.
       </p>
     </div>
   );

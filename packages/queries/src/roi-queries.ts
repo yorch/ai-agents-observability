@@ -250,7 +250,7 @@ export async function getSpendByEpic(since: Date, limit = 10): Promise<EpicSpend
       epic.summary                         AS epic_summary,
       COUNT(DISTINCT ji.key)               AS ticket_count,
       COALESCE(SUM(t.session_cost), 0)     AS session_cost,
-      COALESCE(SUM(m.merged_prs), 0)       AS merged_prs
+      COALESCE(SUM(m.merged_prs), 0)::bigint       AS merged_prs
     FROM jira_issues ji
     LEFT JOIN ticket t ON t.jira_key = ji.key
     LEFT JOIN merged m ON m.jira_key = ji.key
@@ -371,7 +371,7 @@ export async function getSpendByProject(since: Date, limit = 10): Promise<Projec
       MAX(ji.project_name)                                  AS project_name,
       COUNT(DISTINCT COALESCE(t.jira_key, m.jira_key))      AS ticket_count,
       COALESCE(SUM(t.session_cost), 0)                      AS session_cost,
-      COALESCE(SUM(m.merged_prs), 0)                        AS merged_prs
+      COALESCE(SUM(m.merged_prs), 0)::bigint                        AS merged_prs
     FROM ticket t
     FULL OUTER JOIN merged m ON m.jira_key = t.jira_key
     LEFT JOIN jira_issues ji ON ji.key = COALESCE(t.jira_key, m.jira_key)

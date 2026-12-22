@@ -73,6 +73,10 @@ Rules the seam has accumulated, every one of them learned the hard way:
   uploaded. A forked or compacting subagent's file starts with a copy of the parent's lines,
   uuids included; SubagentStop skips those the parent's cursor has not reached yet, or the
   copy would take the event id of the parent's own turn.
+- **A refused Claude Code call has no hook of its own.** Only its `PreToolUse` fires; the
+  refusal is a `tool_result` in the transcript. The Stop and SessionEnd reads turn it into a
+  `PostToolUse` with `was_denied`, under the id and `ts` that import gives it
+  (`RejectionReader` in `lib/claude-turns.ts`). The developer's reason is never sent.
 - **`metadata` is provenance, never content.** An adapter's known-key list is
   "captured elsewhere, don't duplicate" — it is *not* the privacy boundary. The
   boundary is `admitsToMetadata()` (`packages/schemas/src/metadata-safety.ts`),

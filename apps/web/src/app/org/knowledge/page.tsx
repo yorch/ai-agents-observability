@@ -4,9 +4,9 @@ import {
   getKnowledgeTopics,
   type KnowledgeTopicRow,
   MIN_CLUSTER_SESSIONS,
-  MIN_CLUSTER_USERS,
 } from '@/lib/knowledge-queries';
 import { requireOrgViewer } from '@/lib/roles';
+import { MIN_GROUP_USERS } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const dynamic = 'force-dynamic';
@@ -63,7 +63,7 @@ export default async function OrgKnowledgePage({
             {visible.length === 0 ? (
               <CardEmpty>
                 No topic cleared the small-n threshold ({MIN_CLUSTER_SESSIONS}+ sessions across{' '}
-                {MIN_CLUSTER_USERS}+ developers) in this period.
+                {MIN_GROUP_USERS}+ developers) in this period.
               </CardEmpty>
             ) : (
               <div className="space-y-2.5">
@@ -77,7 +77,7 @@ export default async function OrgKnowledgePage({
           <p className="text-xs text-text-3">
             Topics are matched by a fixed keyword taxonomy over user prompts — directional, not
             exact. Counts are aggregate and visibility-scoped to org-metadata sharers; topics
-            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_CLUSTER_USERS} developers
+            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_GROUP_USERS} developers
             are suppressed
             {suppressed > 0 ? ` (${suppressed} hidden this window)` : ''}. No conversation content
             is shown — drill-down into any individual transcript still goes through the audited

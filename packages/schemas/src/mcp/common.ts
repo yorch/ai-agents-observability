@@ -351,11 +351,16 @@ export const SearchExcerpt = z.object({
 });
 
 export const PullRequestRollup = z.object({
-  cost_usd: numericString(),
+  cost_usd: numericString().describe(
+    'Cost of every linked session, by all contributors. Counted when the pull request merges; 0 until then.',
+  ),
   merged_at: isoDateTime().nullable(),
   number: z.number().int(),
   repo: untrusted(),
-  sessions: z.number().int(),
+  sessions: z
+    .number()
+    .int()
+    .describe('Linked sessions, by all contributors. Counted at merge; 0 until then.'),
   state: z.enum(PR_STATES),
   title: untrustedOrNull(),
   url: untrustedOrNull(),

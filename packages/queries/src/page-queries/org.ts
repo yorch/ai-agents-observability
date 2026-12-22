@@ -8,13 +8,15 @@ import { getAllRunsPrisma, getPrisma } from '../db';
 /** Every team with its count of active members. */
 export function listTeamsWithMemberCounts(): Promise<
   Prisma.TeamGetPayload<{
-    include: { _count: { select: { members: { where: { leftAt: null } } } } };
+    include: {
+      _count: { select: { members: { where: { leftAt: null; user: { deactivatedAt: null } } } } };
+    };
   }>[]
 > {
   return getPrisma().team.findMany({
     include: {
       _count: {
-        select: { members: { where: { leftAt: null } } },
+        select: { members: { where: { leftAt: null, user: { deactivatedAt: null } } } },
       },
     },
     orderBy: { name: 'asc' },

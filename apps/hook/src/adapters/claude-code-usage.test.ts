@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commitDeferred, discardDeferred, resetDeferred } from '../lib/deferred-commit';
+import { createSynthCtx, entryToEvents } from '../lib/import-synth';
 import { agentStateDir } from '../lib/paths';
 import { claudeCodeAdapter } from './claude-code';
 import { conformanceErrors } from './conformance';
@@ -809,5 +810,89 @@ describe('claudeCodeAdapter subagent usage', () => {
     const odd = { ...subagentStop(), agent_transcript_path: transcript };
     expect(drainTail('subagent-stop', odd)).toEqual([]);
     expect(claudeCodeAdapter.transcriptTarget('subagent-stop', subagentStop())).toBeNull();
+  });
+});
+
+describe('claudeCodeAdapter refused calls', () => {
+  // What Claude Code writes when the developer answers "no" at the permission prompt. No
+  // PostToolUse or PostToolUseFailure hook fires for such a call.
+  const REJECTION =
+    "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nnot on prod";
+
+  function resultLine(id: string, content: unknown, isError = true): string {
+    return `${JSON.stringify({
+      message: {
+        content: [{ content, is_error: isError, tool_use_id: id, type: 'tool_result' }],
+        role: 'user',
+      },
+      sessionId: SESSION_ID,
+      timestamp: '2026-08-20T10:00:09.000Z',
+      type: 'user',
+      uuid: `r-${id}`,
+    })}\n`;
+  }
+
+  const refusedTurn = () =>
+    assistantLine('a1', '2026-08-20T10:00:05.000Z', USAGE, { id: 'toolu_1', name: 'Bash' }) +
+    resultLine('toolu_1', REJECTION);
+  const denials = (events: ConformantEvent[] | null) =>
+    (events ?? []).filter((e) => e.event_type === 'PostToolUse');
+
+  it('reports a refused call as a denied PostToolUse at the next Stop, once', () => {
+    writeFileSync(
+      transcript,
+      refusedTurn() + assistantLine('a2', '2026-08-20T10:00:20.000Z', USAGE),
+    );
+    const events = batch();
+    const [denied, ...others] = denials(events);
+    expect(others).toEqual([]);
+    expect(conformanceErrors(denied)).toEqual([]);
+    expect(denied?.tool).toMatchObject({
+      exit_status: null,
+      name: 'Bash',
+      tool_use_id: 'toolu_1',
+      was_denied: true,
+    });
+    expect(denied?.ts).toBe('2026-08-20T10:00:09.000Z');
+    expect(denied?.llm ?? null).toBeNull();
+    expect(JSON.stringify(denied)).not.toContain('not on prod');
+    expect(events?.filter((e) => e.event_type === 'Stop')).toHaveLength(2);
+    expect(denials(batch())).toEqual([]);
+  });
+
+  it('reports it at SessionEnd too, when the developer refuses and quits', () => {
+    writeFileSync(transcript, refusedTurn());
+    const chunks = [
+      ...(claudeCodeAdapter.tail?.('session-end', stopPayload(), {
+        chunkSize: 50,
+        shouldStop: () => false,
+      }) ?? []),
+    ];
+    expect(denials(chunks.flatMap((c) => c.events)).map((e) => e.tool?.was_denied)).toEqual([true]);
+  });
+
+  it('gives the call the same id, time and outcome as an import does', () => {
+    writeFileSync(transcript, refusedTurn());
+    const [live] = denials(batch());
+    const ctx = createSynthCtx(SESSION_ID, '/home/dev/proj', null);
+    const imported = refusedTurn()
+      .trim()
+      .split('\n')
+      .flatMap((line) => entryToEvents(JSON.parse(line), ctx))
+      .find((e) => e.event_type === 'PostToolUse');
+    expect(imported?.event_id).toBe(live?.event_id as string);
+    expect(imported?.ts).toBe(live?.ts as string);
+    expect(imported?.tool).toEqual(live?.tool as NonNullable<typeof imported>['tool']);
+  });
+
+  it('leaves alone a failed call, and a successful one that prints the same words', () => {
+    writeFileSync(
+      transcript,
+      assistantLine('a1', '2026-08-20T10:00:05.000Z', USAGE, { id: 'toolu_1', name: 'Bash' }) +
+        resultLine('toolu_1', 'Exit code 1\nboom') +
+        assistantLine('a2', '2026-08-20T10:00:06.000Z', USAGE, { id: 'toolu_2', name: 'Bash' }) +
+        resultLine('toolu_2', REJECTION, false),
+    );
+    expect(denials(batch())).toEqual([]);
   });
 });

@@ -3,7 +3,7 @@ import type { NextRequest } from 'next/server';
 import { withRouteLogging } from '@/lib/api-logging';
 import { getModelPolicies } from '@/lib/model-policy';
 import { getOrgModelRoutingBreakdown } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { sumRoutingSpend } from '@/lib/routing-queries';
 import { daysAgo } from '@/lib/time';
 
@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic';
 // the target model. The math is the pure `simulateRouting` function from
 // packages/schemas; this route resolves the policy and the observed spend.
 export const GET = withRouteLogging('org.models.simulate', async (req: NextRequest) => {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const params = Object.fromEntries(req.nextUrl.searchParams.entries());
   const agentType = params.agent;
@@ -35,7 +35,7 @@ export const GET = withRouteLogging('org.models.simulate', async (req: NextReque
   }
 
   const since = daysAgo(range);
-  const routing = await getOrgModelRoutingBreakdown(since);
+  const routing = await getOrgModelRoutingBreakdown(since, canViewIndividuals(orgRole));
   const policies = await getModelPolicies([agentType]);
   const policy: ModelPolicySnapshot | undefined = policies.get(agentType);
   if (!policy) {

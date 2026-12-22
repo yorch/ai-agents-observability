@@ -44,7 +44,7 @@ export function ReportDigest({
   const leadModel = report.topModels[0];
   const leadShare = topModelCost > 0 && leadModel ? leadModel.costUsd / topModelCost : 0;
   const largestChange = report.metrics
-    .map((metric) => ({ delta: metric.current - metric.prior, metric }))
+    .map((metric) => ({ delta: metric.current - (metric.prior ?? metric.current), metric }))
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
   return (
     <div className="space-y-6">
@@ -78,7 +78,7 @@ export function ReportDigest({
             <Row key={metric.label}>
               <Cell>{metric.label}</Cell>
               <Cell num>{value(metric.current, metric.unit)}</Cell>
-              <Cell num>{value(metric.prior, metric.unit)}</Cell>
+              <Cell num>{metric.prior === null ? 'Hidden' : value(metric.prior, metric.unit)}</Cell>
               <Cell num>{formatReportDelta(metric)}</Cell>
             </Row>
           ))}
@@ -88,7 +88,7 @@ export function ReportDigest({
         title="Readout highlights"
         caption="Signals worth carrying into the next planning conversation"
       >
-        {largestChange ? (
+        {largestChange?.delta ? (
           <div className="grid grid-cols-1 gap-4 text-sm md:grid-cols-2">
             <div>
               <p className="text-xs uppercase tracking-wider text-text-3">Largest movement</p>

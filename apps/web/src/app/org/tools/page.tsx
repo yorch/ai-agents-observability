@@ -1,6 +1,7 @@
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { ArrowRightIcon } from '@/components/icons';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, Cell, ChartHover, Row, SeriesBadge, Stat, Table } from '@/components/ui';
 import { cx } from '@/components/ui/cx';
@@ -22,6 +23,7 @@ import {
   getToolStats,
   type McpServerRow,
   type OrgSkillSequenceRow,
+  orgViewIsHidden,
   orgVisibleUserIds,
   type SkillAdoptionRow,
   type SkillRoiRow,
@@ -29,7 +31,7 @@ import {
   type TeamSkillRow,
   type ToolStatRow,
 } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 import { toolCategoryLabel } from '@/lib/tool-category-labels';
 export const dynamic = 'force-dynamic';
@@ -39,11 +41,15 @@ export default async function OrgToolsPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Tools" />;
+  }
 
   const visibleIds = await orgVisibleUserIds(since);
   const [
@@ -59,15 +65,15 @@ export default async function OrgToolsPage({
     coverage,
     uniqueTools,
   ] = await Promise.all([
-    getToolStats(since, 20),
-    getToolCategoryBreakdown(since),
-    getMcpServerUsage(since),
-    getSkillUsage(since),
-    getDailyToolVolume(since),
-    getTeamSkillMatrix(since),
-    getSkillAdoptionFunnel(since),
-    getOrgSkillSequences(since),
-    getSkillRoi(since),
+    getToolStats(since, canView, 20),
+    getToolCategoryBreakdown(since, canView),
+    getMcpServerUsage(since, canView),
+    getSkillUsage(since, canView),
+    getDailyToolVolume(since, canView),
+    getTeamSkillMatrix(since, canView),
+    getSkillAdoptionFunnel(since, canView),
+    getOrgSkillSequences(since, canView),
+    getSkillRoi(since, canView),
     getAttributionCoverage(visibleIds, since),
     getOrgUniqueToolCount(since),
   ]);
@@ -108,13 +114,17 @@ export default async function OrgToolsPage({
       {dailyVolume.length > 0 && (
         <Card title={`Daily tool call volume (${range}d)`}>
           <DailyVolumeBars volume={dailyVolume} />
+          <HiddenNote noun="day" rows={dailyVolume} />
         </Card>
       )}
 
       {/* Top tools table */}
       <Card title={`Top 20 tools (${range}d)`} contentClassName="space-y-3">
+        <HiddenNote noun="tool" rows={tools} />
         {tools.length === 0 ? (
-          <CardEmpty>No tool activity in this period.</CardEmpty>
+          tools.hidden ? null : (
+            <CardEmpty>No tool activity in this period.</CardEmpty>
+          )
         ) : (
           <>
             <ToolsTable tools={tools} />
@@ -130,8 +140,11 @@ export default async function OrgToolsPage({
           caption="Top-level calls only; sub-agent spawns excluded; uncategorised calls counted as Other"
           contentClassName="space-y-3"
         >
+          <HiddenNote noun="category" rows={categories} />
           {categories.length === 0 ? (
-            <CardEmpty>No tool activity in this period.</CardEmpty>
+            categories.hidden ? null : (
+              <CardEmpty>No tool activity in this period.</CardEmpty>
+            )
           ) : (
             <CategoryBreakdown categories={categories} />
           )}
@@ -139,8 +152,11 @@ export default async function OrgToolsPage({
 
         {/* MCP servers */}
         <Card title="MCP servers" contentClassName="space-y-3">
+          <HiddenNote noun="server" rows={mcpServers} />
           {mcpServers.length === 0 ? (
-            <CardEmpty>No MCP usage in this period.</CardEmpty>
+            mcpServers.hidden ? null : (
+              <CardEmpty>No MCP usage in this period.</CardEmpty>
+            )
           ) : (
             <McpTable servers={mcpServers} />
           )}
@@ -149,13 +165,16 @@ export default async function OrgToolsPage({
 
       {/* Skills & slash commands — always rendered so the section is visible even before data */}
       <Card title="Skills & slash commands" contentClassName="space-y-3">
+        <HiddenNote noun="skill" rows={skills} />
         {skills.length === 0 ? (
-          <CardEmpty>
-            No skill or slash command invocations in this period. Skills are captured when the{' '}
-            <span className="font-mono text-text-2">Skill</span> tool fires (e.g.{' '}
-            <span className="font-mono text-text-2">/code-review</span>,{' '}
-            <span className="font-mono text-text-2">/commit</span>).
-          </CardEmpty>
+          skills.hidden ? null : (
+            <CardEmpty>
+              No skill or slash command invocations in this period. Skills are captured when the{' '}
+              <span className="font-mono text-text-2">Skill</span> tool fires (e.g.{' '}
+              <span className="font-mono text-text-2">/code-review</span>,{' '}
+              <span className="font-mono text-text-2">/commit</span>).
+            </CardEmpty>
+          )
         ) : (
           <>
             <SkillsTable skills={skills} adoption={skillAdoption} />

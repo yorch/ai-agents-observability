@@ -81,7 +81,8 @@ export const teamGetOverview = read({
 
 export const teamGetMetrics = read({
   access: 'lead',
-  description: 'One team metrics panel. `skill_detail` requires `kind` and `name`.',
+  description:
+    'One team metrics panel. `skill_detail` requires `kind` and `name`. In `prs`, a cost includes every linked session, also from people outside the team or who do not share.',
   input: z
     .strictObject({
       kind: skillKindInput.optional(),

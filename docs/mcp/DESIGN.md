@@ -485,10 +485,12 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 
 **org**, scope `org:read`, role `viewer`, read-only, `exp` class.
 
+Rows, days, hours and whole periods about fewer than 3 developers are left out, and the panel hint says so, unless the caller is an ORG_ADMIN whose token holds `org:sessions` (`packages/queries/src/small-groups.ts`; same rule on the web pages and downloads). Exception by decision: a pull request's cost always includes every linked session, also from people who opted out or are in another team, and every tool that returns one says so.
+
 | Tool | Input | Notes |
 |---|---|---|
 | `org_get_overview` | `{range}` | the `/org/dashboard` data **without** `recordProjections`. Admin-only extras (`getTeamModelGovernance`) included only when `isOrgAdmin`. |
-| `org_get_metrics` | `{range, view: 'adoption'\|'agents'\|'benchmarks'\|'delivery'\|'governance'\|'knowledge'\|'mcp'\|'models'\|'prompts'\|'quality'\|'roi'\|'security'\|'skills'\|'skill_detail'\|'tools'\|'trends'\|'cost_duration', repo?, agent_type?, kind?, name?}` | `benchmarks` shows per-team detail only to ORG_ADMIN, as web does; views that apply `orgVisibleUserIds` keep it. Totals and secondary lists of a view come back in the optional `extra_panels`. `knowledge` and `prompts` leave out rows below 3 sessions or 2 developers and return the `suppressed` count (applied in `packages/queries`, so web and MCP agree) |
+| `org_get_metrics` | `{range, view: 'adoption'\|'agents'\|'benchmarks'\|'delivery'\|'governance'\|'knowledge'\|'mcp'\|'models'\|'prompts'\|'quality'\|'roi'\|'security'\|'skills'\|'skill_detail'\|'tools'\|'trends'\|'cost_duration', repo?, agent_type?, kind?, name?}` | `benchmarks` shows per-team detail only to ORG_ADMIN, as web does; views that apply `orgVisibleUserIds` keep it. Totals and secondary lists of a view come back in the optional `extra_panels`. `knowledge` and `prompts` leave out rows below 3 sessions or 3 developers and return the `suppressed` count (applied in `packages/queries`, so web and MCP agree) |
 | `org_get_report` | `{range, format: 'json'\|'md'\|'csv'}` | `bundle` excluded |
 | `org_list_teams` | `{}` | |
 | `org_simulate_model_routing` | `{agent_type, from, to, share: 0..1, range}` | pure estimate |

@@ -1,7 +1,7 @@
 import { promisify } from 'node:util';
 import { gunzip, zstdCompress, zstdDecompress } from 'node:zlib';
 
-import { redact } from '@ai-agents-observability/redaction';
+import { redact, scanRedactionMarkers } from '@ai-agents-observability/redaction';
 
 const gunzipAsync = promisify(gunzip);
 const zstdDecompressAsync = promisify(zstdDecompress);
@@ -10,6 +10,7 @@ const zstdCompressAsync = promisify(zstdCompress);
 export type PipelineResult = {
   outputBytes: number;
   recompressed: Uint8Array;
+  /** Classes redacted here or, before the upload, by the client: what the stored text holds. */
   redactionFlags: string[];
 };
 
@@ -97,9 +98,11 @@ export async function processTranscript(
       redactedLines.push('');
       continue;
     }
-    const { flags, text: redacted } = redact(line);
+    const { text: redacted } = redact(line);
     redactedLines.push(redacted);
-    for (const f of flags) {
+    // From the markers, not from what `redact` found: the client redacts first, so on its
+    // uploads this pass usually finds nothing left to do.
+    for (const f of scanRedactionMarkers(redacted)) {
       flagSet.add(f);
     }
   }

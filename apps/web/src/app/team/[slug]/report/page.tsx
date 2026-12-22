@@ -69,7 +69,7 @@ export default async function TeamReportPage({
         scatter={scatter}
         concurrency={concurrency}
         heatmap={heatmap}
-        drilldownHref={`${teamHref(slug, 'sessions')}?from=${report.period.start}&to=${report.period.end}`}
+        drilldownHref={`${teamHref(slug, 'sessions')}?from=${since.toISOString()}&to=${until.toISOString()}`}
         aggregateScatter
       />
     </div>

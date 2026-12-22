@@ -1,8 +1,16 @@
 import { getModelMix, getTopTools, getUsageSummary } from './me-queries';
-import { getCostByModel, getOrgSummaryWithDelta, getOrgTopTools } from './org-queries';
+import {
+  getCostByModel,
+  getOrgSummaryWithDelta,
+  getOrgTopTools,
+  orgViewIsHidden,
+} from './org-queries';
 import type { ReportDigest } from './reporting';
+import { getOrgCostDuration } from './scatter-queries';
+import { hiddenNote, VIEW_HIDDEN } from './small-groups';
 import { getTeamModelMix, getTeamSummaryWithDelta, getTeamTopTools } from './team-queries';
 import { daysAgo } from './time';
+import { getOrgActivityHeatmap, getOrgConcurrency, getOrgTrends } from './trend-queries';
 
 const date = (value: Date) => value.toISOString().slice(0, 10);
 
@@ -116,50 +124,62 @@ export async function getTeamReport(input: {
   };
 }
 
-export async function getOrgReport(days: number): Promise<ReportDigest> {
+export async function getOrgReport(
+  days: number,
+  canViewIndividuals: boolean,
+): Promise<ReportDigest> {
   const { start } = windowFor(days);
+  const common = base({ label: 'Organization', type: 'org' }, days);
+  if (await orgViewIsHidden(start, canViewIndividuals)) {
+    return { ...common, metrics: [], notes: [VIEW_HIDDEN], topModels: [], topTools: [] };
+  }
   const [{ current, prior }, models, tools] = await Promise.all([
-    getOrgSummaryWithDelta(days),
-    getCostByModel(start),
-    getOrgTopTools(start, 5),
+    getOrgSummaryWithDelta(days, canViewIndividuals),
+    getCostByModel(start, canViewIndividuals),
+    getOrgTopTools(start, canViewIndividuals, 5),
   ]);
   return {
-    ...base({ label: 'Organization', type: 'org' }, days),
+    ...common,
     metrics: [
       {
         current: current.totalCostUsd,
         label: 'Spend',
-        prior: prior.totalCostUsd,
+        prior: prior?.totalCostUsd ?? null,
         unit: 'usd',
       },
       {
         current: current.sessionCount,
         label: 'Sessions',
-        prior: prior.sessionCount,
+        prior: prior?.sessionCount ?? null,
         unit: 'count',
       },
       {
         current: current.totalHours,
         label: 'Active time',
-        prior: prior.totalHours,
+        prior: prior?.totalHours ?? null,
         unit: 'hours',
       },
       {
         current: current.activeUsers,
         label: 'Active users',
-        prior: prior.activeUsers,
+        prior: prior?.activeUsers ?? null,
         unit: 'count',
       },
       {
         current: current.cacheHitRate,
         label: 'Cache hit rate',
-        prior: prior.cacheHitRate,
+        prior: prior?.cacheHitRate ?? null,
         unit: 'percent',
       },
     ],
     notes: [
-      ...base({ label: 'Organization', type: 'org' }, days).notes,
+      ...common.notes,
       'Aggregate only; users who opt out of organization metadata sharing are excluded.',
+      ...[
+        prior ? null : 'Prior period hidden to protect individuals.',
+        hiddenNote(models.hidden, 'model'),
+        hiddenNote(tools.hidden, 'tool'),
+      ].filter((note) => note !== null),
     ],
     topModels: models.slice(0, 5).map((model) => ({
       costUsd: model.costUsd,
@@ -168,4 +188,24 @@ export async function getOrgReport(days: number): Promise<ReportDigest> {
     })),
     topTools: tools.map((tool) => ({ calls: tool.callCount, name: tool.toolName })),
   };
+}
+
+/** The daily series behind the org report's charts, for the page, the download and MCP. */
+export async function getOrgReportAnalytics(days: number, canViewIndividuals: boolean) {
+  const since = daysAgo(days);
+  const until = new Date();
+  if (await orgViewIsHidden(since, canViewIndividuals)) {
+    return { concurrency: [], heatmap: [], notes: [], scatter: [], trends: [] };
+  }
+  const [trends, scatter, concurrency, heatmap] = await Promise.all([
+    getOrgTrends(since, canViewIndividuals, { until }),
+    getOrgCostDuration(since, canViewIndividuals, { until }),
+    getOrgConcurrency(since, canViewIndividuals, { until }),
+    getOrgActivityHeatmap(since, canViewIndividuals, until, 'UTC', undefined),
+  ]);
+  const notes = [
+    hiddenNote(trends.hidden, 'day'),
+    hiddenNote(heatmap.hidden, 'weekly hour'),
+  ].filter((note) => note !== null);
+  return { concurrency, heatmap, notes, scatter, trends };
 }

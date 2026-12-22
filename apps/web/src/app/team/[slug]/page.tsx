@@ -110,7 +110,7 @@ export default async function TeamOverviewPage({
         <Stat
           label="Active members"
           value={summary.activeMembers.toString()}
-          sub={`of ${totalCount} on roster`}
+          sub={`of ${visibleIds.length} who share${totalCount > visibleIds.length ? ` · ${totalCount - visibleIds.length} not shared` : ''}`}
           delta={deltas.activeMembers}
         />
         <Stat

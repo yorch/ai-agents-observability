@@ -26,7 +26,10 @@ import {
 
 vi.mock('@ai-agents-observability/queries/org-queries', async (orig) => ({
   ...(await orig<typeof import('@ai-agents-observability/queries/org-queries')>()),
+  getOrgPRDeliveryStats: vi.fn(),
   getTeamBenchmarks: vi.fn(),
+  getToolStats: vi.fn(),
+  orgViewIsHidden: vi.fn(),
   searchSessions: vi.fn(),
   searchTranscripts: vi.fn(),
 }));
@@ -95,6 +98,7 @@ const grant = (over = {}) => ({
 beforeEach(async () => {
   vi.clearAllMocks();
   h = await toolHarness(tools);
+  O.orgViewIsHidden.mockResolvedValue(false);
   world = defaultWorld();
   installWorld(h, world);
   S.getSessionOrgContext.mockImplementation(async (id: string) =>
@@ -204,6 +208,43 @@ describe('org_get_metrics panels', () => {
       [{ untrusted: true, value: 'suppressed' }, 2],
       [{ untrusted: true, value: 'totalSessions' }, 40],
     ]);
+  });
+
+  it('says which rows were hidden, also when none are left', async () => {
+    const rows = Object.assign([], { hidden: { count: 1, names: ['Bash'] } });
+    O.getToolStats.mockResolvedValue(rows as never);
+    const out = await metrics({ range: '30d', view: 'tools' });
+    expect(out.rows).toHaveLength(0);
+    expect(out.hint).toContain('Hidden to protect individuals (fewer than 3 developers): Bash.');
+  });
+
+  it('lets the small-group rule go only for an admin with org:sessions', async () => {
+    O.getToolStats.mockResolvedValue([] as never);
+    const args = { range: '30d', view: 'tools' };
+    for (const [user, scopes, sees] of [
+      [IDS.viewer, 'org:read', false],
+      [IDS.adminUser, 'org:read', false],
+      [IDS.adminUser, 'org:read org:sessions', true],
+    ] as const) {
+      await callAs(h, user, scopes, 'org_get_metrics', args);
+      expect(O.getToolStats.mock.lastCall?.[1]).toBe(sees);
+    }
+  });
+
+  it('returns nothing but the reason when the whole period is about too few people', async () => {
+    O.orgViewIsHidden.mockResolvedValue(true);
+    O.getToolStats.mockResolvedValue([{ callCount: 7, toolName: 'Bash' }] as never);
+    const out = await metrics({ range: '7d', view: 'tools' });
+    expect(out.rows).toHaveLength(0);
+    expect(out.hint).toContain('Hidden to protect individuals');
+  });
+
+  it('says that a PR cost is the full cost, and does not hold it back', async () => {
+    O.orgViewIsHidden.mockResolvedValue(true);
+    O.getOrgPRDeliveryStats.mockResolvedValue({ avgCostPerPR: 4 } as never);
+    const out = await metrics({ range: '30d', view: 'delivery' });
+    expect(out.rows).toHaveLength(1);
+    expect(out.hint).toContain('includes every linked session');
   });
 
   it('returns all 90 days of a 90d trend, the newest included', async () => {

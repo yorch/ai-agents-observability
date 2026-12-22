@@ -9,6 +9,7 @@ import { fmtDate, fmtUsd } from '@/lib/fmt';
 import { getPRDetail } from '@/lib/pr-queries';
 import { getPrisma } from '@/lib/prisma';
 import { intParam } from '@/lib/route-params';
+import { PR_COST_NOTE } from '@/lib/small-groups';
 
 export const dynamic = 'force-dynamic';
 
@@ -137,6 +138,7 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
           <Stat label="Sessions" value={pr.sessionCount.toLocaleString()} />
           <Stat label="Contributors" value={pr.contributorCount.toLocaleString()} />
           <Stat label="Active time" value={formatActiveTime(pr.totalActiveSeconds)} />
+          <p className="col-span-full text-xs text-text-3">{PR_COST_NOTE}</p>
         </div>
       )}
 

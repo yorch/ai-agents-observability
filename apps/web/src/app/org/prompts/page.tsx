@@ -2,9 +2,10 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { Badge, Card, CardEmpty, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { frictionBadge } from '@/lib/effectiveness';
 import { fmtUsd } from '@/lib/fmt';
-import { MIN_CLUSTER_SESSIONS, MIN_CLUSTER_USERS } from '@/lib/knowledge-queries';
+import { MIN_CLUSTER_SESSIONS } from '@/lib/knowledge-queries';
 import { getPromptIntents, type PromptIntentRow } from '@/lib/prompt-queries';
 import { requireOrgViewer } from '@/lib/roles';
+import { MIN_GROUP_USERS } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const dynamic = 'force-dynamic';
@@ -50,7 +51,7 @@ export default async function OrgPromptsPage({
             {visible.length === 0 ? (
               <CardEmpty>
                 No intent cleared the small-n threshold ({MIN_CLUSTER_SESSIONS}+ sessions across{' '}
-                {MIN_CLUSTER_USERS}+ developers) in this period.
+                {MIN_GROUP_USERS}+ developers) in this period.
               </CardEmpty>
             ) : (
               <div className="space-y-2.5">
@@ -92,7 +93,7 @@ export default async function OrgPromptsPage({
             <span className="font-mono"> implement</span> and
             <span className="font-mono"> test</span>), so cost figures overlap and do not partition
             org spend. Counts are aggregate and visibility-scoped to org-metadata sharers; intents
-            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_CLUSTER_USERS} developers
+            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_GROUP_USERS} developers
             are suppressed
             {suppressed > 0 ? ` (${suppressed} hidden this window)` : ''}. No conversation content
             is shown — drill-down into any individual transcript still goes through the audited

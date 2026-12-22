@@ -29,8 +29,24 @@ beforeEach(() => {
 describe('getOutcomesByFrictionBand', () => {
   it('maps band rows and orders low → medium → high', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([
-      { avg_cost: 9.5, band: 'high', bug_linked: 3n, ci_failed: 4n, merged_prs: 12n, reverted: 2n },
-      { avg_cost: 3.1, band: 'low', bug_linked: 1n, ci_failed: 2n, merged_prs: 40n, reverted: 1n },
+      {
+        avg_cost: 9.5,
+        band: 'high',
+        bug_linked: 3n,
+        ci_failed: 4n,
+        merged_prs: 12n,
+        reverted: 2n,
+        user_ids: [['a', 'b', 'c']],
+      },
+      {
+        avg_cost: 3.1,
+        band: 'low',
+        bug_linked: 1n,
+        ci_failed: 2n,
+        merged_prs: 40n,
+        reverted: 1n,
+        user_ids: [['a', 'b', 'c']],
+      },
       {
         avg_cost: null,
         band: 'medium',
@@ -38,11 +54,12 @@ describe('getOutcomesByFrictionBand', () => {
         ci_failed: 1n,
         merged_prs: 8n,
         reverted: 0n,
+        user_ids: [['a', 'b', 'c']],
       },
     ]);
 
     const { getOutcomesByFrictionBand } = await import('./quality-queries');
-    const rows = await getOutcomesByFrictionBand(new Date('2026-01-01'));
+    const rows = await getOutcomesByFrictionBand(new Date('2026-01-01'), true);
 
     expect(rows.map((r) => r.band)).toEqual(['low', 'medium', 'high']);
     expect(rows[2]).toEqual({

@@ -230,11 +230,21 @@ export default async function SessionsPage({
           )}
 
           <Field label="From" htmlFor="from-filter">
-            <Input id="from-filter" type="date" name="from" defaultValue={params.from ?? ''} />
+            <Input
+              id="from-filter"
+              type="date"
+              name="from"
+              defaultValue={params.from?.slice(0, 10) ?? ''}
+            />
           </Field>
 
           <Field label="To" htmlFor="to-filter">
-            <Input id="to-filter" type="date" name="to" defaultValue={params.to ?? ''} />
+            <Input
+              id="to-filter"
+              type="date"
+              name="to"
+              defaultValue={params.to?.slice(0, 10) ?? ''}
+            />
           </Field>
         </div>
 

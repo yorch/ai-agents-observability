@@ -26,16 +26,26 @@ the seed.
 - **Query modules** (`src/*-queries.ts`, `src/page-queries/`): sessions, search, me,
   org, team, reporting, PRs, routing, model policy, quality, security, knowledge,
   prompts, ROI, insights, trends, and cohort/scatter/oversight views.
-- **Small-group suppression.** An org or team aggregate that could describe one person is
-  held back in the query (`MIN_COHORT_*`, `MIN_CLUSTER_*`, `MIN_BUCKET_SCORED`), never only
-  in a component: `apps/mcp` returns the same rows to a client.
+- **Small-group suppression** (`src/small-groups.ts`). A row about fewer than
+  `MIN_GROUP_USERS` (3) developers is one person's data, so a reader who may not see
+  individuals does not get it. An org aggregate takes `canViewIndividuals`, selects the
+  distinct `user_ids` behind each row and returns `holdBack(...)`, which also hides a second
+  row when the total would give the first away; callers show `hiddenNote(rows.hidden)`. A
+  page, export or MCP tool with totals first asks `orgViewIsHidden`. Never do this only in a
+  component: `apps/mcp` returns the same rows to a client. Exempt on purpose: headcounts, and
+  the cost of a PR, which is always its full cost (say so with `PR_COST_NOTE`).
+- **Cost per model** (`src/model-usage.ts`): always `modelUsageSql` / `getModelUsage`, never
+  `GROUP BY primary_model`, which credits a subagent's model to the main one.
+- **`SUM(bigint)` is `numeric`** and arrives as a Decimal, whatever the row type says. Cast it
+  `::bigint` when the type says `bigint`.
 - **Counting tool calls**: read `events` for tool, skill, MCP or subagent counts through
   `toolCallsSql` / `skillInvocationsSql` (`packages/db/src/tool-calls.ts`), never by
   counting rows. A call writes a `PreToolUse` and a `PostToolUse` row that both carry the
   tool block, and an older failed Claude Code call has only the first. Error rates divide
   by `toolOutcomeKnownSql`, and are null ("not reported") when nothing is known.
   `sessions.tool_call_count` and the `daily_*` aggregates count completed calls only.
-  `test/tool-calls.db.test.ts` (`test:db`) checks the surfaces against each other.
+  `test/tool-calls.db.test.ts` and `test/agreement.db.test.ts` (`test:db`) check the surfaces
+  against each other. Add a new one there.
 - **Own audit feed** (`listOwnAuditLog` in `src/me-read-queries.ts`): the one read behind
   `/me/settings/audit` and `me_get_audit_log`. `memberProfile` in `src/team-queries.ts` is the one
   place that decides what a lead may see of a member (hidden sessions hide their transcripts).

@@ -1,9 +1,12 @@
+import { HiddenNote } from '@/components/team-org/HiddenGroups';
 import { ReportRangeControls } from '@/components/team-org/ReportRangeControls';
 import { ScopedTrendCharts } from '@/components/team-org/ScopedTrendCharts';
 import { EmptyState, PageHeader } from '@/components/ui';
+import { orgViewIsHidden } from '@/lib/org-queries';
 import { parseReportRange } from '@/lib/reporting-range';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { getOrgCostDuration } from '@/lib/scatter-queries';
+import { VIEW_HIDDEN } from '@/lib/small-groups';
 import {
   getOrgActivityHeatmap,
   getOrgConcurrency,
@@ -17,7 +20,7 @@ export default async function OrgTrendsPage({
 }: {
   searchParams: Promise<{ range?: string; from?: string; to?: string; tz?: string; repo?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
   const params = await searchParams;
   const window = parseReportRange(params);
   // A custom from/to window is not a preset. This used to coerce anything that
@@ -28,11 +31,13 @@ export default async function OrgTrendsPage({
     ? null
     : (([7, 30, 90].includes(window.days) ? window.days : 30) as 7 | 30 | 90);
   const since = window.start;
-  const [points, scatter, concurrency, heatmap, repos] = await Promise.all([
-    getOrgTrends(since, { repo: params.repo, until: window.end }),
-    getOrgCostDuration(since, { repo: params.repo, until: window.end }),
-    getOrgConcurrency(since, { repo: params.repo, until: window.end }),
-    getOrgActivityHeatmap(since, window.end, window.timezone, params.repo),
+  const canView = canViewIndividuals(orgRole);
+  const [isHidden, points, scatter, concurrency, heatmap, repos] = await Promise.all([
+    orgViewIsHidden(since, canView, { repo: params.repo, until: window.end }),
+    getOrgTrends(since, canView, { repo: params.repo, until: window.end }),
+    getOrgCostDuration(since, canView, { repo: params.repo, until: window.end }),
+    getOrgConcurrency(since, canView, { repo: params.repo, until: window.end }),
+    getOrgActivityHeatmap(since, canView, window.end, window.timezone, params.repo),
     listTrendRepos(),
   ]);
   return (
@@ -55,10 +60,20 @@ export default async function OrgTrendsPage({
         }`}
         title="Trends"
       />
-      {points.length === 0 ? (
-        <EmptyState title="No activity in this period">
-          Shared team sessions will appear here once agents report activity.
-        </EmptyState>
+      {!isHidden && (
+        <>
+          <HiddenNote noun="day" rows={points} />
+          <HiddenNote noun="weekly hour" rows={heatmap} />
+        </>
+      )}
+      {isHidden ? (
+        <EmptyState>{VIEW_HIDDEN}</EmptyState>
+      ) : points.length === 0 ? (
+        points.hidden ? null : (
+          <EmptyState title="No activity in this period">
+            Shared team sessions will appear here once agents report activity.
+          </EmptyState>
+        )
       ) : (
         <ScopedTrendCharts
           aggregateScatter

@@ -1,9 +1,8 @@
-import { isOrgAdmin } from '@ai-agents-observability/access';
+import { canViewIndividuals, isOrgAdmin } from '@ai-agents-observability/access';
 import { getOrgCohortFriction } from '@ai-agents-observability/queries/cohort-queries';
 import {
   getKnowledgeTopics,
   MIN_CLUSTER_SESSIONS,
-  MIN_CLUSTER_USERS,
 } from '@ai-agents-observability/queries/knowledge-queries';
 import { getModelPolicies } from '@ai-agents-observability/queries/model-policy';
 import {
@@ -25,22 +24,26 @@ import {
   getTeamBenchmarks,
   getTeamModelGovernance,
   getToolStats,
+  orgViewIsHidden,
 } from '@ai-agents-observability/queries/org-queries';
 import { getOrgOversight } from '@ai-agents-observability/queries/oversight-queries';
 import { listTeamsWithMemberCounts } from '@ai-agents-observability/queries/page-queries/org';
 import { getPromptIntents } from '@ai-agents-observability/queries/prompt-queries';
 import { getOutcomesByFrictionBand } from '@ai-agents-observability/queries/quality-queries';
-import { getOrgReport } from '@ai-agents-observability/queries/reporting-queries';
+import {
+  getOrgReport,
+  getOrgReportAnalytics,
+} from '@ai-agents-observability/queries/reporting-queries';
 import { getOrgRoiSummary } from '@ai-agents-observability/queries/roi-queries';
 import { sumRoutingSpend } from '@ai-agents-observability/queries/routing-queries';
 import { getOrgCostDuration } from '@ai-agents-observability/queries/scatter-queries';
 import { getCategoryExposure } from '@ai-agents-observability/queries/security-queries';
-import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
-  getOrgActivityHeatmap,
-  getOrgConcurrency,
-  getOrgTrends,
-} from '@ai-agents-observability/queries/trend-queries';
+  MIN_GROUP_USERS,
+  PR_COST_NOTE,
+  VIEW_HIDDEN,
+} from '@ai-agents-observability/queries/small-groups';
+import { getOrgTrends } from '@ai-agents-observability/queries/trend-queries';
 import {
   asUntrusted,
   orgGetMetrics,
@@ -51,8 +54,9 @@ import {
   simulateRouting,
 } from '@ai-agents-observability/schemas';
 
-import { defineTool, McpToolError } from '../registry';
+import { defineTool, McpToolError, type ToolCtx } from '../registry';
 import {
+  emptyPanel,
   rangeDays,
   rangeSince,
   reportOutput,
@@ -68,19 +72,33 @@ import {
  * registers projections (design 4.4, "write-on-GET").
  */
 
+/**
+ * Rows about one or two developers are individual data, so they need what an individual
+ * session needs: the admin role and the `org:sessions` permission (as in sessions.ts).
+ */
+function seesIndividuals(ctx: ToolCtx): boolean {
+  return (
+    canViewIndividuals(ctx.principal.orgRole) && ctx.principal.channel.scopes.has('org:sessions')
+  );
+}
+
 export const orgGetOverviewTool = defineTool(orgGetOverview, async (ctx, input) => {
   const days = rangeDays(input.range);
   const since = rangeSince(input.range);
   const admin = isOrgAdmin(ctx.principal.orgRole);
+  const individuals = seesIndividuals(ctx);
+  if (await orgViewIsHidden(since, individuals)) {
+    return { panels: [emptyPanel('summary', VIEW_HIDDEN)], range: input.range };
+  }
   const [summary, byTeam, byModel, tools, effectiveness, friction, oversight, cohort, funnel] =
     await Promise.all([
-      getOrgSummaryWithDelta(days),
-      getCostByTeam(since),
-      getCostByModel(since),
-      getOrgTopTools(since),
-      getOrgEffectiveness(since),
-      getOrgFrictionTrend(since),
-      getOrgOversight(since),
+      getOrgSummaryWithDelta(days, individuals),
+      getCostByTeam(since, individuals),
+      getCostByModel(since, individuals),
+      getOrgTopTools(since, individuals),
+      getOrgEffectiveness(since, individuals),
+      getOrgFrictionTrend(since, individuals),
+      getOrgOversight(since, individuals),
       getOrgCohortFriction(since),
       getOrgAdoptionFunnel(days),
     ]);
@@ -100,13 +118,14 @@ export const orgGetOverviewTool = defineTool(orgGetOverview, async (ctx, input) 
   ];
   if (admin) {
     // Admin-only extra: per-team model governance (web gates it the same way).
-    panels.push(toPanel('team_model_governance', await getTeamModelGovernance(since)));
+    panels.push(toPanel('team_model_governance', await getTeamModelGovernance(since, individuals)));
   }
   return { panels, range: input.range };
 });
 
-const SMALL_GROUPS = `Rows under ${MIN_CLUSTER_SESSIONS} sessions or ${MIN_CLUSTER_USERS} developers are left out (suppressed).`;
+const SMALL_GROUPS = `Rows under ${MIN_CLUSTER_SESSIONS} sessions or ${MIN_GROUP_USERS} developers are left out (suppressed).`;
 const REPO_VIEWS = new Set(['trends', 'cost_duration']);
+const PR_VIEWS = new Set(['delivery', 'roi']);
 
 export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) => {
   const days = rangeDays(input.range);
@@ -121,38 +140,45 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
   const series = async (view: string, load: () => Promise<unknown[]>) =>
     toSeriesPanel(view, await load(), ignored);
 
+  // PR numbers are not held back: a PR's cost and outcome are org facts (docs/mcp/DESIGN.md).
+  const individuals = seesIndividuals(ctx);
+  const repo = REPO_VIEWS.has(input.view) ? input.repo : undefined;
+  if (!PR_VIEWS.has(input.view) && (await orgViewIsHidden(since, individuals, { repo }))) {
+    return emptyPanel(input.view, VIEW_HIDDEN);
+  }
+
   switch (input.view) {
     case 'adoption':
       return panel('adoption', () => getActiveUsersTrend(since, 'week'));
     case 'agents':
-      return panel('agents', () => getAgentTypeComparison(since));
+      return panel('agents', () => getAgentTypeComparison(since, individuals));
     case 'benchmarks': {
-      const result = await getTeamBenchmarks(since, Math.max(1, Math.round(days / 7)));
+      const result = await getTeamBenchmarks(since, individuals, Math.max(1, Math.round(days / 7)));
       // Per-team detail is admin-only; other viewers see the org medians (web parity).
       return isOrgAdmin(ctx.principal.orgRole)
         ? toPanel('benchmarks', result.teams, ignored)
         : toPanel('benchmarks', result.medians, ignored);
     }
     case 'delivery':
-      return panel('delivery', () => getOrgPRDeliveryStats(since));
+      return panel('delivery', () => getOrgPRDeliveryStats(since), PR_COST_NOTE);
     case 'governance':
-      return panel('governance', () => getOrgOversight(since));
+      return panel('governance', () => getOrgOversight(since, individuals));
     case 'knowledge':
       return panel('knowledge', () => getKnowledgeTopics(since), SMALL_GROUPS);
     case 'mcp':
-      return panel('mcp', () => getMcpServerDetails(since));
+      return panel('mcp', () => getMcpServerDetails(since, individuals));
     case 'models':
-      return panel('models', () => getOrgModelDetail(since));
+      return panel('models', () => getOrgModelDetail(since, individuals));
     case 'prompts':
       return panel('prompts', () => getPromptIntents(since), SMALL_GROUPS);
     case 'quality':
-      return panel('quality', () => getOutcomesByFrictionBand(since));
+      return panel('quality', () => getOutcomesByFrictionBand(since, individuals), PR_COST_NOTE);
     case 'roi':
-      return panel('roi', () => getOrgRoiSummary(since));
+      return panel('roi', () => getOrgRoiSummary(since), PR_COST_NOTE);
     case 'security':
-      return panel('security', () => getCategoryExposure(since));
+      return panel('security', () => getCategoryExposure(since, individuals));
     case 'skills':
-      return panel('skills', () => getSkillUsage(since));
+      return panel('skills', () => getSkillUsage(since, individuals));
     case 'skill_detail': {
       if (!input.kind || !input.name) {
         throw new McpToolError(
@@ -161,32 +187,32 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
         );
       }
       const { kind, name } = input;
-      return panel('skill_detail', () => getOrgSkillCostComparison(name, kind, since));
+      return panel('skill_detail', () => getOrgSkillCostComparison(name, kind, since, individuals));
     }
     case 'tools':
-      return panel('tools', () => getToolStats(since));
+      return panel('tools', () => getToolStats(since, individuals));
     case 'trends':
       return series('trends', () =>
-        getOrgTrends(since, { ...(input.repo ? { repo: input.repo } : {}), until }),
+        getOrgTrends(since, individuals, { ...(input.repo ? { repo: input.repo } : {}), until }),
       );
     case 'cost_duration':
       return series('cost_duration', () =>
-        getOrgCostDuration(since, { ...(input.repo ? { repo: input.repo } : {}), until }),
+        getOrgCostDuration(since, individuals, {
+          ...(input.repo ? { repo: input.repo } : {}),
+          until,
+        }),
       );
   }
 });
 
-export const orgGetReportTool = defineTool(orgGetReport, async (_ctx, input) => {
+export const orgGetReportTool = defineTool(orgGetReport, async (ctx, input) => {
   const days = rangeDays(input.range);
-  const since = daysAgo(days);
-  const until = new Date();
-  const digest = await getOrgReport(days);
-  const [trends, scatter, concurrency, heatmap] = await Promise.all([
-    getOrgTrends(since, { until }),
-    getOrgCostDuration(since, { until }),
-    getOrgConcurrency(since, { until }),
-    getOrgActivityHeatmap(since, until, 'UTC', undefined),
+  const individuals = seesIndividuals(ctx);
+  const [digest, { concurrency, heatmap, notes, scatter, trends }] = await Promise.all([
+    getOrgReport(days, individuals),
+    getOrgReportAnalytics(days, individuals),
   ]);
+  digest.notes.push(...notes);
   digest.analytics = {
     concurrency: concurrency.map((p) => ({ ...p, day: p.day.toISOString().slice(0, 10) })),
     heatmap,
@@ -213,11 +239,11 @@ export const orgListTeamsTool = defineTool(orgListTeams, async () => {
 
 export const orgSimulateModelRoutingTool = defineTool(
   orgSimulateModelRouting,
-  async (_ctx, input) => {
+  async (ctx, input) => {
     const { agent_type: agentType, from, to } = input;
     const days = rangeDays(input.range);
     const since = rangeSince(input.range);
-    const routing = await getOrgModelRoutingBreakdown(since);
+    const routing = await getOrgModelRoutingBreakdown(since, seesIndividuals(ctx));
     const policy = (await getModelPolicies([agentType])).get(agentType);
     if (!policy) {
       throw new McpToolError(

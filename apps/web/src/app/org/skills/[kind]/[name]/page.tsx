@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { DailyTrendBars } from '@/components/team-org/DailyTrendBars';
 import { DateRangePicker } from '@/components/team-org/DateRangePicker';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
@@ -13,6 +14,7 @@ import {
   getOrgSkillTopUsers,
   getSkillRoi,
   getSkillUsage,
+  orgViewIsHidden,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
@@ -39,24 +41,31 @@ export default async function OrgSkillDetailPage({
   }
   const kind = rawKind as 'skill' | 'slash';
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Skill" />;
+  }
 
   const visibleIds = await orgVisibleUserIds(since);
   const [allSkills, trend, topUsers, costRows, roiRows, quality, coverage] = await Promise.all([
-    getSkillUsage(since),
-    getOrgSkillDailyTrend(name, kind, since),
+    getSkillUsage(since, canView),
+    getOrgSkillDailyTrend(name, kind, since, canView),
     // Names people, so it is not read at all for an aggregate-only viewer.
-    canViewIndividuals(orgRole) ? getOrgSkillTopUsers(name, kind, since) : [],
-    getOrgSkillCostComparison(name, kind, since),
-    getSkillRoi(since),
+    canView ? getOrgSkillTopUsers(name, kind, since) : [],
+    getOrgSkillCostComparison(name, kind, since, canView),
+    getSkillRoi(since, canView),
     // The org-wide profile, filtered to this subject below: one query definition
     // means the detail page and the index can never disagree about a rate.
-    getSkillQuality(visibleIds, since),
+    getSkillQuality(visibleIds, since, undefined, canView),
     getAttributionCoverage(visibleIds, since),
   ]);
   const subjectQuality = quality.filter((q) => q.name === name && q.kind === kind);
 
   const stat = allSkills.find((s) => s.name === name && s.kind === kind);
   if (!stat && trend.length === 0) {
+    if (allSkills.hidden || trend.hidden) {
+      return <HiddenOrgView range={range} title={`/${name}`} />;
+    }
     notFound();
   }
   const withSkill = costRows.find((r) => r.hasSkill);
@@ -110,6 +119,7 @@ export default async function OrgSkillDetailPage({
 
       <CostAttributionNote coverage={coverage} />
 
+      <HiddenNote noun="day" rows={trend} />
       <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
 
       <SubjectQualityPanel
@@ -124,6 +134,7 @@ export default async function OrgSkillDetailPage({
         {/* Cost impact */}
         <Card>
           <h3 className="text-xs text-text-3 uppercase tracking-widest mb-4">Cost impact</h3>
+          <HiddenNote noun="group" rows={costRows} />
           {costRows.length > 0 ? (
             <div className="space-y-3">
               <div className="flex justify-between items-center">

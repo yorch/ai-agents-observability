@@ -4,6 +4,7 @@ import {
   reportCsv,
   reportMarkdown,
 } from '@ai-agents-observability/queries/reporting';
+import { type Held, hiddenNote } from '@ai-agents-observability/queries/small-groups';
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
   asUntrusted,
@@ -124,6 +125,11 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date);
 }
 
+/** A list of rows, also one whose rows were all hidden: its hint has to be told. */
+function isTable(v: unknown): v is unknown[] {
+  return Array.isArray(v) && (v.some(isPlainObject) || (v as Held<unknown>).hidden !== undefined);
+}
+
 function isScalar(v: unknown): boolean {
   return (
     v === null ||
@@ -165,6 +171,7 @@ function rowsPanel(
   maxRows: number = MAX_PANEL_ROWS,
 ): PanelT {
   const objects = rows.filter(isPlainObject);
+  const held = hiddenNote((rows as Held<unknown>).hidden) ?? undefined;
   const flat = objects.map((o) => new Map(flattenScalars(o)));
   const keys: string[] = [];
   const sample = new Map<string, unknown>();
@@ -187,7 +194,7 @@ function rowsPanel(
   }));
   return {
     columns,
-    ...joinHints(cutHint(flat.length, maxRows), hint),
+    ...joinHints(cutHint(flat.length, maxRows), held, hint),
     rows: capped.map((row) => keys.slice(0, 40).map((k) => toCell(row.get(k)))),
     truncated,
     view: cleanKey(view),
@@ -221,7 +228,7 @@ export function toPanel(view: string, data: unknown, hint?: string): PanelT {
     return keyValuePanel(view, { value: data }, hint);
   }
   const lists = Object.entries(data)
-    .filter(([, v]) => Array.isArray(v) && v.some(isPlainObject))
+    .filter(([, v]) => isTable(v))
     .sort((a, b) => (b[1] as unknown[]).length - (a[1] as unknown[]).length);
   if (lists.length === 0) {
     return keyValuePanel(view, data, hint);
@@ -278,7 +285,7 @@ export function toPanels(view: string, data: Record<string, unknown>): PanelT[] 
     panels.push(keyValuePanel(view, scalars));
   }
   for (const [k, v] of Object.entries(data)) {
-    if (Array.isArray(v) && v.some(isPlainObject)) {
+    if (isTable(v)) {
       panels.push(rowsPanel(`${view}.${k}`, v));
     }
   }
@@ -473,6 +480,14 @@ export function reportOutput(
     toPanel('top_models', digest.topModels),
     toPanel('top_tools', digest.topTools),
   ];
+  if (digest.notes.length > 0) {
+    panels.push(
+      toPanel(
+        'notes',
+        digest.notes.map((note) => ({ note })),
+      ),
+    );
+  }
   if (digest.analytics) {
     panels.push(
       toSeriesPanel('trends', digest.analytics.trends),

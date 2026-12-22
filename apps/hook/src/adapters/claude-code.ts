@@ -7,13 +7,17 @@ import { listSubagentFiles, subagentIdFromPath } from '../lib/claude-projects';
 import {
   type AssistantTurn,
   isAssistantEntry,
+  isTranscriptEntry,
   type NumberedTurn,
+  type RejectedCall,
+  RejectionReader,
   subagentMetadata,
   TurnGrouper,
   toolUseIdsMetadata,
 } from '../lib/claude-turns';
 import { dirExists, homeDir, mergeOwnedHooks, removeOwnedHooks } from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
+import { rejectedToolEvent } from '../lib/import-synth';
 import { log } from '../lib/log';
 import { agentStateDir } from '../lib/paths';
 import {
@@ -217,6 +221,23 @@ function mintTurn(
   } as ConformantEvent;
 }
 
+/**
+ * A call the developer refused, as the PostToolUse no hook sends for it. Built from the Stop
+ * template like the turns; ingest links it to its turn by `tool_use_id`.
+ */
+function mintRejection(
+  template: ConformantEvent,
+  call: RejectedCall,
+  agentId: string | null = null,
+): ConformantEvent {
+  return {
+    ...template,
+    ...rejectedToolEvent(call),
+    event_type: 'PostToolUse',
+    metadata: { source: 'claude-jsonl', ...subagentMetadata(agentId) },
+  } as ConformantEvent;
+}
+
 /** A turn this read is the first to see, so the one that has to emit it. */
 type NewTurn = NumberedTurn & { turn: AssistantTurn };
 
@@ -267,9 +288,14 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
     const { lines, newOffset } = readNewLines(transcriptPath, cursor.offset);
 
     const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
+    const rejections = new RejectionReader();
+    const rejected: ConformantEvent[] = [];
     const minted: NewTurn[] = [];
     for (const line of lines) {
       const entry = safeJsonLine(line);
+      if (isTranscriptEntry(entry)) {
+        rejected.push(...rejections.add(entry).map((call) => mintRejection(template, call)));
+      }
       // A malformed line costs its own turn's usage and nothing else — the ordinal
       // does not advance for a line we could not read as an assistant entry, which
       // keeps live and import numbering in step (import skips it identically).
@@ -303,7 +329,10 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
     );
     // No new turns (a Stop with nothing appended since the last one) falls back to
     // the ordinary single Stop, so the session's end signal is never lost.
-    return events.length > 0 ? events : null;
+    if (events.length === 0) {
+      return rejected.length > 0 ? [...rejected, template] : null;
+    }
+    return [...rejected, ...events];
   } catch (err) {
     log('warn', 'claude.usage.read_failed', { message: (err as Error).message });
     return null;
@@ -474,6 +503,8 @@ function* transcriptTail(
     return; // SessionEnd reads this file, after the parent's
   }
   const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
+  const rejections = new RejectionReader();
+  let rejected: ConformantEvent[] = [];
   let pending: NewTurn[] = [];
   let offset = cursor.offset; // where the next window starts
   let covered = offset; // the byte just past the last line looked at
@@ -487,7 +518,11 @@ function* transcriptTail(
       path: transcriptPath,
       turns,
     };
-    const events = pending.map((t) => mintTurn(template, t.turn, t.turnNumber, agentId));
+    const events = [
+      ...rejected,
+      ...pending.map((t) => mintTurn(template, t.turn, t.turnNumber, agentId)),
+    ];
+    rejected = [];
     pending = [];
     doneAt = covered;
     return { commit: () => writeCursor(key, next), events };
@@ -530,6 +565,11 @@ function* transcriptTail(
             }
           }
           pending.push(added);
+        }
+      }
+      if (isTranscriptEntry(entry) && !parentUuids.has(entry.uuid ?? '')) {
+        for (const call of rejections.add(entry)) {
+          rejected.push(mintRejection(template, call, agentId));
         }
       }
       covered = end;

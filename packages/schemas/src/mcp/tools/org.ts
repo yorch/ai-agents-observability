@@ -64,7 +64,7 @@ export const orgGetOverview = read({
 export const orgGetMetrics = read({
   access: 'viewer',
   description:
-    'One org metrics panel. `benchmarks` shows per-team detail only to an org admin. `skill_detail` requires `kind` and `name`. `extra_panels` carries the totals and lists that go with the main table.',
+    'One org metrics panel. `benchmarks` shows per-team detail only to an org admin. Numbers about fewer than 3 developers are hidden unless you are an org admin with org:sessions. A pull request cost (`delivery`, `roi`, `quality`) includes every linked session, also from people who do not share. `skill_detail` requires `kind` and `name`. `extra_panels` carries the totals and lists that go with the main table.',
   input: z
     .strictObject({
       agent_type: AgentTypeInput.optional(),

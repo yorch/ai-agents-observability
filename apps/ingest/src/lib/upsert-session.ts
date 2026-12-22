@@ -30,11 +30,16 @@ function redactGitRemoteUrl(url: string | null): string | null {
   if (!url) {
     return null;
   }
-  const result = redact(url);
-  if (result.text !== url) {
-    log.warn({ flags: result.flags }, 'ingest.git_remote_url_redacted');
+  // `git@github.com:org/repo` holds a login name, not a credential, but as a whole it reads
+  // like an email address. So the name and the rest are redacted apart.
+  const [, scheme = '', login = '', rest = url] =
+    /^(ssh:\/\/|git\+ssh:\/\/)?([\w.-]+)@([^@]+)$/.exec(url) ?? [];
+  const parts = login ? [redact(login), redact(rest)] : [redact(rest)];
+  const text = `${scheme}${parts.map((p) => p.text).join('@')}`;
+  if (text !== url) {
+    log.warn({ flags: parts.flatMap((p) => p.flags) }, 'ingest.git_remote_url_redacted');
   }
-  return result.text;
+  return text;
 }
 
 type RawDb = {

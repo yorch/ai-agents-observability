@@ -121,12 +121,13 @@ export function fmtDurationSec(seconds: number | null): string {
   if (seconds === null) {
     return '\u2014';
   }
-  if (seconds < 60) {
-    return `${seconds}s`;
+  const total = Math.round(seconds);
+  if (total < 60) {
+    return `${total}s`;
   }
-  const m = Math.floor(seconds / 60);
+  const m = Math.floor(total / 60);
   if (m < 60) {
-    return `${m}m ${seconds % 60}s`;
+    return `${m}m ${total % 60}s`;
   }
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }

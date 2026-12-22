@@ -53,7 +53,7 @@ export function TeamSessionsTable({
           { label: 'Repo' },
           { label: 'Shape' },
           { align: 'right', label: 'Duration' },
-          { align: 'right', label: 'Events' },
+          { align: 'right', label: 'Messages + tools' },
           { align: 'right', label: 'Cost' },
           { label: 'Friction' },
           { label: 'Status' },

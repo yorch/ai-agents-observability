@@ -3,10 +3,12 @@ import { CheckIcon } from '@/components/icons';
 import { OversightPanel } from '@/components/me/OversightPanel';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Cell, EmptyState, Row, Stat, Table } from '@/components/ui';
+import { orgViewIsHidden } from '@/lib/org-queries';
 import { getOrgOversight } from '@/lib/oversight-queries';
 import { getAgentPrProvenance } from '@/lib/pr-provenance-queries';
+import { VIEW_HIDDEN } from '@/lib/small-groups';
 import '@/lib/queries-config';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
 export const dynamic = 'force-dynamic';
@@ -15,24 +17,27 @@ export const dynamic = 'force-dynamic';
  * Governance & oversight-posture report (R12). Aggregate, visibility-scoped
  * evidence of how much autonomy the org grants its coding agents and how
  * privileged access is governed — the kind of record EU AI Act Art. 14 / NIST
- * RMF / SOC 2 human-oversight expectations ask for. No individual is named.
+ * RMF / SOC 2 human-oversight expectations ask for. PR authors are named only to
+ * readers who may see individuals.
  */
 export default async function GovernancePage({
   searchParams,
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
   const { range: rangeParam } = await searchParams;
   // Shared ?range convention + DateRangePicker, consistent with team/org dashboards.
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const now = new Date();
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
 
-  const [oversight, accessCounts, provenance] = await Promise.all([
-    getOrgOversight(since),
+  const [autonomyIsHidden, oversight, accessCounts, provenance] = await Promise.all([
+    orgViewIsHidden(since, canView),
+    getOrgOversight(since, canView),
     getGovernanceAccessCounts(since, now),
-    getAgentPrProvenance(since),
+    getAgentPrProvenance(since, canView),
   ]);
   const { activeGrants, grantsApproved, pendingGrants, transcriptViews } = accessCounts;
 
@@ -40,14 +45,16 @@ export default async function GovernancePage({
     <div className="space-y-8">
       <PageHeader
         breadcrumb="Org"
-        description="Aggregate evidence of agent autonomy and privileged-access governance over the selected window. Oversight evidence for AI-coding governance (EU AI Act Art. 14 / NIST AI RMF / SOC 2) — aggregate only, no individual sessions or identities."
+        description="Aggregate evidence of agent autonomy and privileged-access governance over the selected window. Oversight evidence for AI-coding governance (EU AI Act Art. 14 / NIST AI RMF / SOC 2) — no individual sessions."
         range={range}
         title="Governance"
       />
 
       <section className="space-y-3">
         <h2 className="text-sm font-medium text-text">Autonomy posture</h2>
-        {oversight.totalSessions === 0 ? (
+        {autonomyIsHidden ? (
+          <EmptyState>{VIEW_HIDDEN}</EmptyState>
+        ) : oversight.totalSessions === 0 ? (
           <EmptyState>No sessions in this period.</EmptyState>
         ) : (
           <OversightPanel data={oversight} scope="org" />
@@ -115,7 +122,8 @@ export default async function GovernancePage({
           <Table
             columns={[
               { label: 'PR' },
-              { label: 'Author' },
+              // Names a person, so only for a reader who may see individuals.
+              ...(canView ? [{ label: 'Author' }] : []),
               { label: 'State' },
               { label: 'Independent review' },
               { label: 'Sessions' },
@@ -130,7 +138,7 @@ export default async function GovernancePage({
                   #{r.prNumber}
                   {r.reverted && <span className="ml-1 text-crit">(reverted)</span>}
                 </Cell>
-                <Cell className="text-text-2">{r.authorLogin}</Cell>
+                {canView && <Cell className="text-text-2">{r.authorLogin}</Cell>}
                 <Cell className="text-text-2">{r.state}</Cell>
                 <Cell>
                   {r.reviewedByOther ? (
