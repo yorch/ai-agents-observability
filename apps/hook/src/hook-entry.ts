@@ -18,9 +18,11 @@ import {
   takeDrops,
 } from './lib/drop-counter';
 import { getGitContext } from './lib/git';
+import { noteLiveSession } from './lib/live-sessions';
 import { log } from './lib/log';
 import { pausedPath } from './lib/paths';
 import { openQueue, type Queue, type QueuedEvent } from './lib/queue';
+import { NIL_UUID } from './lib/session-id';
 import { readStdinBounded } from './lib/stdin';
 import { markShipFinal, writeShipMarker } from './shipper';
 
@@ -303,6 +305,13 @@ export async function runHook(
       commitDeferred();
     } else if (events.length > 0) {
       discardDeferred('enqueue_failed');
+    }
+
+    // Tell a later `aiot import` that this session is captured live. Tool hooks skip it:
+    // they do no file work, and every session has other hooks.
+    const first = events.find((e) => !e.tool);
+    if (enqueued > 0 && first && first.session_id !== NIL_UUID) {
+      noteLiveSession(first.agent_type, first.session_id, startedAt);
     }
 
     // For terminal events, the adapter tells us where the transcript lives; write

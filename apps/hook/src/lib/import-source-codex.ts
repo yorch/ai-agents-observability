@@ -293,4 +293,7 @@ export const codexImportSource: ImportSource = {
         ];
       });
   },
+  // Nothing, whenever capture began: the first live Stop bills the running total, which
+  // includes the turns before it.
+  importsBesideLive: () => false,
 };

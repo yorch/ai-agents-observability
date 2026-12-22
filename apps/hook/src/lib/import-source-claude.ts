@@ -55,4 +55,7 @@ export const claudeImportSource: ImportSource = {
       };
     });
   },
+  // A turn has the same id and ts from either path (lib/claude-turns.ts), so the
+  // server drops the repeat, and one the hooks missed is filled in.
+  importsBesideLive: (event, liveSince) => event.event_type === 'Stop' || event.ts < liveSince,
 };

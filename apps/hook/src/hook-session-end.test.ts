@@ -9,6 +9,7 @@ import type { HookAdapter, TailChunk } from './adapters/index';
 import { runHook, TAIL_CHUNK_ROWS } from './hook-entry';
 import { HOOK_DEADLINE_MS } from './lib/deadline';
 import { newSessionId, writeTranscript } from './lib/e2e-harness';
+import { liveSince } from './lib/live-sessions';
 import { agentStateDir, shipQueueDir } from './lib/paths';
 import { ENQUEUE_BUDGET_MS } from './lib/queue';
 
@@ -392,6 +393,19 @@ describe('Stop hook: the transcript cursor follows the whole batch, never part o
 
     expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4]);
     expect(cursorTurns()).toBe(4);
+  });
+});
+
+describe('the note a later import reads', () => {
+  it('is left by a session hook, not by a tool hook', async () => {
+    makeTranscript(1);
+    const restore = stubStdin(JSON.stringify({ session_id: sessionId, tool_name: 'Bash' }));
+    await runHook('pre-tool-use', { quiet: true }, claudeCodeAdapter).finally(restore);
+    expect(rows()).toHaveLength(1);
+    expect(liveSince('CLAUDE_CODE', sessionId)).toBeNull();
+    const before = Date.now();
+    await hook('stop', 'Stop');
+    expect(Date.parse(liveSince('CLAUDE_CODE', sessionId) ?? '')).toBeGreaterThanOrEqual(before);
   });
 });
 
