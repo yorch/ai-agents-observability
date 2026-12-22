@@ -206,7 +206,7 @@ by the shipper before upload, out of the hot path.)*
   `compute-trajectory-scores`, `compute-subject-scores`, `evaluate-alerts`,
   `judge-sessions`); eight more run on fixed timers or are drainable over HTTP
   (`sync-teams`, `sync-jira`, `sweep-abandoned`, `sweep-scratch`, `run-deletions`,
-  `backfill-redaction`, and the `reprice-events` / `reprice-events-apply` pair, which
+  `backfill-redaction`, `backfill-session-ends`, and the `reprice-events` / `reprice-events-apply` pair, which
   is one job behind a two-name safety interlock — the bare name reports, `-apply`
   writes); four are one-shot and reachable only from in-process operator
   code, never over HTTP (`compute-effectiveness-backfill`, `rescore-effectiveness`,

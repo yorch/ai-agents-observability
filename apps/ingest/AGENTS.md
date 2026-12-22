@@ -44,6 +44,24 @@ every incoming metadata object: the NAME half of the rule only, never the shape 
 the turn-linkage join depends on. `test/metadata-content-strip.test.ts` pins both
 directions (P14-008).
 
+## A session id is a claim, not a key
+
+Clients choose session ids and `sessions.session_id` is globally unique, so
+`lib/session-scope.ts` decides whose row an id means. The first user to store an id owns
+it; the same id from anyone else is stored under a derived per-user id (UUID v8), never
+rejected and never merged. Resolve with `resolveSessionIds()` (or `scopedSessionId()`,
+as the transcript route does) before writing anything keyed by a client's session id. The
+transcript route answers **404, not 403**, for someone else's session: the hook keeps a
+transcript on 404 and deletes it on any other 4xx.
+
+`lib/storable-event.ts` holds what Postgres refuses but the wire schema allows (NUL bytes,
+int4 overflow, absurd timestamps). One batch is one INSERT, so anything that slips past it
+costs the whole request, not one event.
+
+**A session ends at its latest `Stop` or `SessionEnd`**, and `Stop` fires every turn, so
+`ended_at` moves. `status` follows: work after the end (a prompt or a tool call, not a
+Notification) makes it ACTIVE again.
+
 ## Transcripts are re-shipped, and must re-store
 
 Agents ship a **growing** transcript: Claude Code on every Stop, opencode on every
@@ -171,13 +189,12 @@ file you didn't think of.
 
 ## Boot fails loud
 
-`src/index.ts` runs a `HeadBucketCommand` at startup to prove the bucket exists and the
-credentials work. A misconfigured object store is a startup failure, not a 500 an hour
-later when the first transcript lands. Keep that property when you touch boot.
-
-Same principle for config: `src/config.ts`'s `loadConfig()` is the **only** place in
+`src/config.ts`'s `loadConfig()` is the **only** place in
 this app that reads `process.env`, and it's Zod-validated. Missing config kills the
 process at boot. Don't reach for `process.env` in a handler.
+
+The object store is **not** checked at boot. `/readyz` runs `HeadBucketCommand` on every
+call, so a wrong bucket or credential shows up as an unready container, not a crash.
 
 Optional subsystems stay optional by *config presence*, not by flag — the SMTP alert
 channel wires up only when `SMTP_HOST` and `SMTP_FROM` are both set
@@ -191,8 +208,8 @@ recorded in `job_runs`. Registered: `sync-teams`, `sync-jira`, `sweep-abandoned`
 `compute-effectiveness`, `compute-effectiveness-backfill`,
 `compute-trajectory-scores`, `compute-subject-scores`, `link-turn-events`,
 `compute-cost-attribution`,
-`evaluate-alerts`, `refresh-caggs`,
-`backfill-redaction`, `reconcile-cost`, `reprice-events` / `reprice-events-apply`,
+`evaluate-alerts`, `send-report-digest`, `refresh-caggs`, `sweep-stale-hosts`,
+`backfill-redaction`, `backfill-session-ends`, `reconcile-cost`, `reprice-events` / `reprice-events-apply`,
 `judge-sessions`, plus the two operator-triggered rescore entries
 `rescore-effectiveness` and `rescore-trajectory`. (`alert-transition`, `anthropic-billing-source` and
 `github-billing-source` are collaborators, not scheduled entries.)
@@ -208,6 +225,20 @@ Both guards are re-evaluated immediately before each fetch, every read writes an
 `AuditLog` row visible to the subject, and the judge is sent no tools. If you
 touch this job, keep those properties: `test/judge-sessions.test.ts` asserts
 that removing either guard alone still blocks a third party's transcript.
+
+**A configurable job is due when it has not run since its last scheduled time**, not when
+the clock shows that minute, so a restart delays a run instead of losing the day. Jobs due
+in the same tick run one after the other in schedule order. `startScheduler()` returns a
+handle whose `stop()` waits for running jobs; runs killed anyway are closed as `error` at
+the next boot.
+
+**`run-deletions` erases rows first and S3 objects second.** Nothing cascades from `users`
+to `sessions` (RESTRICT), and `events`, `scores`, `session_feedback` and grant targets have
+no foreign key, so `eraseUserRows` names each one: **a new table or column holding a user
+or session id must be added there**. The S3 keys are written to `pending-erasures/` before
+the commit, because afterwards nothing else knows them, and that object is removed only
+once the objects are gone and the aggregates refreshed. The last active org admin is held,
+not erased. Any failure marks the run `error`. `test/run-deletions.db.test.ts` covers it.
 
 **Scorer jobs write `scores` rows, never `sessions` columns** — except
 `compute-effectiveness`, which predates the substrate and still maintains the
@@ -253,7 +284,7 @@ an editable hour+minute cadence in `job_config` (`sweep-retention`,
 `judge-sessions`); the scheduler DB-polls
 those every 60s. `ALL_KNOWN_JOBS` adds the fixed-timer and operator-drain jobs that
 `POST /admin/jobs/:name/run` accepts (`sync-teams`, `sync-jira`, `sweep-abandoned`,
-`sweep-scratch`, `run-deletions`, `backfill-redaction`, `reprice-events`,
+`sweep-scratch`, `run-deletions`, `backfill-redaction`, `backfill-session-ends`, `reprice-events`,
 `reprice-events-apply`). Everything else `triggerJob()` can dispatch is **deliberately
 unreachable over HTTP** — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` and `reconcile-cost` are dispatchable only from in-process code
