@@ -37,8 +37,7 @@ export const meListCliTokensTool = defineTool(meListCliTokens, async (ctx) => {
     items: tokens.map((t) => ({
       created_at: t.createdAt.toISOString(),
       expires_at: iso(t.expiresAt),
-      // `auth_tokens` has no last-used column, so this is always null. Not "never used".
-      last_used_at: null,
+      last_used_at: iso(t.lastUsedAt),
       revoked_at: iso(t.revokedAt),
       token_id: t.id,
     })),

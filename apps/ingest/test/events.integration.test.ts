@@ -248,6 +248,7 @@ describe('repository names in POST /v1/events', () => {
           user: { deactivatedAt: null },
           userId: '00000000-0000-0000-0000-000000000001',
         }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       repo: { findMany: vi.fn().mockResolvedValue(existing), upsert },
     });

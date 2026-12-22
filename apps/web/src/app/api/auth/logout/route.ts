@@ -1,4 +1,4 @@
-import { endWebSessions, refreshTokenUser, verifyAccessToken } from '@ai-agents-observability/auth';
+import { accessTokenUser, endWebSessions, refreshTokenUser } from '@ai-agents-observability/auth';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 
@@ -9,13 +9,13 @@ import { getRequestId } from '@/lib/request-context';
 import { refuseCrossSite } from '@/lib/same-origin';
 import { COOKIE_ACCESS, clearAuthCookies, getRefreshCookie } from '@/lib/session-cookie';
 
-/** Whose sessions to end: the access token's user, or the refresh token's once that has expired. */
+/** Whose sessions to end: the access token's user, or the refresh token's when that one is no longer good. */
 async function signedInUserId(): Promise<string | null> {
   const access = (await cookies()).get(COOKIE_ACCESS)?.value;
   if (access) {
-    const payload = await verifyAccessToken(access).catch(() => null);
-    if (payload) {
-      return payload.userId;
+    const userId = await accessTokenUser(getPrisma(), access);
+    if (userId) {
+      return userId;
     }
   }
   const refresh = await getRefreshCookie();

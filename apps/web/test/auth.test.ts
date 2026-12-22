@@ -45,12 +45,7 @@ vi.mock('@ai-agents-observability/db', () => ({
 }));
 
 vi.mock('@ai-agents-observability/auth', () => ({
-  verifyAccessToken: vi.fn(async (token: string) => {
-    if (token === 'good') {
-      return { kind: 'ACCESS', userId: 'u1' };
-    }
-    throw new Error('bad token');
-  }),
+  accessTokenUser: vi.fn(async (_db: unknown, token: string) => (token === 'good' ? 'u1' : null)),
 }));
 
 beforeEach(() => {

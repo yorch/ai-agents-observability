@@ -1,5 +1,6 @@
 import { TeamRole } from '@ai-agents-observability/db';
 import { listTeamsWithActiveMembers } from '@ai-agents-observability/queries/page-queries/admin';
+import { NoTeams } from '@/components/NoTeams';
 import { ActionForm, Button, Card, CardEmpty, ConfirmButton, PageHeader } from '@/components/ui';
 import { cx } from '@/components/ui/cx';
 import '@/lib/queries-config';
@@ -46,7 +47,7 @@ export default async function TeamRolesAdminPage() {
         ))}
       </dl>
 
-      {teams.length === 0 && <p className="text-sm text-text-3">No teams synced yet.</p>}
+      {teams.length === 0 && <NoTeams />}
 
       <div className="space-y-8">
         {teams.map((team) => (

@@ -8,13 +8,13 @@ import { getProvider } from '@/lib/auth-provider';
 import { getConfig } from '@/lib/config';
 import { ensureVisibilityPolicy } from '@/lib/ensure-visibility-policy';
 import { type GitHubSignIn, signInGitHubUser } from '@/lib/github-sign-in';
-import { issueAuditedHookToken } from '@/lib/hook-token';
+import { issueAuditedHookToken, machineLabelField } from '@/lib/hook-token';
 import { logger } from '@/lib/logger';
 import { OAUTH_ERROR_MESSAGES } from '@/lib/oauth-errors';
 import { getPrisma } from '@/lib/prisma';
 import { getRequestId } from '@/lib/request-context';
 
-const PollBody = z.object({ device_code: z.string().min(1) });
+const PollBody = z.object({ device_code: z.string().min(1), machine: machineLabelField });
 
 // GitHub device codes expire after ~15 minutes
 const DEVICE_CODE_TTL_MS = 15 * 60 * 1_000;
@@ -114,6 +114,7 @@ export const POST = withRouteLogging('auth.device.poll', async (request: Request
       request,
       user.userId,
       'Device-code hook token issued',
+      body.data.machine,
     );
   } catch (err) {
     logger.error({ err, reqId: getRequestId() }, 'auth.device.token_issuance_failed');
