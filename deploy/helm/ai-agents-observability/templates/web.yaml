@@ -14,6 +14,8 @@ spec:
       app.kubernetes.io/component: web
   template:
     metadata:
+      annotations:
+        {{- include "ai-agents-observability.secretChecksums" . | nindent 8 }}
       labels:
         {{- include "ai-agents-observability.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: web
@@ -40,45 +42,35 @@ spec:
               containerPort: {{ .Values.web.port }}
               protocol: TCP
           env:
-            - name: DATABASE_URL
-              value: {{ include "ai-agents-observability.databaseUrl" . | quote }}
+            {{- include "ai-agents-observability.databaseUrlEnv" . | nindent 12 }}
+            {{- include "ai-agents-observability.s3Env" . | nindent 12 }}
             - name: NODE_ENV
               value: production
             - name: PORT
               value: {{ .Values.web.port | quote }}
             - name: HOSTNAME
               value: "0.0.0.0"
-            - name: GITHUB_HOST
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_HOST
-            - name: GITHUB_OAUTH_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_OAUTH_CLIENT_ID
-            - name: GITHUB_OAUTH_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_OAUTH_CLIENT_SECRET
-            - name: JWT_ED25519_PRIVATE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: JWT_ED25519_PRIVATE_KEY
-            - name: JWT_ED25519_PUBLIC_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: JWT_ED25519_PUBLIC_KEY
-            {{- if .Values.secrets.adminSecret }}
-            - name: ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: ADMIN_SECRET
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_HOST") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_OAUTH_CLIENT_ID") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_OAUTH_CLIENT_SECRET") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "JWT_ED25519_PRIVATE_KEY") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "JWT_ED25519_PUBLIC_KEY") | nindent 12 }}
+            {{- if and .Values.ingest.enabled (not (hasKey .Values.web.env "INGEST_URL")) }}
+            - name: INGEST_URL
+              value: {{ include "ai-agents-observability.ingestUrl" . | quote }}
+            {{- end }}
+            {{- if .Values.mcp.enabled }}
+            {{- /* The OAuth issuer and web's own origin, which must equal the mcp
+                   service's MCP_PUBLIC_URL and WEB_PUBLIC_URL byte for byte. Without
+                   them the consent and approval pages do not work. */}}
+            {{- if not (hasKey .Values.web.env "MCP_PUBLIC_URL") }}
+            - name: MCP_PUBLIC_URL
+              value: {{ .Values.mcp.publicUrl | quote }}
+            {{- end }}
+            {{- if not (hasKey .Values.web.env "APP_BASE_URL") }}
+            - name: APP_BASE_URL
+              value: {{ .Values.mcp.webPublicUrl | quote }}
+            {{- end }}
             {{- end }}
             {{- range $k, $v := .Values.web.env }}
             - name: {{ $k }}

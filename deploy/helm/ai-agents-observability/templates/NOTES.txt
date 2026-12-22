@@ -13,7 +13,7 @@ Ingest API:
   kubectl port-forward svc/{{ include "ai-agents-observability.fullname" . }}-ingest {{ .Values.ingest.port }}:{{ .Values.ingest.port }}
 {{- end }}
 
-{{- if .Values.githubApp.enabled }}
+{{- if include "ai-agents-observability.githubAppEnabled" . }}
 GitHub App webhook receiver:
   kubectl port-forward svc/{{ include "ai-agents-observability.fullname" . }}-github-app {{ .Values.githubApp.port }}:{{ .Values.githubApp.port }}
 {{- end }}
@@ -27,20 +27,27 @@ kubectl exec deploy/{{ include "ai-agents-observability.fullname" . }}-web -- wg
 == Next steps ==
 
 1. Configure your GitHub OAuth App to point at the web service URL.
-2. If using the GitHub App (PR enrichment), configure the webhook URL to point
+2. Expose ingest to developer machines (ingestIngress), and install the hook there.
+3. If using the GitHub App (PR enrichment), configure the webhook URL to point
    at the github-app service URL.
-3. Install the aiot hook binary on developer machines — see
+4. Install the aiot hook binary on developer machines — see
    https://github.com/yorch/ai-agents-observability/releases for binaries.
-4. Run `aiot login` and `aiot install` on each dev machine.
+5. Run `aiot login` and `aiot install` on each dev machine.
 
 == Migration job ==
 
 {{- if .Values.migrations.enabled }}
-The migration Job ran as a Helm pre-install/pre-upgrade hook. Check its status:
-  kubectl logs job/{{ include "ai-agents-observability.fullname" . }}-migrations
+{{- if and .Release.IsInstall (include "ai-agents-observability.usesBundledDatabase" .) }}
+The migrations Job runs after the bundled database starts. Until it finishes,
+requests to the services fail. Helm removes it when it succeeds.
 {{- else }}
-Migrations are disabled in values. Apply them manually:
-  kubectl exec deploy/{{ include "ai-agents-observability.fullname" . }}-web -- bun run db:deploy
+The migrations Job ran as a Helm hook before this release was applied. Helm
+removes it when it succeeds.
+{{- end }}
+If it failed: kubectl logs -n {{ .Release.Namespace }} job/{{ include "ai-agents-observability.fullname" . }}-migrations
+{{- else }}
+Migrations are disabled in values. Run the migrations-runner image yourself before
+the services: see "Manual migration management" in docs/deploy/kubernetes.md.
 {{- end }}
 
 == Important notes ==
@@ -48,17 +55,28 @@ Migrations are disabled in values. Apply them manually:
 {{- if .Values.timescaledb.enabled }}
 - TimescaleDB is running as a bundled StatefulSet. For production, consider a
   managed Postgres+TimescaleDB or the CloudNativePG operator.
+{{- if eq .Values.timescaledb.auth.password "postgres" }}
+- WARNING: timescaledb.auth.password is the public default. Change it in the
+  database (ALTER ROLE) and in your values.
+{{- end }}
 {{- else }}
-- Using external database: {{ .Values.externalDatabase.url | default "(not set — check values!)" }}
+- Using an external database.
 {{- end }}
 
 {{- if and .Values.objectStore.enabled (not .Values.externalS3.endpoint) }}
 - Garage is running as a bundled single-node StatefulSet (no redundancy). For production, use external S3.
+{{- if eq .Values.objectStore.auth.secretAccessKey "devsecretkey-change-me" }}
+- WARNING: objectStore.auth.secretAccessKey is the public default. See the notes
+  beside it in values.yaml before changing it.
+{{- end }}
 {{- else }}
 - Using external S3: {{ .Values.externalS3.endpoint | default "(not set — check values!)" }}
 {{- end }}
 
 {{- if not .Values.secrets.useExistingSecret }}
+{{- if not (and .Values.secrets.jwtPrivateKey .Values.secrets.jwtPublicKey) }}
+- WARNING: secrets.jwtPrivateKey / jwtPublicKey are empty, so nobody can sign in.
+{{- end }}
 - Secrets were created from values.yaml. For production, use External Secrets
   Operator or sealed-secrets (set secrets.useExistingSecret: true).
 {{- end }}
