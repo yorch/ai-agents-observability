@@ -70,7 +70,9 @@ Rules the seam has accumulated, every one of them learned the hard way:
 - **A subagent's turns are in its own file**, `<session>/subagents/agent-<id>.jsonl`, never
   in the parent's. They become `Stop` events of the parent session with `metadata.agent_id`
   and NO `turn_number` (that ordinal is the main transcript's). Their transcripts are not
-  uploaded.
+  uploaded. A forked or compacting subagent's file starts with a copy of the parent's lines,
+  uuids included; SubagentStop skips those the parent's cursor has not reached yet, or the
+  copy would take the event id of the parent's own turn.
 - **`metadata` is provenance, never content.** An adapter's known-key list is
   "captured elsewhere, don't duplicate" — it is *not* the privacy boundary. The
   boundary is `admitsToMetadata()` (`packages/schemas/src/metadata-safety.ts`),

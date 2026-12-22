@@ -402,6 +402,44 @@ const TAIL_WINDOW_BYTES = 4 * 1024 * 1024;
 type TailOpts = { chunkSize: number; shouldStop(): boolean };
 
 /**
+ * The uuids of the main transcript's assistant lines that no hook has read yet, or null when
+ * the time ran out first.
+ *
+ * A forked or compacting subagent's file starts with a copy of the parent's lines, uuids
+ * included, and an event id is made from the uuid. Those turns are the parent's. For a turn the
+ * parent's cursor is past that is harmless (its event was queued first, and the copy is dropped
+ * as a repeat), but SubagentStop runs before the Stop that reads the current turn: there the
+ * copy would come first, with `agent_id` and no `turn_number`, and the real one be the repeat.
+ * This costs what the parent gained since its last Stop, once per subagent.
+ */
+function unreadUuids(sessionId: string, path: string, opts: TailOpts): Set<string> | null {
+  const uuids = new Set<string>();
+  let { offset } = readCursor(sessionId, path).cursor;
+  try {
+    for (;;) {
+      if (opts.shouldStop()) {
+        return null;
+      }
+      const window = readLinesWindow(path, offset, TAIL_WINDOW_BYTES);
+      if (window.newOffset === offset) {
+        return uuids;
+      }
+      for (const { text } of window.lines) {
+        const entry = safeJsonLine(text);
+        if (isAssistantEntry(entry) && entry.uuid) {
+          uuids.add(entry.uuid);
+        }
+      }
+      offset = window.newOffset;
+    }
+  } catch (err) {
+    // An unreadable parent is no reason to lose the subagent's usage.
+    log('warn', 'claude.usage.read_failed', { message: (err as Error).message });
+    return uuids;
+  }
+}
+
+/**
  * The turns of one transcript past its cursor, in chunks (see `HookAdapter.tail`):
  * the session's own, or a subagent's (`agentId` set), which has a cursor of its own.
  *
@@ -412,17 +450,28 @@ type TailOpts = { chunkSize: number; shouldStop(): boolean };
  * queue or the deadline leave a cursor that is exact and the rest is read by the
  * next Stop, SessionEnd or import. A chunk ends where a NEW message begins, so the
  * lines of one message land in one chunk. An empty transcript tail commits nothing.
+ *
+ * `parentPath` is the main transcript, for a subagent read BEFORE it (see unreadUuids).
  */
 function* transcriptTail(
   template: ConformantEvent,
   transcriptPath: string,
   agentId: string | null,
   opts: TailOpts,
+  parentPath: string | null = null,
 ): Generator<TailChunk, void, void> {
   const key = agentId === null ? template.session_id : `${template.session_id}.${agentId}`;
   const { cursor, existed } = readCursor(key, transcriptPath);
   if (!existed) {
     pruneStaleCursors(cursorDir());
+  }
+  // Copied lines are the start of the file, so a read that resumes has them behind it.
+  const parentUuids =
+    parentPath !== null && cursor.offset === 0
+      ? unreadUuids(template.session_id, parentPath, opts)
+      : new Set<string>();
+  if (parentUuids === null) {
+    return; // SessionEnd reads this file, after the parent's
   }
   const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
   let pending: NewTurn[] = [];
@@ -469,7 +518,7 @@ function* transcriptTail(
     }
     for (const { text, end } of window.lines) {
       const entry = safeJsonLine(text);
-      if (isAssistantEntry(entry)) {
+      if (isAssistantEntry(entry) && !parentUuids.has(entry.uuid ?? '')) {
         const added = grouper.add(entry);
         if (isNewTurn(added)) {
           if (pending.length >= opts.chunkSize) {
@@ -528,7 +577,9 @@ function* usageTail(
     const path = raw.agent_transcript_path;
     const agentId = typeof path === 'string' ? subagentIdFromPath(path) : null;
     if (typeof path === 'string' && agentId !== null) {
-      yield* transcriptTail(template, path, agentId, opts);
+      const parent = raw.transcript_path;
+      const parentPath = typeof parent === 'string' && parent.length > 0 ? parent : null;
+      yield* transcriptTail(template, path, agentId, opts, parentPath);
     }
     return;
   }
