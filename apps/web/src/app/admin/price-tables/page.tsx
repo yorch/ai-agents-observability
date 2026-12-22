@@ -243,7 +243,8 @@ export default async function PriceTablesPage() {
             <span className="font-mono">{agent}</span>
             {result.ok && (
               <span className="text-xs text-text-3 font-normal">
-                v{result.version} · generated {fmtDate(new Date(result.generated_at))}
+                {/(^|\.)v\d/.test(result.version) ? result.version : `v${result.version}`} ·
+                generated {fmtDate(new Date(result.generated_at))}
               </span>
             )}
           </h2>

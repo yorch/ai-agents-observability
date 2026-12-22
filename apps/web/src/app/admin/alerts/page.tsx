@@ -1,3 +1,8 @@
+import {
+  channelTarget,
+  classifyAlertMutation,
+  redactChannelTarget,
+} from '@ai-agents-observability/actions';
 import { getAlertsAdminData } from '@ai-agents-observability/queries/page-queries/admin';
 import {
   type AlertRuleType,
@@ -17,6 +22,7 @@ import {
   Select,
   Table,
 } from '@/components/ui';
+import { RULE_DESCRIPTIONS } from '@/lib/admin-descriptions';
 import { fmtDateTime } from '@/lib/fmt';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
@@ -53,6 +59,18 @@ const CHANNEL_TYPE_LABEL: Record<string, string> = {
   webhook: 'Webhook',
 };
 
+/**
+ * Where a channel delivers: the address, or a webhook's host and the last characters of its URL.
+ * The path of a webhook is usually its secret, so the rest of it is never shown.
+ */
+function channelDestination(channelType: string, config: unknown): string {
+  const target = channelTarget(channelType, config);
+  const shown = redactChannelTarget(channelType, target);
+  return channelType === 'email' || target === null || target.length < shown.length + 20
+    ? shown
+    : `${shown}/…${target.slice(-4)}`;
+}
+
 export default async function AlertsAdminPage() {
   await requireOrgAdmin();
 
@@ -76,6 +94,15 @@ export default async function AlertsAdminPage() {
             const budgetUsd = budgetParams?.budgetUsd;
             const windowDays = budgetParams?.windowDays ?? BUDGET_THRESHOLD_WINDOW_DAYS;
             const silenced = r.silencedUntil != null && new Date(r.silencedUntil) > new Date();
+            const confirmDisable =
+              r.enabled &&
+              classifyAlertMutation({
+                enabled: false,
+                kind: 'rule_enable',
+                ruleType: r.ruleType,
+              }) === 2;
+            const confirmSilence =
+              classifyAlertMutation({ kind: 'rule_silence', ruleType: r.ruleType }) === 2;
             return (
               <div
                 key={r.id}
@@ -121,20 +148,43 @@ export default async function AlertsAdminPage() {
                           <option value="24">24h</option>
                           <option value="72">72h</option>
                         </Select>
-                        <Button variant="secondary" size="sm" type="submit">
-                          Silence
-                        </Button>
+                        {confirmSilence ? (
+                          <ConfirmButton
+                            variant="secondary"
+                            size="sm"
+                            confirmMessage={`Silence "${r.name}"? It is a security alert and sends nothing while silenced.`}
+                          >
+                            Silence
+                          </ConfirmButton>
+                        ) : (
+                          <Button variant="secondary" size="sm" type="submit">
+                            Silence
+                          </Button>
+                        )}
                       </ActionForm>
                     )}
                     <ActionForm action={toggleRule}>
                       <input type="hidden" name="id" value={r.id} />
                       <input type="hidden" name="enabled" value={(!r.enabled).toString()} />
-                      <Button type="submit" size="sm" variant="secondary">
-                        {r.enabled ? 'Disable' : 'Enable'}
-                      </Button>
+                      {confirmDisable ? (
+                        <ConfirmButton
+                          size="sm"
+                          variant="secondary"
+                          confirmMessage={`Disable "${r.name}"? It is a security alert and will not fire while disabled.`}
+                        >
+                          Disable
+                        </ConfirmButton>
+                      ) : (
+                        <Button type="submit" size="sm" variant="secondary">
+                          {r.enabled ? 'Disable' : 'Enable'}
+                        </Button>
+                      )}
                     </ActionForm>
                   </div>
                 </div>
+                <p className="text-xs text-text-3">
+                  {RULE_DESCRIPTIONS[r.ruleType as AlertRuleType]}
+                </p>
                 {isBudget && (
                   <ActionForm
                     action={updateBudgetThreshold}
@@ -181,35 +231,54 @@ export default async function AlertsAdminPage() {
       {/* Channels */}
       <section className="space-y-2">
         <h2 className="text-sm font-medium text-text">Channels</h2>
-        {channels.map((c) => (
-          <div
-            key={c.id}
-            className="flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2 text-sm"
-          >
-            <span>
-              {CHANNEL_TYPE_LABEL[c.channelType] ?? c.channelType}{' '}
-              <span className="text-text-3">{c.enabled ? '' : '(disabled)'}</span>
-            </span>
-            <div className="flex gap-2">
-              <ActionForm action={toggleChannel}>
-                <input type="hidden" name="id" value={c.id} />
-                <input type="hidden" name="enabled" value={(!c.enabled).toString()} />
-                <Button variant="secondary" size="sm" type="submit">
-                  {c.enabled ? 'Disable' : 'Enable'}
-                </Button>
-              </ActionForm>
-              <ActionForm action={deleteChannel}>
-                <input type="hidden" name="id" value={c.id} />
-                <ConfirmButton
-                  size="sm"
-                  confirmMessage="Remove this notification channel? Alerts will stop delivering to it."
-                >
-                  Remove
-                </ConfirmButton>
-              </ActionForm>
+        {channels.length === 0 && (
+          <p className="text-sm text-text-3">
+            No channels yet. Alerts are recorded but sent nowhere.
+          </p>
+        )}
+        {channels.map((c) => {
+          const type = CHANNEL_TYPE_LABEL[c.channelType] ?? c.channelType;
+          const destination = channelDestination(c.channelType, c.config);
+          return (
+            <div
+              key={c.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm"
+            >
+              <span className="break-all">
+                {type} <span className="font-mono text-xs text-text-2">{destination}</span>{' '}
+                <span className="text-text-3">{c.enabled ? '' : '(disabled)'}</span>
+              </span>
+              <div className="flex gap-2">
+                <ActionForm action={toggleChannel}>
+                  <input type="hidden" name="id" value={c.id} />
+                  <input type="hidden" name="enabled" value={(!c.enabled).toString()} />
+                  {c.enabled ? (
+                    <ConfirmButton
+                      variant="secondary"
+                      size="sm"
+                      confirmMessage={`Disable ${type} ${destination}? Alerts stop going there.`}
+                    >
+                      Disable
+                    </ConfirmButton>
+                  ) : (
+                    <Button variant="secondary" size="sm" type="submit">
+                      Enable
+                    </Button>
+                  )}
+                </ActionForm>
+                <ActionForm action={deleteChannel}>
+                  <input type="hidden" name="id" value={c.id} />
+                  <ConfirmButton
+                    size="sm"
+                    confirmMessage={`Remove ${type} ${destination}? Alerts stop going there.`}
+                  >
+                    Remove
+                  </ConfirmButton>
+                </ActionForm>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         <ActionForm
           action={addChannel}
           className="flex flex-wrap items-end gap-2 pt-2"

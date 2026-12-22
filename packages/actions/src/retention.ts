@@ -139,7 +139,7 @@ export async function setTeamRetention(
         justification: `${
           retentionDays === null
             ? 'Cleared retention override (revert to global default)'
-            : `Set retention override to ${retentionDays} days`
+            : `Set retention override to ${retentionDays} ${retentionDays === 1 ? 'day' : 'days'}`
         } (was ${before?.retentionDays ?? 'the global default'})`,
         targetTeamId: input.teamId,
       },

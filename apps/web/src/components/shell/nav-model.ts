@@ -148,6 +148,7 @@ export const ADMIN_NAV: NavGroup[] = [
       { href: '/admin/org-roles', icon: KeyIcon, label: 'Org roles' },
       { href: '/admin/team-roles', icon: PeopleIcon, label: 'Team roles' },
       { href: '/admin/access-grants', icon: KeyIcon, label: 'Access grants' },
+      { href: '/admin/audit', icon: LogIcon, label: 'Audit log' },
     ],
     label: 'Access',
   },

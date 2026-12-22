@@ -1,8 +1,10 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { OrgRole } from '@ai-agents-observability/db';
 import { listUsersForOrgRoles } from '@ai-agents-observability/queries/page-queries/admin';
 import { ActionForm, Button, Cell, PageHeader, Row, Select, Table } from '@/components/ui';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
+import { PersonDetail } from '../PersonDetail';
 import { setOrgRole } from './actions';
 
 export const dynamic = 'force-dynamic';
@@ -57,34 +59,41 @@ export default async function OrgRolesAdminPage() {
       </dl>
 
       <Table columns={[{ label: 'User' }, { label: 'Role' }]}>
-        {users.map((u) => (
-          <Row key={u.id}>
-            <Cell>
-              {u.displayName ?? u.githubLogin ?? u.id.slice(0, 8)}{' '}
-              <span className="text-text-3">{u.githubLogin}</span>
-            </Cell>
-            <Cell>
-              <ActionForm action={setOrgRole} className="inline-flex flex-wrap items-center gap-2">
-                <input type="hidden" name="userId" value={u.id} />
-                <Select
-                  size="sm"
-                  name="role"
-                  defaultValue={u.orgRole}
-                  aria-label={`Org role for ${u.githubLogin ?? u.id}`}
+        {users.map((u) => {
+          const name = personLabel(u);
+          return (
+            <Row key={u.id}>
+              <Cell>
+                {name} <PersonDetail user={u} />
+              </Cell>
+              <Cell>
+                <ActionForm
+                  action={setOrgRole}
+                  className="inline-flex flex-wrap items-center gap-2"
                 >
-                  {ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {ORG_ROLE_LABEL[r].label}
-                    </option>
-                  ))}
-                </Select>
-                <Button size="sm" type="submit">
-                  Save
-                </Button>
-              </ActionForm>
-            </Cell>
-          </Row>
-        ))}
+                  <input type="hidden" name="userId" value={u.id} />
+                  <input type="hidden" name="name" value={name} />
+                  <input type="hidden" name="currentRole" value={u.orgRole} />
+                  <Select
+                    size="sm"
+                    name="role"
+                    defaultValue={u.orgRole}
+                    aria-label={`Org role for ${name}`}
+                  >
+                    {ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {ORG_ROLE_LABEL[r].label}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button size="sm" type="submit">
+                    Save
+                  </Button>
+                </ActionForm>
+              </Cell>
+            </Row>
+          );
+        })}
       </Table>
     </div>
   );

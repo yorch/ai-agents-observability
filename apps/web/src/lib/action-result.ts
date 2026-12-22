@@ -5,7 +5,17 @@
  * previously bailed with a bare `return;` left admins watching a form reset
  * with no explanation.
  */
-export type ActionResult = { ok: true; message?: string } | { error: string; ok: false };
+export type ActionResult =
+  | { ok: true; message?: string }
+  | {
+      /**
+       * Nothing was done yet: `error` says what would happen. `ActionForm` offers a button that
+       * submits the same fields again with `confirm` set to `value`.
+       */
+      confirm?: { label: string; value: string };
+      error: string;
+      ok: false;
+    };
 
 /**
  * Wraps a form server action so an unexpected throw becomes an inline

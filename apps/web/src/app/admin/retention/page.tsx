@@ -23,10 +23,14 @@ export default async function RetentionAdminPage() {
       <PageHeader
         breadcrumb="Admin"
         title="Transcript retention"
-        description={`Per-team transcript retention overrides. Blank = global default (${defaultDays === 0 ? 'transcripts are kept' : `${defaultDays} days`}). Overrides are clamped to the org maximum (${maxDays} days). Changes are audited.`}
+        description={`Per-team transcript retention overrides. Blank = global default (${defaultDays === 0 ? 'transcripts are kept' : `${defaultDays} days`}). Overrides are clamped to the org maximum (${maxDays} days). A team's setting applies to people whose primary team it is. Older transcripts are deleted permanently by the nightly sweep-retention job. Changes are audited.`}
       />
 
-      {teams.length === 0 && <p className="text-sm text-text-3">No teams synced yet.</p>}
+      {teams.length === 0 && (
+        <p className="text-sm text-text-3">
+          No teams yet. Teams come from GitHub sign-in or team sync.
+        </p>
+      )}
 
       <Table
         columns={[
@@ -44,7 +48,7 @@ export default async function RetentionAdminPage() {
             <Cell num>
               <ActionForm
                 action={setTeamRetention}
-                className="inline-flex flex-wrap items-center gap-2"
+                className="inline-flex flex-wrap items-center justify-end gap-2"
               >
                 <input type="hidden" name="teamId" value={team.id} />
                 <Input

@@ -7,8 +7,10 @@ import {
   useActionState,
   useEffect,
   useRef,
+  useState,
 } from 'react';
 import type { ActionResult } from '@/lib/action-result';
+import { Button } from './Button';
 
 /**
  * Submits `form` through `dispatch` without React's automatic form reset. React
@@ -26,11 +28,29 @@ export function submitKeepingFields(
 }
 
 /**
+ * Submits unless a submit is already running, so a double click sends one request. `inFlight` is
+ * a ref rather than `isPending`: the second click can arrive before the pending state renders.
+ */
+export function submitOnce(
+  e: Parameters<typeof submitKeepingFields>[0],
+  dispatch: (formData: FormData) => void,
+  inFlight: { current: boolean },
+): void {
+  if (inFlight.current) {
+    e.preventDefault();
+    return;
+  }
+  inFlight.current = true;
+  submitKeepingFields(e, dispatch);
+}
+
+/**
  * A form around a server action that returns `ActionResult`, rendering the
  * outcome inline — success in `good`, rejection in `crit` — where the plain
  * `<form action={…}>` swallowed both. Children stay server-rendered. The
  * fields keep what was typed whatever the outcome; pass `resetOnSuccess` on a form
- * that adds a new thing, so it is empty for the next one.
+ * that adds a new thing, so it is empty for the next one. While a submit runs the form takes no
+ * other. A rejection with `confirm` renders the button that carries the confirmation.
  */
 export function ActionForm({
   action,
@@ -48,6 +68,26 @@ export function ActionForm({
     null,
   );
   const formRef = useRef<HTMLFormElement>(null);
+  const inFlight = useRef(false);
+  const [dismissed, setDismissed] = useState<ActionResult | null>(null);
+
+  useEffect(() => {
+    if (!isPending) {
+      inFlight.current = false;
+      return;
+    }
+    const buttons = [...(formRef.current?.querySelectorAll('button') ?? [])].filter(
+      (b) => b.type === 'submit' && !b.disabled,
+    );
+    for (const b of buttons) {
+      b.disabled = true;
+    }
+    return () => {
+      for (const b of buttons) {
+        b.disabled = false;
+      }
+    };
+  }, [isPending]);
 
   useEffect(() => {
     if (resetOnSuccess && state?.ok) {
@@ -60,14 +100,30 @@ export function ActionForm({
     <form
       ref={formRef}
       action={formAction}
-      onSubmit={(e) => submitKeepingFields(e, formAction)}
+      onSubmit={(e) => submitOnce(e, formAction, inFlight)}
       className={className}
     >
       {children}
-      {!isPending && state && !state.ok && (
+      {!isPending && state && !state.ok && state !== dismissed && (
         <p role="alert" className="basis-full text-xs text-crit">
           {state.error}
         </p>
+      )}
+      {!isPending && state && !state.ok && state.confirm && state !== dismissed && (
+        <span className="flex basis-full flex-wrap gap-2">
+          <Button
+            type="submit"
+            size="sm"
+            variant="danger"
+            name="confirm"
+            value={state.confirm.value}
+          >
+            {state.confirm.label}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setDismissed(state)}>
+            Cancel
+          </Button>
+        </span>
       )}
       {!isPending && state?.ok && (
         <p role="status" className="basis-full text-xs text-good">
