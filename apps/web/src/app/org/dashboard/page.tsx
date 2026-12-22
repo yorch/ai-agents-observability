@@ -24,6 +24,7 @@ import {
 import { cx } from '@/components/ui/cx';
 import { getOrgCohortFriction } from '@/lib/cohort-queries';
 import { fmtDayShort, fmtUsd } from '@/lib/fmt';
+import { claimIsShown, outcomeIsShown, registerSpendClaims } from '@/lib/org-claims';
 import {
   getActiveBudget,
   getAnomalies,
@@ -42,14 +43,7 @@ import {
   orgViewIsHidden,
 } from '@/lib/org-queries';
 import { getGuardMetrics, getSpendActuals } from '@/lib/projection-queries';
-import type { ProjectionInput, RegisteredProjection } from '@/lib/projections';
-import {
-  listClosedProjections,
-  rangeFrom,
-  realizeProjection,
-  recordProjections,
-  startOfUtcDay,
-} from '@/lib/projections';
+import { listClosedProjections, realizeProjection } from '@/lib/projections';
 import { canViewIndividuals, isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { VIEW_HIDDEN } from '@/lib/small-groups';
 import { teamHref } from '@/lib/team-path';
@@ -57,14 +51,6 @@ import { daysAgo } from '@/lib/time';
 
 export const metadata = { title: 'Dashboard · Org' };
 export const dynamic = 'force-dynamic';
-
-/** Spells a range into the two required projection fields. */
-function rangeToProjected(r: { high: number; low: number }): {
-  projectedHigh: number;
-  projectedLow: number;
-} {
-  return { projectedHigh: r.high, projectedLow: r.low };
-}
 
 export default async function OrgDashboardPage({
   searchParams,
@@ -88,8 +74,6 @@ export default async function OrgDashboardPage({
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const last7Start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const dayOfMonth = now.getDate();
 
   const [
     summaryWithDelta,
@@ -129,112 +113,39 @@ export default async function OrgDashboardPage({
 
   const modelTotalCost = modelCost.reduce((s, r) => s + r.costUsd, 0);
 
-  // Forecast projections (Tier 2). Two independent estimators of the same
-  // quantity — a trailing-7d run rate (reacts fast) and a month-to-date pace
-  // (smooths weekend dips) — and P13-006 turns their spread into the projected
-  // range rather than picking one and printing it as a fact. Where they agree,
-  // `rangeFrom` still widens to a minimum band: a run-rate extrapolation is not
-  // precise just because two estimators of it happen to coincide.
-  const forecastIsHidden = forecast.last7Spend === null || forecast.mtdSpend === null;
-  const last7Spend = forecast.last7Spend ?? 0;
-  const mtdSpend = forecast.mtdSpend ?? 0;
-  const dailyRunRate = last7Spend / 7;
-  const mtdDailyRate = dayOfMonth > 0 ? mtdSpend / dayOfMonth : 0;
-  const daysLeftInMonth = Math.max(0, daysInMonth - dayOfMonth);
-  const monthRange = rangeFrom([
-    mtdSpend + mtdDailyRate * daysLeftInMonth,
-    mtdSpend + dailyRunRate * daysLeftInMonth,
-  ]);
-  const rolling30dRange = rangeFrom([dailyRunRate * 30, mtdDailyRate * 30]);
-
-  // Registration is what makes these claims checkable later; `SpendForecast`
-  // renders from the registered objects, so a forecast that reaches the screen is
-  // on the record by construction.
-  // Claim periods are UTC so the unique key is stable regardless of where the
-  // server thinks it is; the display maths above stays on the existing local
-  // calendar so no dashboard number moves.
-  const monthStartUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  const claimStart = startOfUtcDay(now);
-  const guardBaseline = await getGuardMetrics(daysAgo(range), now);
-
-  const orgClaims: ProjectionInput[] = [
-    {
-      baselineValue: mtdSpend,
-      baselineWindowDays: dayOfMonth,
-      claimType: 'monthly_spend',
-      guardBaseline,
-      periodEnd: monthEnd,
-      periodStart: monthStartUtc,
-      projectedHigh: monthRange.high,
-      projectedLow: monthRange.low,
-      segment: 'org',
-    },
-    {
-      baselineValue: last7Spend,
-      baselineWindowDays: 7,
-      claimType: 'rolling_30d_spend',
-      guardBaseline,
-      periodEnd: new Date(claimStart.getTime() + 30 * 86_400_000),
-      periodStart: claimStart,
-      projectedHigh: rolling30dRange.high,
-      projectedLow: rolling30dRange.low,
-      segment: 'org',
-    },
-    ...(budget
-      ? [
-          {
-            baselineValue: last7Spend,
-            baselineWindowDays: 7,
-            claimType: 'budget_window_spend' as const,
-            guardBaseline,
-            metadata: { budgetUsd: budget.budgetUsd, windowDays: budget.windowDays },
-            periodEnd: new Date(claimStart.getTime() + budget.windowDays * 86_400_000),
-            periodStart: claimStart,
-            ...rangeToProjected(rangeFrom([dailyRunRate * budget.windowDays])),
-            segment: 'org',
-          },
-        ]
-      : []),
-  ];
-  const claimInputs: ProjectionInput[] = [
-    // A hidden sum is not a claim of $0.
-    ...(forecastIsHidden ? [] : orgClaims),
-    // Per-team forecasts are claims too. One estimator each (trailing 7d), so
-    // their range is the minimum band — narrower would overstate what a single
-    // week of one team's spend can support.
-    ...teamForecast.map((t) => ({
-      baselineValue: t.last7Spend,
-      baselineWindowDays: 7,
-      claimType: 'rolling_30d_spend' as const,
-      guardBaseline,
-      periodEnd: new Date(claimStart.getTime() + 30 * 86_400_000),
-      periodStart: claimStart,
-      ...rangeToProjected(rangeFrom([(t.last7Spend / 7) * 30])),
-      segment: `team:${t.teamSlug}`,
-    })),
-  ];
-
-  const registered = await recordProjections(claimInputs);
-  const bySegment = (claimType: string, segment: string): RegisteredProjection | undefined =>
-    registered.find((p) => p.claimType === claimType && p.segment === segment);
-
-  const monthClaim = bySegment('monthly_spend', 'org');
-  const rolling30dClaim = bySegment('rolling_30d_spend', 'org');
-  const budgetProjection = budget ? bySegment('budget_window_spend', 'org') : undefined;
+  // Registration is what makes these claims checkable later; `SpendForecast` renders from
+  // the registered objects, so a forecast that reaches the screen is on the record by
+  // construction. They are made from everybody's spend, whoever reads the page
+  // (`org-claims.ts`), so what this reader may see is decided here.
+  const claims = await registerSpendClaims({
+    budget,
+    guardBaseline: await getGuardMetrics(daysAgo(range), now),
+    last7Start,
+    monthStart,
+    now,
+  });
+  const forecastIsHidden =
+    forecast.last7Spend === null ||
+    forecast.mtdSpend === null ||
+    [claims.month, claims.rolling30d].some((c) => c && !claimIsShown(c, canView));
   const teamClaims = teamForecast.flatMap((t) => {
-    const projection = bySegment('rolling_30d_spend', `team:${t.teamSlug}`);
-    return projection ? [{ projection, teamName: t.teamName, teamSlug: t.teamSlug }] : [];
+    const projection = claims.teams.get(t.teamSlug);
+    return projection && claimIsShown(projection, canView)
+      ? [{ projection, teamName: t.teamName, teamSlug: t.teamSlug }]
+      : [];
   });
 
   // Projected-vs-actual for months that have already closed. Pure comparison;
   // "not yet measurable" until a closed month has enough sessions behind it.
   const closedMonths = await listClosedProjections('monthly_spend', now, 6);
-  const monthRealizations = await Promise.all(
-    closedMonths.map(async (p) =>
-      realizeProjection(p, await getSpendActuals(p.periodStart, p.periodEnd), now),
-    ),
-  );
+  const monthRealizations = (
+    await Promise.all(
+      closedMonths.map(async (p) => {
+        const actuals = await getSpendActuals(p.periodStart, p.periodEnd);
+        return outcomeIsShown(p, actuals, canView) ? [realizeProjection(p, actuals, now)] : [];
+      }),
+    )
+  ).flat();
 
   return (
     <div className="space-y-6">
@@ -323,20 +234,20 @@ export default async function OrgDashboardPage({
       {/* Spend forecast — every forward-looking number here is a registered
           projection (P13-006), so the card cannot show a claim that was not
           recorded. */}
-      {monthClaim && rolling30dClaim && (
+      {!forecastIsHidden && claims.month && claims.rolling30d && (
         <SpendForecast
           budgetClaim={
-            budget && budgetProjection
+            budget && claims.budget && claimIsShown(claims.budget, canView)
               ? {
                   budgetUsd: budget.budgetUsd,
-                  projection: budgetProjection,
+                  projection: claims.budget,
                   windowDays: budget.windowDays,
                 }
               : null
           }
-          dailyRunRate={dailyRunRate}
-          monthClaim={monthClaim}
-          rolling30dClaim={rolling30dClaim}
+          dailyRunRate={(forecast.last7Spend ?? 0) / 7}
+          monthClaim={claims.month}
+          rolling30dClaim={claims.rolling30d}
           teamClaims={teamClaims}
         />
       )}

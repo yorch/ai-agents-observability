@@ -68,6 +68,103 @@ export function holdBack<R extends Row, T>(
   return out;
 }
 
+/** The items of each group, in order. An item whose group is null is in none. */
+export function groupItems<T>(items: T[], groupOf: (item: T) => string | null): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groupOf(item);
+    if (group === null) {
+      continue;
+    }
+    const list = groups.get(group);
+    if (list) {
+      list.push(item);
+    } else {
+      groups.set(group, [item]);
+    }
+  }
+  return groups;
+}
+
+/**
+ * `holdBack` for numbers that are shown in several groupings at once: one list of items
+ * (tickets) and tables that each add the same items up differently (project, epic, type).
+ *
+ * An item can then be worked out from more than its own list: an epic minus the tickets of
+ * it that are shown, or a project minus the epics inside it. So for every group on show,
+ * and for everything together, what is left after taking away the shown items and the
+ * groups of any one table inside it is about nobody or about `MIN_GROUP_USERS` developers.
+ * Where it is not, more is hidden, smallest first. Combining three tables is not covered.
+ *
+ * `groupOf` names the group an item is in, one function per table; null for none.
+ */
+export function hideNested<T extends { user_ids: string[] }>(
+  items: T[],
+  tables: ((item: T) => string | null)[],
+  itemIsSmall: (item: T) => boolean = () => false,
+): { groups: Set<string>[]; items: Set<T> } {
+  const peopleIn = (list: Iterable<T>) => new Set([...list].flatMap((i) => i.user_ids)).size;
+  const isSmall = (people: number) => people > 0 && people < MIN_GROUP_USERS;
+  const members = tables.map((groupOf) => groupItems(items, groupOf));
+  const hiddenItems = new Set(items.filter((i) => isSmall(i.user_ids.length) || itemIsSmall(i)));
+  const hiddenGroups = members.map(
+    (groups) => new Set([...groups].filter(([, list]) => isSmall(peopleIn(list))).map(([g]) => g)),
+  );
+
+  /** Hides one more thing inside `parent` if its remainder is about too few. */
+  const hideOne = (parent: T[], table: number): boolean => {
+    // One past the last table: only the items on show are taken away.
+    const groupOf = tables[table] ?? (() => null);
+    const inside = groupItems(parent, groupOf);
+    for (const [group, list] of inside) {
+      const partly = list.length < (members[table]?.get(group)?.length ?? 0);
+      const itself = list.length === parent.length;
+      if (partly || itself || hiddenGroups[table]?.has(group)) {
+        inside.delete(group);
+      }
+    }
+    const rest = parent.filter((item) => {
+      const group = groupOf(item);
+      return group === null || !inside.has(group);
+    });
+    if (!isSmall(peopleIn(rest.filter((i) => hiddenItems.has(i))))) {
+      return false;
+    }
+    const nextItem = rest
+      .filter((i) => !hiddenItems.has(i) && i.user_ids.length > 0)
+      .sort((a, b) => a.user_ids.length - b.user_ids.length)[0];
+    if (nextItem) {
+      hiddenItems.add(nextItem);
+      return true;
+    }
+    const nextGroup = [...inside]
+      .filter(([, list]) => peopleIn(list) > 0)
+      .sort((a, b) => peopleIn(a[1]) - peopleIn(b[1]))[0];
+    if (nextGroup) {
+      hiddenGroups[table]?.add(nextGroup[0]);
+      return true;
+    }
+    return false;
+  };
+
+  // Hiding more can leave another group with too small a remainder, so go on until a
+  // whole round changes nothing. It ends: every round hides something.
+  for (let changed = true; changed; ) {
+    changed = false;
+    const shown = members.flatMap((groups, i) =>
+      [...groups].filter(([g]) => !hiddenGroups[i]?.has(g)).map(([, list]) => list),
+    );
+    for (const parent of [items, ...shown]) {
+      for (let table = 0; table <= tables.length; table++) {
+        while (hideOne(parent, table)) {
+          changed = true;
+        }
+      }
+    }
+  }
+  return { groups: hiddenGroups, items: hiddenItems };
+}
+
 /** The same rule for one number. Nobody at all is a real zero, and shown. */
 export function groupIsShown(userCount: number, canViewIndividuals: boolean): boolean {
   return canViewIndividuals || userCount === 0 || userCount >= MIN_GROUP_USERS;

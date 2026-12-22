@@ -32,7 +32,9 @@ the seed.
   distinct `user_ids` behind each row and returns `holdBack(...)`, which also hides a second
   row when the total would give the first away; callers show `hiddenNote(rows.hidden)`. A
   page, export or MCP tool with totals first asks `orgViewIsHidden`. Never do this only in a
-  component: `apps/mcp` returns the same rows to a client. Exempt on purpose: headcounts, and
+  component: `apps/mcp` returns the same rows to a client. When the same items are added up in
+  several tables at once (tickets by project, epic, type: `getJiraSpend`) use `hideNested`, or
+  one table gives away what another hides. Exempt on purpose: headcounts, and
   the cost of a PR, which is always its full cost (say so with `PR_COST_NOTE`).
 - **Cost per model** (`src/model-usage.ts`): always `modelUsageSql` / `getModelUsage`, never
   `GROUP BY primary_model`, which credits a subagent's model to the main one.
