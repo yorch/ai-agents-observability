@@ -9,6 +9,7 @@ vi.mock('next/link', () => ({
 
 import { ContributingSessions } from '../src/components/me/ContributingSessions';
 import { SessionsTable } from '../src/components/me/SessionsTable';
+import { SessionVisuals } from '../src/components/me/SessionVisuals';
 import { TeamSessionsTable } from '../src/components/team/TeamSessionsTable';
 import { ScopedTrendCharts } from '../src/components/team-org/ScopedTrendCharts';
 import { submitKeepingFields } from '../src/components/ui/ActionForm';
@@ -52,6 +53,34 @@ describe.each(Object.entries(tables))('%s friction', (_name, table) => {
     const html = render(table({ ...session, frictionScore: 0.42 }));
     expect(html).toContain('friction, 0.42');
     expect(html).not.toContain('42%');
+  });
+});
+
+describe('SessionVisuals', () => {
+  const point = {
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    costUsd: 1,
+    inputTokens: 1,
+    model: 'opus',
+    outputTokens: 1,
+    subagent: false,
+    subagentCalls: 0,
+    toolCalls: 0,
+    toolErrors: 0,
+    turn: 1,
+  };
+  const html = (...models: string[]) =>
+    render(
+      createElement(SessionVisuals, {
+        points: [point, ...models.map((model) => ({ ...point, model, subagent: true, turn: 0 }))],
+      }),
+    );
+
+  it('labels subagent usage as such, per model when there are several', () => {
+    expect(html('haiku')).toContain('>Subagents<');
+    expect(html('haiku')).not.toContain('T0');
+    expect(html('haiku', 'sonnet')).toContain('Subagents (sonnet)');
   });
 });
 
