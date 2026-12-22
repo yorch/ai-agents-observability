@@ -40,6 +40,16 @@ const RESYNC_AFTER_MS = 6 * 60 * 60 * 1000;
 // Upper bound of API calls per run; the remainder syncs on later runs.
 const MAX_ISSUES_PER_RUN = 500;
 
+// A key Jira does not know was usually read out of a branch name by mistake. Ask again this
+// rarely, in case the issue is created or made visible later.
+const RETRY_MISSING_AFTER_MS = 24 * 60 * 60 * 1000;
+
+const FETCH_TIMEOUT_MS = 30_000;
+
+// Keys that were asked for without getting a snapshot (missing or failed), so that they go to
+// the back of the queue. In memory: a restart costs one extra attempt per key.
+const attempts = new Map<string, { at: number; missing: boolean }>();
+
 // Concurrent in-flight Jira requests — enough to cut wall time ~10x without
 // tripping Jira Cloud rate limits.
 const FETCH_CONCURRENCY = 8;
@@ -99,6 +109,7 @@ async function fetchIssue(
         Accept: 'application/json',
         Authorization: authHeader(config),
       },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     },
   );
   if (res.status === 404) {
@@ -237,17 +248,31 @@ export async function runSyncJira(
       }
     }
 
-    // Skip keys with a fresh snapshot.
-    const freshCutoff = new Date(Date.now() - RESYNC_AFTER_MS);
-    const fresh = await db.jiraIssue.findMany({
-      select: { key: true },
-      where: { key: { in: [...allKeys] }, syncedAt: { gte: freshCutoff } },
-    });
-    for (const row of fresh) {
-      allKeys.delete(row.key);
+    for (const key of attempts.keys()) {
+      if (!allKeys.has(key)) {
+        attempts.delete(key);
+      }
     }
 
-    const keys = [...allKeys].slice(0, MAX_ISSUES_PER_RUN);
+    // Skip keys with a fresh snapshot and recently missing ones; of the rest, take the ones
+    // that have waited longest, so that no key is starved when there are more than fit a run.
+    const now = Date.now();
+    const snapshots = await db.jiraIssue.findMany({
+      select: { key: true, syncedAt: true },
+      where: { key: { in: [...allKeys] } },
+    });
+    const syncedAt = new Map(snapshots.map((row) => [row.key, row.syncedAt.getTime()]));
+    const lastTried = (key: string) => Math.max(syncedAt.get(key) ?? 0, attempts.get(key)?.at ?? 0);
+    const keys = [...allKeys]
+      .filter((key) => {
+        const attempt = attempts.get(key);
+        return (
+          now - (syncedAt.get(key) ?? 0) > RESYNC_AFTER_MS &&
+          !(attempt?.missing && now - attempt.at < RETRY_MISSING_AFTER_MS)
+        );
+      })
+      .sort((a, b) => lastTried(a) - lastTried(b))
+      .slice(0, MAX_ISSUES_PER_RUN);
     let synced = 0;
     let missing = 0;
     let failed = 0;
@@ -256,6 +281,12 @@ export async function runSyncJira(
       const chunk = keys.slice(i, i + FETCH_CONCURRENCY);
       const results = await Promise.allSettled(chunk.map((key) => syncIssue(db, config, key)));
       for (const [j, result] of results.entries()) {
+        const key = chunk[j] as string;
+        if (result.status === 'fulfilled' && result.value === 'synced') {
+          attempts.delete(key);
+        } else {
+          attempts.set(key, { at: Date.now(), missing: result.status === 'fulfilled' });
+        }
         if (result.status === 'fulfilled') {
           if (result.value === 'synced') {
             synced += 1;
@@ -264,7 +295,7 @@ export async function runSyncJira(
           }
         } else {
           failed += 1;
-          logger?.warn({ err: result.reason, key: chunk[j] }, 'sync-jira: fetch failed');
+          logger?.warn({ err: result.reason, key }, 'sync-jira: fetch failed');
         }
       }
     }

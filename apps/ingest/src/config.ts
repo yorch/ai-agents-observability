@@ -1,4 +1,8 @@
-import { commaSeparatedList } from '@ai-agents-observability/schemas';
+import {
+  commaSeparatedList,
+  DEFAULT_ORG_MAX_RETENTION_DAYS,
+  DEFAULT_TRANSCRIPT_RETENTION_DAYS,
+} from '@ai-agents-observability/schemas';
 import { z } from 'zod';
 
 const ConfigSchema = z.object({
@@ -25,6 +29,8 @@ const ConfigSchema = z.object({
     .default(false),
   database_url: z.string().min(1),
   git_sha: z.string().default('dev'),
+  // The web app's single-org gate. When set, sync-teams reads only this organisation.
+  github_allowed_org: z.string().optional(),
   // ── GitHub AI-credit billing source for reconcile-cost (P14-017) ──────────
   // Wired only when github_billing_token AND github_billing_scope are both set,
   // mirroring the Anthropic path: absent config leaves NullBillingSource alone.
@@ -95,7 +101,7 @@ const ConfigSchema = z.object({
   openai_api_key: z.string().optional(),
   // Upper bound for per-team retention overrides (P9-004). A team override above
   // this is clamped, never rejected. Default: 730 (2 years).
-  org_max_retention_days: z.coerce.number().int().min(1).default(730),
+  org_max_retention_days: z.coerce.number().int().min(1).default(DEFAULT_ORG_MAX_RETENTION_DAYS),
   port: z.coerce.number().int().min(1).max(65535).default(4000),
   s3_access_key_id: z.string().min(1),
   s3_bucket: z.string().min(1),
@@ -139,7 +145,11 @@ const ConfigSchema = z.object({
     .default(false),
   smtp_user: z.string().optional(),
   // Configurable transcript retention (days). Default: 365. Set to 0 to disable.
-  transcript_retention_days: z.coerce.number().int().min(0).default(365),
+  transcript_retention_days: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(DEFAULT_TRANSCRIPT_RETENTION_DAYS),
   // Number of trusted reverse proxies in front of ingest. When set, the
   // rate limiter takes the Nth-from-right entry from X-Forwarded-For (the
   // real client IP). When unset, XFF is ignored and the socket remote
@@ -184,6 +194,7 @@ export function loadConfig(): Config {
     billing_reconciliation_enabled: process.env.BILLING_RECONCILIATION_ENABLED,
     database_url: process.env.DATABASE_URL,
     git_sha: process.env.GIT_SHA ?? process.env.COMMIT_SHA,
+    github_allowed_org: process.env.GITHUB_ALLOWED_ORG,
     github_billing_host: process.env.GITHUB_BILLING_HOST,
     github_billing_product: process.env.GITHUB_BILLING_PRODUCT,
     github_billing_scope: process.env.GITHUB_BILLING_SCOPE,

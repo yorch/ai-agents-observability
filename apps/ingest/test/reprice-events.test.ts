@@ -123,15 +123,15 @@ describe('reprice-events', () => {
     );
   });
 
-  it('stops before touching sessions or aggregates when nothing would change', async () => {
-    // An apply with an empty plan must not spend a full-table session recompute
-    // and two whole-range aggregate refreshes to write nothing.
+  it('repairs totals and aggregates even when every event row is already right', async () => {
+    // The state after an apply that failed between the event rewrite and the totals.
     const db = makeDb([{ agent_type: 'CODEX', events: 10, model: 'gpt-5.4' }], []);
 
     await runRepriceEvents(asDb(db), registry, { apply: true });
 
-    expect(db.$executeRaw).not.toHaveBeenCalled();
-    expect(db.$executeRawUnsafe).not.toHaveBeenCalled();
+    expect(db._executed.some((s) => s.includes('UPDATE events'))).toBe(false);
+    expect(db._executed.some((s) => s.includes('UPDATE sessions'))).toBe(true);
+    expect(db._executed.filter((s) => s.includes('refresh_continuous_aggregate'))).toHaveLength(2);
   });
 
   it('refreshes both cost aggregates on apply, and only those', async () => {

@@ -155,6 +155,7 @@ startScheduler({
   db,
   ...(billingSource ? { billingSource } : {}),
   ...(emailConfig ? { emailConfig } : {}),
+  ...(config.github_allowed_org ? { githubAllowedOrg: config.github_allowed_org } : {}),
   ...(config.github_sync_token ? { githubSyncToken: config.github_sync_token } : {}),
   ...(jiraConfig ? { jiraConfig } : {}),
   ...(judge ? { judge } : {}),

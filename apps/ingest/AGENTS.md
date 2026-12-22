@@ -187,7 +187,7 @@ channel wires up only when `SMTP_HOST` and `SMTP_FROM` are both set
 
 `src/jobs/`, dispatched by `scheduler.ts` against the `job_config` table with runs
 recorded in `job_runs`. Registered: `sync-teams`, `sync-jira`, `sweep-abandoned`,
-`sweep-scratch`, `run-deletions`, `sweep-retention`, `index-transcripts`,
+`sweep-auth-tokens`, `sweep-scratch`, `run-deletions`, `sweep-retention`, `index-transcripts`,
 `compute-effectiveness`, `compute-effectiveness-backfill`,
 `compute-trajectory-scores`, `compute-subject-scores`, `link-turn-events`,
 `compute-cost-attribution`,
@@ -221,9 +221,18 @@ bespoke backfill job. Those two rescore entries are operator-triggered only and
 deliberately absent from `CONFIGURABLE_JOBS`.
 
 **Wrap new jobs in `withJobRun()`** (`src/jobs/job-run.ts`). It takes
-`pg_try_advisory_lock(hashtext('job:<name>'))`, skips the run with a warning if it
-can't get the lock, and records the `job_runs` row. The stack is single-instance
-today; the locking is what keeps that from being an assumption.
+`pg_try_advisory_xact_lock(hashtext('job:<name>'))` in a transaction that stays open on its
+own connection until the job ends, skips the run with a warning if it can't get the lock,
+and records the `job_runs` row. Never take a session-level `pg_try_advisory_lock` through
+the pool: the unlock can reach another connection and leave the job locked out. A job's own
+work goes through the normal client, not the lock's transaction. The stack is
+single-instance today; the locking is what keeps that from being an assumption.
+
+**Jobs read transcripts through `readTranscript()`** (`src/lib/read-transcript.ts`), which
+uses the one agent-neutral parser in `packages/queries` (`transcript-parser.ts`). Do not
+parse transcript lines here: a second parser that knew only one shape once left search and
+the judge with empty text for nearly every session. Text copied out of a transcript
+(`transcript_index`, `transcript_embeddings`) is deleted with it by `sweep-retention`.
 
 **`refresh-caggs` is the only job that exists because a migration cannot do the
 work.** The three continuous aggregates' policies carry
@@ -234,8 +243,8 @@ since `apps/hook`'s import preserves original transcript timestamps.
 rows only *after* the watermark, never before. The obvious fix, a numbered SQL
 migration, is impossible: `refresh_continuous_aggregate` does its own
 transaction control and `packages/db/src/sql-migrate.ts` wraps every migration
-file in `$transaction`. For the same reason this job takes a db type **without**
-`$transaction`. It refreshes all of history unconditionally rather than
+file in `$transaction`. For the same reason this job runs its
+`CALL`s on the plain client; the lock's transaction is on another connection. It refreshes all of history unconditionally rather than
 detecting a gap — a clean pass is invalidation-log-driven and costs ~85ms
 against ~900k events, and a `min(day)` gap check would miss a re-import that
 dirties buckets already inside the materialized range.
@@ -250,10 +259,11 @@ an editable hour+minute cadence in `job_config` (`sweep-retention`,
 `index-transcripts`, `compute-effectiveness`, `compute-trajectory-scores`,
 `compute-subject-scores`, `link-turn-events`, `compute-cost-attribution`,
 `evaluate-alerts`, `refresh-caggs`,
-`judge-sessions`); the scheduler DB-polls
+`judge-sessions`, `send-report-digest`); the scheduler DB-polls
 those every 60s. `ALL_KNOWN_JOBS` adds the fixed-timer and operator-drain jobs that
 `POST /admin/jobs/:name/run` accepts (`sync-teams`, `sync-jira`, `sweep-abandoned`,
-`sweep-scratch`, `run-deletions`, `backfill-redaction`, `reprice-events`,
+`sweep-auth-tokens`, `sweep-scratch`, `sweep-stale-hosts`, `run-deletions`,
+`backfill-redaction`, `reprice-events`,
 `reprice-events-apply`). Everything else `triggerJob()` can dispatch is **deliberately
 unreachable over HTTP** — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` and `reconcile-cost` are dispatchable only from in-process code

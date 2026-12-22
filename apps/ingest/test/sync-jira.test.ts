@@ -15,7 +15,7 @@ function makeDb({ prKeys = ['OBS-1'], sessionKeys = ['OBS-2'], freshKeys = [] as
     $queryRaw: vi.fn().mockResolvedValue([{ locked: true }]),
     $transaction: vi.fn(fakeTransaction),
     jiraIssue: {
-      findMany: vi.fn().mockResolvedValue(freshKeys.map((key) => ({ key }))),
+      findMany: vi.fn().mockResolvedValue(freshKeys.map((key) => ({ key, syncedAt: new Date() }))),
       upsert: vi.fn().mockResolvedValue({}),
     },
     jiraIssueLink: {
@@ -219,5 +219,37 @@ describe('runSyncJira', () => {
         create: expect.objectContaining({ epicKey: 'OBS-500' }),
       }),
     );
+  });
+
+  it('reaches every key over several runs, and does not ask again for a missing one', async () => {
+    const keys = Array.from({ length: 700 }, (_, i) => `BIG-${i}`);
+    const db = makeDb({ prKeys: keys, sessionKeys: [] });
+    const asked: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        expect(init.signal).toBeInstanceOf(AbortSignal);
+        asked.push(new URL(url).pathname.split('/').at(-1) as string);
+        return { ok: false, status: 404 } as Response;
+      }),
+    );
+    await runSyncJira(db, CONFIG);
+    await runSyncJira(db, CONFIG);
+    await runSyncJira(db, CONFIG);
+    expect(asked).toHaveLength(700);
+    expect(new Set(asked).size).toBe(700);
+  });
+
+  it('takes the oldest snapshots first', async () => {
+    const keys = Array.from({ length: 501 }, (_, i) => `OLD-${i}`);
+    const db = makeDb({ prKeys: keys, sessionKeys: [] });
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000);
+    db.jiraIssue.findMany.mockResolvedValue(
+      keys.map((key, i) => ({ key, syncedAt: hoursAgo(i === 500 ? 48 : 7) })),
+    );
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(issueResponse({ summary: 'x' })));
+    await runSyncJira(db, CONFIG);
+    expect(db.jiraIssue.upsert).toHaveBeenCalledTimes(500);
+    expect(db.jiraIssue.upsert.mock.calls[0]?.[0].where).toEqual({ key: 'OLD-500' });
   });
 });

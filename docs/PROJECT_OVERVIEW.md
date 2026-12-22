@@ -205,7 +205,7 @@ by the shipper before upload, out of the hot path.)*
   `job_config` (`sweep-retention`, `index-transcripts`, `compute-effectiveness`,
   `compute-trajectory-scores`, `compute-subject-scores`, `evaluate-alerts`,
   `judge-sessions`); eight more run on fixed timers or are drainable over HTTP
-  (`sync-teams`, `sync-jira`, `sweep-abandoned`, `sweep-scratch`, `run-deletions`,
+  (`sync-teams`, `sync-jira`, `sweep-abandoned`, `sweep-auth-tokens`, `sweep-scratch`, `run-deletions`,
   `backfill-redaction`, and the `reprice-events` / `reprice-events-apply` pair, which
   is one job behind a two-name safety interlock — the bare name reports, `-apply`
   writes); four are one-shot and reachable only from in-process operator

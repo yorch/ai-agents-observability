@@ -164,10 +164,7 @@ describe.skipIf(!RUN_DB_TESTS)('transcript jobs (against a real Postgres)', () =
       VALUES (${A}::uuid, -1, '__empty__', ' ', NULL), (${B}::uuid, 0, 'user', 'kept', NULL)
     `;
     const sql = readFileSync(
-      join(
-        import.meta.dirname,
-        '../../../packages/db/sql/migrations/0009_ingest_jobs_repair.sql',
-      ),
+      join(import.meta.dirname, '../../../packages/db/sql/migrations/0009_ingest_jobs_repair.sql'),
       'utf8',
     );
     await db.$executeRawUnsafe(sql.match(/^DELETE FROM .*$/m)?.[0] as string);
