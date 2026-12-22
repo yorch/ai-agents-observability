@@ -311,6 +311,10 @@ kubectl exec -n ai-agents-observability ai-agents-observability-postgres-0 -- \
   sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > aiot-before-upgrade.dump
 ```
 
+`pg_dump` warns about circular foreign keys; that is normal here. To restore, create an empty
+database with `CREATE EXTENSION timescaledb`, then run `SELECT timescaledb_pre_restore()`,
+`pg_restore`, and `SELECT timescaledb_post_restore()`.
+
 *External database or S3:* use your provider's snapshot.
 
 **4. Upgrade the server, before any hook.** Migrations run by themselves, in seconds.
@@ -343,8 +347,8 @@ each of these. A job starts within a minute; reload the page to see its result.
 | `backfill-session-ends` | End times of old sessions, which were too early |
 | `backfill-redaction` | Which old sessions are marked as containing a secret. Let it finish before you turn on the secret-exposure alert under **Admin → Alerts** |
 
-`backfill-redaction` reports a partial result if transcripts are missing from the object store. The
-others are corrected all the same.
+`backfill-redaction` reads "Partly failed" if transcripts are missing from the object store. The
+others are corrected all the same. The other jobs there are for step 10, or for price changes.
 
 **9. Have every developer upgrade the hook and run `aiot install` again.** A new program with the old
 agent settings misses events, for example failed tool calls. On each computer:
@@ -366,7 +370,8 @@ been deleted by retention: they are the evidence.
    what that does to cost.
 2. Back up the database again, as in step 3. The next job deletes rows and cannot be undone.
 3. Run `repair-claude-usage-apply` and confirm.
-4. Run `repair-claude-usage` again. It should find nothing to correct.
+4. When it has finished, run `repair-claude-usage` again. It should say "None left to repair".
+   Sessions whose transcript is gone cannot be corrected and stay too high.
 
 If old hooks were still sending, repeat this later. Details:
 [repair-claude-usage](../runbooks/repair-claude-usage.md).
