@@ -178,7 +178,10 @@ not module import time, so daemon restarts and tests observe config changes.
 
 - **`hook <kind>` always exits 0.** A broken hook must never interrupt the host agent.
   `hook-entry.ts` swallows everything; errors go to the log file only. If you add a
-  code path here, it cannot throw past the top level.
+  code path here, it cannot throw past the top level. Copilot denies every tool call when
+  a hook fails, so the rule covers the whole command: `cli.ts` exits 0 for a `hook` that
+  crashed, and the Rust launcher does when the runtime is missing or cannot start. Every
+  other command prints why it failed and exits non-zero.
 - **The hot path stays tiny.** `hook-entry` writes one row to the local SQLite queue
   (WAL mode) and exits. No network, no redaction, no parsing beyond what the write
   needs — the flusher and shipper do that work out-of-process.
@@ -283,6 +286,14 @@ not module import time, so daemon restarts and tests observe config changes.
   transcript turns; claude-code, codex, gemini-cli) is re-read by the next hook and is delayed, not lost.
   So a contended tool event records its events and a contended Stop records nothing. (Residual: a Stop that
   fell back to the plain single Stop event, with the cursor registered but no new turns, is also uncounted.)
+  An event is also counted when stdin could not be used (over the 16 MB cap in `lib/stdin.ts`,
+  timed out, not JSON) or the queue could not be opened. An empty stdin is not.
+  **A damaged queue.db is moved aside, never deleted** (`lib/queue-recovery.ts`): the hook,
+  flusher, shipper and drain rename it to `queue.db.corrupt-<ms>`, count its events (a `+`
+  line, "at least", when they cannot be read), and carry the install mode over. Only
+  SQLITE_CORRUPT/SQLITE_NOTADB qualify, and only if the file is still the one that failed
+  (inode taken before the open), so two processes cannot move a fresh queue. `status` reports
+  the damage and changes nothing.
   **Reporting is the LAST thing a hook does and never happens on the tool path.** Only a hook whose events
   include a `DRAIN_TRIGGERS` type (Stop, SubagentStop, SessionEnd, SessionStart) reports, after the ship
   marker, the SessionEnd tail and the drainer spawn, and only while the 950 ms deadline has time left

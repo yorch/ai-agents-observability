@@ -1,7 +1,25 @@
+import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 export function telemetryHome(): string {
   return process.env.AIOT_HOME ?? `${homedir()}/.aiot`;
+}
+
+/**
+ * Create the telemetry home owner-only: it holds the token, event payloads and unredacted
+ * per-session state. A default `~/.aiot` an earlier version (or another command) created
+ * 0755 is narrowed too; a directory the user chose with AIOT_HOME keeps its own mode.
+ */
+export function ensureTelemetryHome(): void {
+  const dir = telemetryHome();
+  mkdirSync(dir, { mode: 0o700, recursive: true });
+  if (process.env.AIOT_HOME === undefined) {
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // not ours, or no POSIX modes
+    }
+  }
 }
 
 export function queuePath(): string {

@@ -56,9 +56,12 @@ Commands:
   pause         Pause telemetry collection (writes a marker file)
   resume        Resume telemetry collection (removes the marker)
   purge-local   Remove all local data (queue, logs, identity) — use --yes to confirm
-  import        Import historical Claude Code, Codex, OpenCode, Pi, or OMP sessions
+  import        Import historical sessions of an agent
+                agents: claude-code, codex, opencode, pi, omp
+                flags: --agent <name> (default claude-code), --since <YYYY-MM-DD>,
+                       --session <id>, --no-transcripts, --dry-run
   install       Wire hooks into detected agents and, in resident mode, write launchd/systemd service files
-                flags: --no-start (don't load/enable), --force (allow uncompiled),
+                flags: --start (load/enable the services, default), --no-start, --force (allow uncompiled),
                        --yes (wire all detected agents without prompting),
                        --agent <name> (wire only this agent, repeatable),
                        --no-auto (skip auto-wiring, print snippets only),
@@ -141,7 +144,7 @@ Prints:
 - Logged-in user (from `identity.json`) or "not logged in"
 - Whether telemetry is paused
 - Install mode (`resident` or `on-demand`)
-- Live queue depth (pending events)
+- Live queue depth (pending events), or `UNREADABLE` when `queue.db` is damaged
 - Last successful flush timestamp (resident mode)
 - Last error message (if any)
 - Whether the flusher and shipper services are running (resident mode, macOS/Linux)
@@ -151,6 +154,11 @@ the heartbeat warning is not shown. Instead `status` reports what tells you
 whether data is actually getting out: the **age of the oldest queued row** (a
 stuck queue shows up as a growing number), transcripts still pending, the time of
 the **last clean drain**, and the **current lease holder** (pid, role, age).
+
+A damaged `queue.db` is never deleted: the next hook or delivery pass renames it (and its
+`-wal`/`-shm`) to `queue.db.corrupt-<timestamp>` and starts a fresh queue in the same
+install mode. `status` keeps naming the file until you remove it; its events were not
+delivered, so keep it if you want to try `sqlite3 <file> .recover`.
 
 ### `pause`
 
@@ -165,7 +173,7 @@ Deletes the `~/.aiot/paused` marker. Telemetry collection resumes on the next ho
 Removes all local telemetry data. Requires `--yes` to confirm.
 
 Removed paths:
-- `~/.aiot/queue.db` (pending events)
+- `~/.aiot/queue.db` (pending events), and any `queue.db.corrupt-*` moved aside
 - `~/.aiot/ship-queue/` (pending transcript markers)
 - `~/.aiot/collated/` (staged transcript collations — **unredacted**; redaction runs during upload, so a collation left behind by a killed shipper is plaintext history)
 - `~/.aiot/agent-state/` (per-agent working state: Codex rollout cursors, Gemini token accumulators, Claude Code transcript cursors)

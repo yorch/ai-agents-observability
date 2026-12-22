@@ -16,8 +16,9 @@ import { telemetryHome } from './paths';
 import { deterministicEventId } from './uuid5';
 
 /**
- * A durable count of events the hook dropped after its retry budget, kept OUTSIDE the SQLite
- * queue (the queue is exactly what was locked when the drop happened).
+ * A durable count of events the hook lost (queue locked past the retry budget or impossible to
+ * open, unusable stdin, a damaged queue moved aside), kept OUTSIDE the SQLite queue (which is
+ * exactly what was failing when the drop happened).
  *
  * File: `<AIOT_HOME>/drops.log`, one line per drop: `<iso ts>\t<agent_type>\t<events>\n`.
  *  - Writing is ONE `O_APPEND` write of a line far below PIPE_BUF, so concurrent hooks never
@@ -54,8 +55,11 @@ function dropsPath(): string {
   return `${telemetryHome()}/${FILE}`;
 }
 
-/** Record that `events` events of `agentType` were dropped at `ts`. Never throws. */
-export function recordDrop(agentType: string, events: number, ts = new Date()): void {
+/**
+ * Record that `events` events of `agentType` were dropped at `ts`. An `unknown` number (a
+ * damaged queue moved aside) is written as a saturation line: "at least". Never throws.
+ */
+export function recordDrop(agentType: string, events: number | 'unknown', ts = new Date()): void {
   try {
     const path = dropsPath();
     const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
@@ -63,7 +67,7 @@ export function recordDrop(agentType: string, events: number, ts = new Date()): 
     if (saturating && size >= MAX_BYTES + SATURATION_SLACK_BYTES) {
       return; // the file already carries saturation lines; stay bounded
     }
-    const line = `${ts.toISOString()}\t${agentType.replace(/[\t\n]/g, '_')}\t${saturating ? SATURATED : events}\n`;
+    const line = `${ts.toISOString()}\t${agentType.replace(/[\t\n]/g, '_')}\t${saturating || events === 'unknown' ? SATURATED : events}\n`;
     try {
       appendFileSync(path, line, { mode: 0o600 });
     } catch (err) {
@@ -93,7 +97,7 @@ export type DropReport = {
   firstAt: string;
   lastAt: string;
   byAgent: Record<string, number>;
-  /** The file hit its cap: `count` is a lower bound. */
+  /** `count` is a lower bound: the file hit its cap, or a damaged queue could not be counted. */
   saturated: boolean;
   /** The taken lines exactly as recorded, for {@link restoreDrops}. */
   raw: string;
@@ -122,23 +126,24 @@ export function takeDrops(): DropReport | null {
     const byAgent: Record<string, number> = {};
     for (const line of raw.split('\n')) {
       const [ts, agent, n] = line.split('\t');
-      if (n === SATURATED && ts && agent && !Number.isNaN(Date.parse(ts))) {
-        saturated = true;
-        continue;
-      }
-      const events = Number.parseInt(n ?? '', 10);
+      const atLeast = n === SATURATED;
+      const events = atLeast ? 0 : Number.parseInt(n ?? '', 10);
       // A torn or foreign line is skipped, never fatal.
       if (
         !ts ||
         !agent ||
         !Number.isFinite(events) ||
-        events <= 0 ||
+        (events <= 0 && !atLeast) ||
         Number.isNaN(Date.parse(ts))
       ) {
         continue;
       }
-      count += events;
-      byAgent[agent] = (byAgent[agent] ?? 0) + events;
+      if (atLeast) {
+        saturated = true;
+      } else {
+        count += events;
+        byAgent[agent] = (byAgent[agent] ?? 0) + events;
+      }
       if (firstAt === '' || ts < firstAt) {
         firstAt = ts;
       }

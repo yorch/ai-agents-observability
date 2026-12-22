@@ -25,7 +25,8 @@ import {
 import { withLease } from './lib/lease';
 import { log } from './lib/log';
 import { queuePath, shipQueueDir } from './lib/paths';
-import { MAX_AGE_MS, openQueueReader, queueFileId } from './lib/queue-reader';
+import { MAX_AGE_MS, queueFileId } from './lib/queue-reader';
+import { openQueueReaderRecovering } from './lib/queue-recovery';
 import {
   collateDirectory,
   collatedPathFor,
@@ -950,7 +951,7 @@ export async function runShipper(): Promise<void> {
 
   // Only here for its connection: the delivery lease lives in queue.db.
   let queueFile = queueFileId(queuePath());
-  let queue = openQueueReader(queuePath());
+  let queue = openQueueReaderRecovering(queuePath());
   queueFile ??= queueFileId(queuePath());
   let rejectedToken: string | null = null;
   let rejectedAt = 0;
@@ -967,7 +968,7 @@ export async function runShipper(): Promise<void> {
           continue;
         }
         queue.close();
-        queue = openQueueReader(queuePath());
+        queue = openQueueReaderRecovering(queuePath());
         queueFile = currentFile;
         log('info', 'shipper.queue_replaced', {});
       }

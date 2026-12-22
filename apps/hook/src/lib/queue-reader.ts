@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { mkdirSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { ensureSchema } from './queue-schema';
@@ -110,8 +110,13 @@ export function queueFileId(dbPath: string): string | null {
 
 /** Opens the DB in WAL mode (same as queue.ts writer). */
 export function openQueueReader(dbPath: string): QueueReader {
-  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(dirname(dbPath), { mode: 0o700, recursive: true });
   const db = new Database(dbPath, { create: true, readonly: false });
+  try {
+    chmodSync(dbPath, 0o600); // bun:sqlite creates it 0644 (see queue.ts)
+  } catch {
+    // best-effort
+  }
 
   // Default busy_timeout is 0, so any overlap with a hook's enqueue transaction
   // threw SQLITE_BUSY out of the flusher loop. This is a daemon off the hot path

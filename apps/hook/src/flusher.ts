@@ -23,7 +23,8 @@ import { log } from './lib/log';
 import { lookupFailures, resetLookupFailures } from './lib/lookup-status';
 import { flusherStatePath, telemetryHome } from './lib/paths';
 import { getProjectName } from './lib/project';
-import { openQueueReader, type QueueReader, type QueueRow, queueFileId } from './lib/queue-reader';
+import { type QueueReader, type QueueRow, queueFileId } from './lib/queue-reader';
+import { isCorrupt, openQueueReaderRecovering, recoverQueue } from './lib/queue-recovery';
 
 const BATCH_SIZE = 100;
 /**
@@ -68,7 +69,7 @@ function readFlusherState(): FlusherStatus {
 function writeFlusherState(state: FlusherStatus): void {
   try {
     const path = flusherStatePath();
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(path), { mode: 0o700, recursive: true });
     // Atomic write: write to a temp file then rename, so a crash mid-write
     // cannot leave a truncated state file that `aiot status` would read as
     // garbage. The rename is atomic on POSIX filesystems.
@@ -711,7 +712,7 @@ export async function flushOnce(
 export async function runFlusher(): Promise<void> {
   const dbPath = `${telemetryHome()}/queue.db`;
   let readerFile = queueFileId(dbPath);
-  let reader = openQueueReader(dbPath);
+  let reader = openQueueReaderRecovering(dbPath);
   readerFile ??= queueFileId(dbPath);
 
   const ingestBaseUrl = getIngestBaseUrl();
@@ -749,7 +750,7 @@ export async function runFlusher(): Promise<void> {
             continue;
           }
           reader.close();
-          reader = openQueueReader(dbPath);
+          reader = openQueueReaderRecovering(dbPath);
           readerFile = currentFile;
           log('info', 'flusher.queue_replaced', {});
         }
@@ -846,6 +847,14 @@ export async function runFlusher(): Promise<void> {
       } catch (err) {
         const message = (err as Error).message;
         log('error', 'flusher.iteration_failed', { message });
+        if (isCorrupt(err)) {
+          try {
+            // The next iteration sees the file replaced and reopens it.
+            recoverQueue(dbPath, readerFile);
+          } catch (recoverErr) {
+            log('error', 'flusher.recover_failed', { message: (recoverErr as Error).message });
+          }
+        }
         writeFlusherState({
           ...readFlusherState(),
           lastError: `Internal error: ${message}`,

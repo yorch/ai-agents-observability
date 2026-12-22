@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { ADAPTERS } from '../adapters';
 import { type InstallMode, readMode, stopLeaseHolderIfAny } from '../lib/lease';
 import { queuePath } from '../lib/paths';
-import { openQueueReader } from '../lib/queue-reader';
+import { openQueueReaderRecovering } from '../lib/queue-recovery';
 import { launchdPlists, systemdUnits } from '../lib/service-files';
 
 /** The install mode recorded in queue.db; `resident` when there is none to read. */
@@ -12,7 +12,7 @@ function readInstallMode(): InstallMode {
   if (!existsSync(queuePath())) {
     return 'resident';
   }
-  const reader = openQueueReader(queuePath());
+  const reader = openQueueReaderRecovering(queuePath());
   try {
     return readMode(reader.db);
   } finally {

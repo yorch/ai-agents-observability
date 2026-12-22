@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,6 +8,7 @@ import { getFlusherStatus, runFlusher } from './flusher';
 import * as identity from './lib/identity';
 import { HEALTH_PROBE_TIMEOUT_MS } from './lib/ingest';
 import * as project from './lib/project';
+import { openQueue } from './lib/queue';
 import * as queueReader from './lib/queue-reader';
 import { MAX_AGE_MS, MAX_ATTEMPTS, openQueueReader } from './lib/queue-reader';
 
@@ -660,3 +661,37 @@ function seedExtra(dbPath: string, ts: string): void {
   );
   db.close();
 }
+
+describe('flusher on a damaged queue.db', () => {
+  it('moves it aside at start and delivers what is queued next', async () => {
+    const dbPath = join(tmpHome, 'queue.db');
+    writeFileSync(dbPath, 'this is not a database '.repeat(500));
+    let posts = 0;
+    const server = Bun.serve({
+      fetch: () => {
+        posts++;
+        return Response.json({ accepted: 2, deduped: 0, rejected: 0 }, { status: 202 });
+      },
+      port: 0,
+    });
+    process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
+    try {
+      await runUntil((s) => {
+        if (s.length === 1) {
+          const q = openQueue(dbPath);
+          q.enqueue({
+            event_id: '0192f3a0-7c1e-7b2a-9d4e-000000000001',
+            payload_json: JSON.stringify({ session_context: { cwd: tmpHome } }),
+            ts: new Date().toISOString(),
+          });
+          q.close();
+        }
+        return s.length > 3;
+      });
+    } finally {
+      server.stop(true);
+    }
+    expect(posts).toBe(1);
+    expect(readdirSync(tmpHome).some((name) => name.startsWith('queue.db.corrupt-'))).toBe(true);
+  });
+});
