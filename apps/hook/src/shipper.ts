@@ -15,7 +15,13 @@ import { createZstdCompress } from 'node:zlib';
 
 import { backoffMs } from './lib/backoff';
 import { loadHookToken, REJECTED_TOKEN_REPROBE_MS, reauthHint } from './lib/identity';
-import { getIngestBaseUrl } from './lib/ingest';
+import {
+  getIngestBaseUrl,
+  isPayloadFailure,
+  isRedirect,
+  jsonObjectBody,
+  notIngestMessage,
+} from './lib/ingest';
 import { withLease } from './lib/lease';
 import { log } from './lib/log';
 import { queuePath, shipQueueDir } from './lib/paths';
@@ -511,6 +517,7 @@ export async function uploadWithResume(
       body: chunk,
       headers: { ...headers, 'Content-Range': contentRange },
       method: 'POST',
+      redirect: 'manual', // see notIngestMessage
       signal: signal ? AbortSignal.any([signal, chunkTimeout]) : chunkTimeout,
     });
 
@@ -644,7 +651,18 @@ async function processMarker(
       opts.shouldStop,
     );
 
-    if (res.status >= 200 && res.status < 300) {
+    if (isRedirect(res) || (res.ok && (await jsonObjectBody(res)) === null)) {
+      // Not ingest: nothing was stored. Keep the transcript, like any other outage.
+      if (!holdAndDefer(currentMarker, 'not_ingest')) {
+        log('error', 'shipper.not_ingest', {
+          message: notIngestMessage(res),
+          session_id,
+          status: res.status,
+        });
+      }
+      return 'transport';
+    }
+    if (res.ok) {
       // Re-check the marker before deleting: a Stop event may have rewritten
       // it with a new transcript_path / body_size while the upload was in
       // flight. Compare `updated_at`, which only writeShipMarker changes: the
@@ -689,6 +707,11 @@ async function processMarker(
       if (!holdAndDefer(currentMarker, 'session_not_ready')) {
         log('info', 'shipper.session_not_ready', { session_id, status: res.status });
       }
+    } else if (res.status === 405) {
+      // Ingest's route takes POST, so this is another server (a wrong URL, a proxy).
+      if (!holdAndDefer(currentMarker, 'not_ingest')) {
+        log('warn', 'shipper.not_ingest', { session_id, status: res.status });
+      }
     } else if (res.status === 409) {
       // Conflict (e.g. missing prior chunk) — transient ordering; keep + retry,
       // no attempt bump (abandoned after MAX_AGE_MS idle).
@@ -731,7 +754,7 @@ async function processMarker(
       }
       log('error', 'shipper.too_large', { bytes: body.byteLength, session_id });
     } else if (res.status >= 400 && res.status < 500) {
-      // 4xx (non-404, non-409, non-413, non-429): bad data, server won't accept — drop.
+      // 4xx (none of the ones above): bad data, server won't accept — drop.
       try {
         deleteMarker(session_id);
       } catch {
@@ -739,9 +762,14 @@ async function processMarker(
       }
       log('warn', 'shipper.rejected', { session_id, status: res.status });
     } else {
-      // 5xx / unexpected: retryable, retry next sweep (capped)
+      // 5xx: retry next sweep. Capped only when this transcript can be at fault; an
+      // outage behind a proxy is held like an unreachable server.
       log('warn', 'shipper.server_error', { session_id, status: res.status });
-      recordRetryableFailure(currentMarker, `server_error_${res.status}`);
+      if (await isPayloadFailure(res.status)) {
+        recordRetryableFailure(currentMarker, `server_error_${res.status}`);
+      } else {
+        holdAndDefer(currentMarker, 'server_unavailable');
+      }
       return 'transport';
     }
   } catch (err) {

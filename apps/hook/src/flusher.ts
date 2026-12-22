@@ -10,7 +10,14 @@ import type { PrSnapshot } from './lib/github-pr';
 import { fetchOpenPrNumber, fetchPrSnapshot } from './lib/github-pr';
 import { fetchGitHubLogin, fetchUserTeam } from './lib/github-user';
 import { loadHookToken, REJECTED_TOKEN_REPROBE_MS, reauthHint } from './lib/identity';
-import { getIngestBaseUrl } from './lib/ingest';
+import {
+  getIngestBaseUrl,
+  isPayloadFailure,
+  isRedirect,
+  jsonObjectBody,
+  notIngestMessage,
+  serverIsUp,
+} from './lib/ingest';
 import { withLease } from './lib/lease';
 import { log } from './lib/log';
 import { lookupFailures, resetLookupFailures } from './lib/lookup-status';
@@ -30,8 +37,6 @@ const IDLE_INTERVAL_MS = 5_000;
 /** Poll interval while the current token is the one ingest rejected. */
 const UNAUTHORIZED_RETRY_MS = 60_000;
 const EXPIRY_INTERVAL_MS = 60_000;
-/** Wall-clock bound on the /health probe that follows a timed-out batch POST. */
-export const HEALTH_PROBE_TIMEOUT_MS = 5_000;
 /** Consecutive iteration-level throws on one head event before it is charged attempts. */
 const THROW_COUNT_BEFORE_ATTEMPTS = 5;
 const HIGH_WATER_MARK = 50;
@@ -351,18 +356,6 @@ export function enrichProjectName(
 
 // ── Flusher loop ──────────────────────────────────────────────────────────────
 
-/** True if ingest's /health answers 2xx within HEALTH_PROBE_TIMEOUT_MS. */
-async function serverIsUp(): Promise<boolean> {
-  try {
-    const res = await fetch(`${getIngestBaseUrl()}/health`, {
-      signal: AbortSignal.timeout(HEALTH_PROBE_TIMEOUT_MS),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 /** Record "nothing can be delivered without a token" where `aiot status` shows it. */
 function recordNoToken(): void {
   log('warn', 'flusher.no_token', {
@@ -382,6 +375,8 @@ export type FlushResult =
   | { outcome: 'unauthorized'; token: string }
   /** Stopped before the POST (lost lease, deadline): nothing sent, nothing charged. */
   | { outcome: 'aborted' }
+  /** Something other than ingest answered; nothing was delivered. */
+  | { outcome: 'not_ingest' }
   | { outcome: 'rate_limited' | 'rejected' | 'server_error' | 'network_error' };
 
 /**
@@ -537,6 +532,7 @@ export async function flushOnce(
         'Content-Type': 'application/json',
       },
       method: 'POST',
+      redirect: 'manual', // see notIngestMessage
       // Bun's fetch has no default timeout, and this await is the flusher's
       // only loop. Against a server that accepts the connection and then
       // never answers — a captive portal, a blackholing proxy, an ingest
@@ -553,7 +549,22 @@ export async function flushOnce(
         : AbortSignal.timeout(FLUSH_TIMEOUT_MS),
     });
 
-    if (res.status >= 200 && res.status < 300) {
+    // Ingest always answers a batch with `{accepted, deduped, rejected, ...}`. Without
+    // it this 2xx is somebody else's page, and deleting the rows would lose them.
+    const delivered = res.ok && typeof (await jsonObjectBody(res))?.accepted === 'number';
+    if (isRedirect(res) || (res.ok && !delivered)) {
+      const lastError = notIngestMessage(res);
+      log('error', 'flusher.not_ingest', { count: rows.length, status: res.status });
+      deferWithoutAttempt();
+      writeFlusherState({
+        ...readFlusherState(),
+        lastError,
+        lastHeartbeatAt: new Date().toISOString(),
+        queueDepth: reader.depth(),
+      });
+      return { outcome: 'not_ingest' };
+    }
+    if (delivered) {
       // Success — delete the rows
       reader.delete(eventIds);
       if (persistBackoff) {
@@ -614,8 +625,7 @@ export async function flushOnce(
       // means hook/server contract skew, never a poisoned event. The hook
       // is a binary developers upgrade on their own schedule, so one
       // envelope change server-side silently destroyed all telemetry from
-      // every un-upgraded machine. A 404 from a misconfigured ingest URL
-      // did the same thing.
+      // every un-upgraded machine.
       //
       // Now it uses the same bounded machinery as 5xx and network errors:
       // MAX_ATTEMPTS retries, then dropAbandoned() drops it. A genuinely
@@ -626,7 +636,15 @@ export async function flushOnce(
       // 413 is the one status where retrying the identical bytes is futile
       // by construction; splitting the batch is the real answer and is not
       // attempted here.
-      markAttemptAndPrune();
+      //
+      // 404 and 405 never come from ingest's events route: the URL is wrong or a
+      // proxy has no backend for it. That is not the batch's doing either, so
+      // like an outage it is bounded by row age, not by attempts.
+      if (res.status === 404 || res.status === 405) {
+        deferWithoutAttempt();
+      } else {
+        markAttemptAndPrune();
+      }
       log('warn', 'flusher.batch_rejected', {
         attempt,
         count: rows.length,
@@ -640,8 +658,12 @@ export async function flushOnce(
       });
       return { outcome: 'rejected' };
     }
-    // 5xx — mark attempts and back off
-    markAttemptAndPrune();
+    // 5xx — back off, and count an attempt only if the batch can be at fault
+    if (await isPayloadFailure(res.status)) {
+      markAttemptAndPrune();
+    } else {
+      deferWithoutAttempt();
+    }
     const errMsg = `Server error ${res.status}`;
     log('warn', 'flusher.batch_failed', { attempt, count: rows.length, status: res.status });
     writeFlusherState({

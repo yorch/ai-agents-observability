@@ -430,8 +430,12 @@ Each one is here because the obvious version of it is wrong.
   at 5 min; a SessionEnd bypasses it, the 10 s burst dedupe it does not): the row retry time
   only holds back rows that already failed, and each Stop adds a new due row. A 2xx in drain
   mode makes every deferred row and marker due at once, so the recovered drainer delivers
-  the backlog in the same pass; a pass that was merely idle resets nothing. Only a real server response
-  counts toward `MAX_ATTEMPTS`. A drainer prunes 7-day-old rows only while it has a usable
+  the backlog in the same pass; a pass that was merely idle resets nothing. Only a response that
+  can blame the payload counts toward `MAX_ATTEMPTS` (`lib/ingest.ts`): a 4xx other than
+  401/404/405/429, or a 500 or timeout while `/health` answers. 502/503/504 are a proxy in
+  front of a dead ingest and cost nothing, like a refused connection. **A 2xx is "delivered"
+  only with ingest's JSON body**, and every request uses `redirect: 'manual'`: a login page's
+  200 used to delete the rows. A drainer prunes 7-day-old rows only while it has a usable
   token, like the resident flusher.
 - **Enrich once, but only once it worked.** `flushOnce` writes enrichment back to the queue
   row and marks it `enriched = 1` only when every GitHub lookup ANSWERED
@@ -483,7 +487,7 @@ complete list; if you add a difference, add a row.
 | Idle / no-token tick | a full-batch `drain(100)` read each tick | one `hasDue(false)` read; a tick with no token logs `flusher.no_token`, writes state and sleeps **without** touching the lease |
 | Enrichment | in memory, discarded | written back to the row before the POST (one extra UPDATE per fresh batch); the row is marked final only when every lookup answered |
 | Row retry time (`next_attempt_at`) | did not exist | **not honoured** by the flusher (`drain(n, false)`); only drainers read it |
-| Marker retry time | did not exist | written on 404/409/429/401/network holds and by `recordRetryableFailure` on 5xx / collate / read failures; **not honoured** by the shipper |
+| Marker retry time | did not exist | written on 404/405/409/429/401/502-504/network/not-ingest holds and by `recordRetryableFailure` on a payload-suspect 500 / collate / read failures; **not honoured** by the shipper |
 | Shipper sweep | tries every marker; stops only at a 401 | unchanged |
 | Marker bookkeeping | `body_hash` compared to detect a rewrite (wrong for multi-chunk) | `updated_at`, stamped by every hook write; progress and failure writes skip a marker the hook has rewritten |
 | Batch of only undecodable rows | counted as a send (reset the failure counters) | dropped; resets nothing, loop continues |
