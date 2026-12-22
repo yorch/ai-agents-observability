@@ -7,11 +7,12 @@ import { webActionPolicy } from '../src/ctx';
 import { unlinkSessionPR } from '../src/pr-link';
 import { updatePrivacySettings } from '../src/privacy';
 import { updateProfile } from '../src/profile';
-import { revokeShare, shareSession } from '../src/share';
+import { lookupShareRecipient, revokeShare, shareSession } from '../src/share';
 
 vi.mock('@ai-agents-observability/db', () => ({
   AuditAction: {
     GRANT_APPROVED: 'GRANT_APPROVED',
+    GRANT_REQUESTED: 'GRANT_REQUESTED',
     GRANT_REVOKED: 'GRANT_REVOKED',
     HOOK_TOKEN_REVOKED: 'HOOK_TOKEN_REVOKED',
     PRIVACY_POLICY_CHANGED: 'PRIVACY_POLICY_CHANGED',
@@ -243,6 +244,57 @@ describe('shareSession / revokeShare', () => {
     tx.user.findMany.mockResolvedValue([{ ...row, id: ME }]);
     const self = await shareSession(ctxWith(tx), { email: 'a@b.co', sessionId: sid });
     expect(!self.ok && self.message).toBe('You cannot share a session with yourself.');
+  });
+
+  const lookupTx = (recent = 0) => ({
+    accessGrant: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
+    auditLog: { count: vi.fn().mockResolvedValue(recent), create: vi.fn() },
+    session: { findFirst: vi.fn().mockResolvedValue({ sessionId: sid }) },
+    user: {
+      findMany: vi
+        .fn()
+        .mockResolvedValue([
+          { deactivatedAt: null, displayName: 'Carol', githubLogin: 'mallory', id: 'm' },
+        ]),
+    },
+  });
+
+  it('a lookup names the recipient, gives no access and leaves an audit row', async () => {
+    const tx = lookupTx();
+    const out = await lookupShareRecipient(ctxWith(tx), { email: ' A@b.co', sessionId: sid });
+    expect(out).toEqual({
+      ok: true,
+      value: { displayName: 'Carol', githubLogin: 'mallory', recipientId: 'm' },
+    });
+    expect(tx.accessGrant.create).not.toHaveBeenCalled();
+    expect(tx.auditLog.create.mock.calls[0]?.[0].data).toMatchObject({
+      action: 'GRANT_REQUESTED',
+      justification: expect.stringContaining('a@b.co'),
+      targetSessionId: sid,
+      targetUserId: ME,
+    });
+  });
+
+  it('a lookup needs an own session and stops at 30 a day', async () => {
+    const capped = lookupTx(30);
+    const out = await lookupShareRecipient(ctxWith(capped), { email: 'a@b.co', sessionId: sid });
+    expect(out).toMatchObject({ code: 'rate_limited', ok: false });
+    expect(capped.user.findMany).not.toHaveBeenCalled();
+    const foreign = lookupTx();
+    foreign.session.findFirst.mockResolvedValue(null);
+    await lookupShareRecipient(ctxWith(foreign), { email: 'a@b.co', sessionId: sid });
+    expect(foreign.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the address moved to another account after the owner confirmed it', async () => {
+    const tx = lookupTx();
+    const out = await shareSession(ctxWith(tx), {
+      email: 'a@b.co',
+      recipientId: 'carol',
+      sessionId: sid,
+    });
+    expect(out).toMatchObject({ code: 'conflict', ok: false });
+    expect(tx.accessGrant.create).not.toHaveBeenCalled();
   });
 
   it('revoke distinguishes gone, already revoked and race', async () => {
