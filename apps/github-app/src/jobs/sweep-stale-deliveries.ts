@@ -9,23 +9,18 @@ import type { AppDb } from '../types';
  * WHAT THIS IS FOR
  *
  * `POST /webhooks/github` writes a `received` row, acks 202, and only then
- * processes — detached. GitHub retries non-2xx only, so once we have acked it
- * will never redeliver. If the process dies between the row and handler
- * completion, that event is gone: nothing reprocesses it, and the only trace is
- * a row that still says `received` until the 30-day retention prune deletes it.
- *
- * The early ack is deliberate — it stops a handler failure from making GitHub
- * resend and post a duplicate PR comment — so the loss is a chosen trade, not a
- * bug. What was missing is that nobody could SEE it. This makes the population
+ * processes, detached, because GitHub allows 10 seconds for the answer. If the
+ * process dies between the row and handler completion, the event is lost until
+ * someone redelivers it: GitHub does not redeliver on its own, not even after a
+ * failure, and its log shows this one as delivered. This makes the population
  * countable and alertable.
  *
- * WHAT THIS DELIBERATELY DOES NOT DO
+ * HOW TO RECOVER
  *
- * It does not reprocess, and it does not delete. Reprocessing would mean
- * asserting that every handler is idempotent — `postPRComment` scans for its own
- * marker, but `computePRRollup`, `backfillPRLinks` and `handleCheckRun` would
- * each need checking, and being wrong there means duplicate bot comments on
- * someone's PR. Deleting is retention's job. Report only.
+ * Redeliver it from the App's Recent Deliveries (GitHub keeps them for 3 days).
+ * The route claims a stale or failed row and runs the handler again. This job
+ * cannot do that itself: the payload is not stored. It also does not delete;
+ * that is retention's job.
  *
  * WHY THE GRACE PERIOD IS NOT OPTIONAL
  *
@@ -39,7 +34,7 @@ import type { AppDb } from '../types';
  */
 
 /** How long a delivery may legitimately sit in `received` before it counts. */
-const STALE_AFTER_MS = 15 * 60 * 1_000;
+export const STALE_AFTER_MS = 15 * 60 * 1_000;
 
 /** How often to sweep. Hourly: this is a standing population, not an event. */
 export const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
@@ -60,7 +55,7 @@ export async function sweepStaleDeliveries(
     if (stale > 0) {
       // Name the oldest one: a single ancient row and a rising count are
       // different problems, and the id is what makes a delivery findable in
-      // GitHub's own webhook log, where the payload can still be re-sent by hand.
+      // GitHub's own webhook log, where it can be redelivered.
       const oldest = await db.webhookDelivery.findFirst({
         orderBy: { receivedAt: 'asc' },
         select: { deliveryId: true, eventType: true, receivedAt: true },

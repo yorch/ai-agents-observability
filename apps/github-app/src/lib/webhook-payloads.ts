@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * Structural validation for the four webhook payloads we act on.
+ * Structural validation for the webhook payloads we act on.
  *
  * WHY THIS EXISTS
  *
@@ -23,7 +23,7 @@ import { z } from 'zod';
  *   - Too STRICT and it silently drops real telemetry. GitHub adds and reshapes
  *     payload fields on its own schedule; a schema that enumerated everything
  *     would start rejecting genuine deliveries the day a field moved, and
- *     because we ack 202 before validating, those deliveries are gone. `z.looseObject`
+ *     because we ack 202 before validating, GitHub shows them as delivered. `z.looseObject`
  *     lets unknown keys through — the same choice `packages/schemas/repo-config.ts`
  *     makes for the same reason.
  *
@@ -43,7 +43,11 @@ import { z } from 'zod';
 const Repository = z.looseObject({
   default_branch: z.string().nullish(),
   full_name: z.string().nullish(),
+  id: z.number().nullish(),
 });
+
+/** Handlers that write under the repo need its id: it survives a rename. */
+const IdentifiedRepository = Repository.extend({ full_name: z.string(), id: z.number() });
 
 /**
  * `pull_request`. `number` and `head.ref` are dereferenced unguarded;
@@ -60,7 +64,7 @@ export const PullRequestPayloadSchema = z.looseObject({
     number: z.number(),
     title: z.string().nullish(),
   }),
-  repository: Repository.extend({ full_name: z.string() }),
+  repository: IdentifiedRepository,
 });
 
 /**
@@ -71,7 +75,7 @@ export const PullRequestPayloadSchema = z.looseObject({
 export const PullRequestReviewPayloadSchema = z.looseObject({
   action: z.string(),
   pull_request: z.looseObject({ number: z.number() }),
-  repository: Repository.extend({ full_name: z.string() }),
+  repository: IdentifiedRepository,
   review: z.looseObject({ state: z.string() }),
 });
 
@@ -106,4 +110,10 @@ export const PushPayloadSchema = z.looseObject({
     .nullish(),
   ref: z.string().nullish(),
   repository: Repository.nullish(),
+});
+
+/** `repository` (renamed, transferred). Only the repository itself is read. */
+export const RepositoryPayloadSchema = z.looseObject({
+  action: z.string(),
+  repository: IdentifiedRepository,
 });

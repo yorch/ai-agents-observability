@@ -57,7 +57,7 @@ export function buildCommentBody(
 }
 
 /**
- * Post the summary comment, idempotently. GitHub re-delivers webhooks, so before
+ * Post the summary comment, idempotently. A delivery can be redelivered, so before
  * posting we list existing PR comments and skip if a bot summary (identified by
  * {@link COMMENT_MARKER}) is already present. Returns true if a comment was posted.
  */

@@ -46,7 +46,7 @@ These SLOs define the measurable reliability targets for the ai-agents-observabi
 | Delivery success | **99%** | `1 - (error_count / total_deliveries)` in `webhook_deliveries` table |
 | Processing latency | **< 5s** | From webhook receipt to PR row upserted |
 
-**Note**: GitHub retries failed deliveries for 72 hours; a brief outage is recoverable without permanent data loss.
+**Note**: GitHub does not retry failed deliveries. An outage loses the events unless you redeliver them, which GitHub allows for 3 days; see [webhook-failing.md](./runbooks/webhook-failing.md).
 
 ---
 

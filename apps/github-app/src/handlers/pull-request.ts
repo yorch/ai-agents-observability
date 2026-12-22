@@ -10,10 +10,11 @@ import { parseRepoConfig } from '@ai-agents-observability/schemas';
 import type { EmitterWebhookEvent } from '@octokit/webhooks';
 import type { Logger } from 'pino';
 import type { Config } from '../config';
-import { backfillPRLinks } from '../lib/backfill-pr-links';
+import { loadAppPrivateKey } from '../lib/app-private-key';
+import { backfillPRLinks, matchableHeadBranch } from '../lib/backfill-pr-links';
 import { getInstallationToken } from '../lib/installation-token';
 import { buildCommentBody, postPRComment } from '../lib/pr-comment';
-import { upsertPullRequest } from '../lib/pr-upsert';
+import { prState, upsertPullRequest } from '../lib/pr-upsert';
 import type { AppDb } from '../types';
 
 /** `.aiot.yml` holds a version field and four booleans. 64 KB is generous. */
@@ -62,6 +63,49 @@ export async function readCapped(res: Response, maxBytes: number): Promise<strin
   return new TextDecoder().decode(joined);
 }
 
+/**
+ * Every action that changes something we store. The payload carries the whole
+ * PR, so they all go through the same upsert.
+ */
+const HANDLED_ACTIONS: ReadonlySet<string> = new Set([
+  'opened',
+  'synchronize',
+  'reopened',
+  'closed',
+  'edited',
+  'ready_for_review',
+  'converted_to_draft',
+  'review_requested',
+  'review_request_removed',
+  'labeled',
+  'unlabeled',
+]);
+
+/** Actions after which new sessions may match the open PR. */
+const LINK_ACTIONS: ReadonlySet<string> = new Set(['opened', 'synchronize', 'reopened']);
+
+/**
+ * The PR number a merged revert PR undoes, or null.
+ *
+ * GitHub's Revert button titles the PR `Revert "<title>"` and writes
+ * `Reverts owner/repo#123`; people also shorten it to `Reverts #123`. A number
+ * qualified with another repository is not one of ours.
+ */
+export function revertedPrNumber(
+  title: string | null | undefined,
+  body: string | null | undefined,
+  repoFullName: string,
+): number | null {
+  if (!/^Revert\s+["“”]/i.test(title ?? '')) {
+    return null;
+  }
+  const match = /\bReverts\s+([\w.-]+\/[\w.-]+)?#(\d+)/i.exec(body ?? '');
+  if (!match || (match[1] && match[1].toLowerCase() !== repoFullName.toLowerCase())) {
+    return null;
+  }
+  return Number(match[2]);
+}
+
 type PullRequestEvent = EmitterWebhookEvent<'pull_request'>['payload'];
 
 export async function handlePullRequest(
@@ -75,30 +119,34 @@ export async function handlePullRequest(
 
   logger.info({ action, pr: pr.number, repo: repo.full_name }, 'pr.webhook');
 
-  // Most pull_request actions (labeled, edited, assigned, …) are ignored —
-  // bail before doing any work for them.
-  if (action !== 'opened' && action !== 'synchronize' && action !== 'closed') {
+  // The rest (assigned, locked, …) change nothing we store.
+  if (!HANDLED_ACTIONS.has(action)) {
     return;
   }
 
   const jiraAllowlist = await getJiraProjectAllowlist(db, config.jira_project_keys);
+  const { applied, prNumber, repoId } = await upsertPullRequest(
+    db,
+    repo,
+    pr as Parameters<typeof upsertPullRequest>[2],
+    prState(pr),
+    jiraAllowlist,
+  );
+  if (!applied) {
+    logger.info({ action, pr: prNumber, repo: repo.full_name }, 'pr.webhook.stale');
+    return;
+  }
 
-  if (action === 'opened' || action === 'synchronize') {
-    const { repoId, prNumber } = await upsertPullRequest(
-      db,
-      repo,
-      pr as Parameters<typeof upsertPullRequest>[2],
-      'OPEN',
-      jiraAllowlist,
-    );
+  const headBranch = matchableHeadBranch(pr.head, repo);
 
+  if (LINK_ACTIONS.has(action)) {
     // Link sessions while the PR is still open (branch-name match only — cheap,
     // no API call) so open-PR dashboards see links before merge-time reconcile.
     const linked = await backfillPRLinks(
       db,
       repoId,
       prNumber,
-      pr.head.ref,
+      headBranch,
       pr.created_at ? new Date(pr.created_at) : null,
       { lookbackDays: config.pr_link_lookback_days },
     );
@@ -109,15 +157,6 @@ export async function handlePullRequest(
   }
 
   if (action === 'closed') {
-    const state = pr.merged ? 'MERGED' : 'CLOSED';
-    const { repoId, prNumber } = await upsertPullRequest(
-      db,
-      repo,
-      pr as Parameters<typeof upsertPullRequest>[2],
-      state,
-      jiraAllowlist,
-    );
-
     if (pr.merged) {
       // Resolve owner/name and the installation token once — both the
       // commit-SHA fetch and the PR comment need them.
@@ -128,13 +167,10 @@ export async function handlePullRequest(
       let installToken: string | null = null;
       if (installationId && parsed) {
         try {
-          const privateKeyPem = Buffer.from(config.github_app_private_key_b64, 'base64').toString(
-            'utf-8',
-          );
           installToken = await getInstallationToken(
             installationId,
             config.github_app_id,
-            privateKeyPem,
+            loadAppPrivateKey(config.github_app_private_key_b64),
             config.github_host,
           );
         } catch (err) {
@@ -154,7 +190,7 @@ export async function handlePullRequest(
         db,
         repoId,
         prNumber,
-        pr.head.ref,
+        headBranch,
         pr.created_at ? new Date(pr.created_at) : null,
         { commitShas, lookbackDays: config.pr_link_lookback_days },
       );
@@ -163,15 +199,11 @@ export async function handlePullRequest(
       const rollupResult = await computePRRollup(db, repoId, prNumber);
       logger.info({ ...rollupResult, pr: prNumber }, 'pr.rollup');
 
-      // P5-003: Revert detection — GitHub auto-generates revert PRs with title
-      // "Revert "<original title>"" and body "Reverts #<original PR number>".
-      const bodyMatch =
-        /^Revert\s+["""]/i.test(pr.title ?? '') &&
-        /Reverts\s+#(\d+)/.exec((pr as { body?: string | null }).body ?? '');
+      // P5-003: Revert detection.
+      const originalPrNumber = revertedPrNumber(pr.title, pr.body, repo.full_name);
 
-      if (bodyMatch) {
-        const originalPrNumber = parseInt(bodyMatch[1] as string, 10);
-        const revertedAt = new Date();
+      if (originalPrNumber !== null) {
+        const revertedAt = pr.merged_at ? new Date(pr.merged_at) : new Date();
 
         // Both writes are atomic: if one fails the other is rolled back,
         // preventing a half-linked revert pair.

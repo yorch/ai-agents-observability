@@ -5,17 +5,32 @@ import { type CheckRunPayload, handleCheckRun } from './check-run';
 
 const logger = { info: vi.fn(), warn: vi.fn() } as unknown as Logger;
 
-function makeDb({ repoFound = true, trackedPrs = [7], failureCount = 1 } = {}) {
+const REPO_ROW = {
+  defaultBranch: 'main',
+  firstSeenAt: new Date(0),
+  githubId: 123n,
+  githubName: 'widget',
+  githubOwner: 'acme',
+  id: 'repo-id',
+};
+
+function makeDb({
+  repoFound = true,
+  trackedPrs = [7],
+  failureCount = 1,
+  alreadyStored = false,
+} = {}) {
   return {
     pRCheckRun: {
       count: vi.fn().mockResolvedValue(failureCount),
-      upsert: vi.fn().mockResolvedValue({}),
+      createMany: vi.fn().mockResolvedValue({ count: alreadyStored ? 0 : 1 }),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     pRRollup: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     pullRequest: {
       findMany: vi.fn().mockResolvedValue(trackedPrs.map((prNumber) => ({ prNumber }))),
     },
-    repo: { findFirst: vi.fn().mockResolvedValue(repoFound ? { id: 'repo-id' } : null) },
+    repo: { findMany: vi.fn().mockResolvedValue(repoFound ? [REPO_ROW] : []) },
   };
 }
 
@@ -33,7 +48,7 @@ function payload(overrides: Partial<NonNullable<CheckRunPayload['check_run']>> =
       status: 'completed',
       ...overrides,
     },
-    repository: { full_name: 'acme/widget' },
+    repository: { full_name: 'acme/widget', id: 123 },
   } as CheckRunPayload;
 }
 
@@ -43,17 +58,19 @@ describe('handleCheckRun', () => {
 
     await handleCheckRun(payload(), db as never, logger);
 
-    expect(db.pRCheckRun.upsert).toHaveBeenCalledWith(
+    expect(db.pRCheckRun.createMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({
-          conclusion: 'failure',
-          githubId: 991n,
-          headSha: 'abc123',
-          name: 'ci/test',
-          prNumber: 7,
-          repoId: 'repo-id',
-          status: 'completed',
-        }),
+        data: [
+          expect.objectContaining({
+            conclusion: 'failure',
+            githubId: 991n,
+            headSha: 'abc123',
+            name: 'ci/test',
+            prNumber: 7,
+            repoId: 'repo-id',
+            status: 'completed',
+          }),
+        ],
       }),
     );
     // Counter is derived (set), not incremented — redeliveries can't drift it.
@@ -68,7 +85,7 @@ describe('handleCheckRun', () => {
 
     await handleCheckRun(payload({ conclusion: null, status: 'in_progress' }), db as never, logger);
 
-    expect(db.pRCheckRun.upsert).toHaveBeenCalled();
+    expect(db.pRCheckRun.createMany).toHaveBeenCalled();
     expect(db.pRRollup.updateMany).not.toHaveBeenCalled();
   });
 
@@ -83,12 +100,24 @@ describe('handleCheckRun', () => {
     });
   });
 
+  it('does not let a late in_progress delivery overwrite a completed run', async () => {
+    const db = makeDb({ alreadyStored: true });
+
+    await handleCheckRun(payload({ conclusion: null, status: 'in_progress' }), db as never, logger);
+
+    expect(db.pRCheckRun.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: { not: 'completed' } }),
+      }),
+    );
+  });
+
   it('skips PRs that are not tracked yet', async () => {
     const db = makeDb({ trackedPrs: [] });
 
     await handleCheckRun(payload(), db as never, logger);
 
-    expect(db.pRCheckRun.upsert).not.toHaveBeenCalled();
+    expect(db.pRCheckRun.createMany).not.toHaveBeenCalled();
     expect(db.pRRollup.updateMany).not.toHaveBeenCalled();
   });
 
@@ -97,6 +126,6 @@ describe('handleCheckRun', () => {
 
     await handleCheckRun(payload(), db as never, logger);
 
-    expect(db.pRCheckRun.upsert).not.toHaveBeenCalled();
+    expect(db.pRCheckRun.createMany).not.toHaveBeenCalled();
   });
 });
