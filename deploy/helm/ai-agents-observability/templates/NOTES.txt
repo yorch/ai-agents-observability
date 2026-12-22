@@ -26,13 +26,15 @@ kubectl exec deploy/{{ include "ai-agents-observability.fullname" . }}-web -- wg
 
 == Next steps ==
 
-1. Configure your GitHub OAuth App to point at the web service URL.
-2. Expose ingest to developer machines (ingestIngress), and install the hook there.
-3. If using the GitHub App (PR enrichment), configure the webhook URL to point
+1. Create the first user and org admin: see "First user and first admin" in
+   docs/deploy/kubernetes.md. Open the dashboard over HTTPS, or on localhost.
+2. For GitHub sign-in, point your GitHub OAuth App at the web service URL.
+3. Expose ingest to developer machines (ingestIngress), and install the hook there.
+4. If using the GitHub App (PR enrichment), configure the webhook URL to point
    at the github-app service URL.
-4. Install the aiot hook binary on developer machines — see
+5. Install the aiot hook binary on developer machines — see
    https://github.com/yorch/ai-agents-observability/releases for binaries.
-5. Run `aiot login` and `aiot install` on each dev machine.
+6. Run `aiot login` and `aiot install` on each dev machine.
 
 == Migration job ==
 

@@ -3,8 +3,9 @@ import {
   listTeamsWithMemberCounts,
 } from '@ai-agents-observability/queries/page-queries/org';
 import Link from 'next/link';
+import { NoTeams } from '@/components/NoTeams';
 import { railTeams } from '@/components/shell/rail-teams';
-import { Card, EmptyState, PageHeader } from '@/components/ui';
+import { Card, PageHeader } from '@/components/ui';
 import '@/lib/queries-config';
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
@@ -32,7 +33,7 @@ export default async function OrgTeamsPage() {
       />
 
       {teams.length === 0 ? (
-        <EmptyState>No teams configured yet</EmptyState>
+        <NoTeams />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {teams.map((team) => {

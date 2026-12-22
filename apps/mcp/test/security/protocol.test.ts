@@ -548,7 +548,7 @@ describe('credentials from other systems are not accepted as MCP bearers', () =>
   it('rejects a web cc_access JWT, a refresh token, a hook token and alg:none', async () => {
     const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
     setKeysForTesting(privateKey, publicKey);
-    const webJwt = await issueAccessToken(PEOPLE.admin.id);
+    const webJwt = await issueAccessToken(PEOPLE.admin.id, 'session-1');
     const noneHeader = Buffer.from(
       JSON.stringify({ alg: 'none', kid: h.keyPair.kid, typ: 'at+jwt' }),
     ).toString('base64url');

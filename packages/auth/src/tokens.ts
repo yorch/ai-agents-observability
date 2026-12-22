@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { jwtVerify, SignJWT } from 'jose';
 
@@ -51,10 +51,11 @@ function addDays(date: Date, days: number): Date {
 
 // ── Access tokens (JWT) ───────────────────────────────────────────────────────
 
-export async function issueAccessToken(userId: string): Promise<string> {
+/** `sessionId` is the id of the refresh token issued with it: see {@link accessTokenUser}. */
+export async function issueAccessToken(userId: string, sessionId: string): Promise<string> {
   const privateKey = await getPrivateKey();
   const now = Date.now();
-  return new SignJWT({ kind: 'ACCESS', sub: userId })
+  return new SignJWT({ kind: 'ACCESS', sid: sessionId, sub: userId })
     .setProtectedHeader({ alg: 'EdDSA' })
     .setIssuedAt(Math.floor(now / 1000))
     .setExpirationTime(Math.floor((now + ACCESS_TOKEN_TTL_MS) / 1000))
@@ -64,9 +65,12 @@ export async function issueAccessToken(userId: string): Promise<string> {
 
 export type AccessTokenPayload = {
   kind: string;
+  /** Null on a token issued before sessions were recorded in it. Those expire within 8 hours. */
+  sessionId: string | null;
   userId: string;
 };
 
+/** Checks the token itself only. To authenticate a request use {@link accessTokenUser}. */
 export async function verifyAccessToken(jwt: string): Promise<AccessTokenPayload> {
   const publicKey = await getPublicKey();
   const { payload } = await jwtVerify(jwt, publicKey, { algorithms: ['EdDSA'] });
@@ -78,7 +82,34 @@ export async function verifyAccessToken(jwt: string): Promise<AccessTokenPayload
     throw new Error('Token missing sub claim');
   }
 
-  return { kind: payload.kind as string, userId: payload.sub };
+  return {
+    kind: payload.kind,
+    sessionId: typeof payload.sid === 'string' ? payload.sid : null,
+    userId: payload.sub,
+  };
+}
+
+/**
+ * The user an access token signs in, or null when it is invalid, expired, or its web session is
+ * over. Signing out deletes the session's refresh tokens, spent ones included, while a rotation
+ * keeps the spent row for {@link SPENT_TOKEN_RETENTION_DAYS}, far longer than an access token
+ * lives. So one lookup by primary key tells a copy taken before a sign-out from a live token.
+ */
+export async function accessTokenUser(db: DbClient, jwt: string): Promise<string | null> {
+  const token = await verifyAccessToken(jwt).catch(() => null);
+  if (!token) {
+    return null;
+  }
+  if (token.sessionId) {
+    const session = await db.authToken.findFirst({
+      select: { id: true },
+      where: { id: token.sessionId, kind: 'REFRESH', userId: token.userId },
+    });
+    if (!session) {
+      return null;
+    }
+  }
+  return token.userId;
 }
 
 // ── Opaque tokens (refresh / hook) ────────────────────────────────────────────
@@ -87,32 +118,48 @@ async function issueOpaqueToken(
   db: DbClient,
   userId: string,
   kind: 'REFRESH' | 'HOOK',
-  customTtlDays?: number,
-  id?: string,
+  opts: { id?: string; machineLabel?: string | undefined; ttlDays?: number | undefined } = {},
 ): Promise<string> {
   const plaintext = generateOpaqueToken();
   const tokenHash = hashToken(plaintext);
   const defaultTtlDays = kind === 'HOOK' ? HOOK_TOKEN_TTL_DAYS : REFRESH_TOKEN_TTL_DAYS;
-  const ttlDays = customTtlDays ?? defaultTtlDays;
+  const ttlDays = opts.ttlDays ?? defaultTtlDays;
   const expiresAt = addDays(new Date(), ttlDays);
 
   await db.authToken.create({
-    data: { ...(id ? { id } : {}), expiresAt, kind, tokenHash, userId },
+    data: {
+      ...(opts.id ? { id: opts.id } : {}),
+      ...(opts.machineLabel ? { machineLabel: opts.machineLabel } : {}),
+      expiresAt,
+      kind,
+      tokenHash,
+      userId,
+    },
   });
 
   return plaintext;
 }
 
-export async function issueRefreshToken(db: DbClient, userId: string): Promise<string> {
-  return issueOpaqueToken(db, userId, 'REFRESH');
+/** Starts a web session: the pair of tokens to put in the browser's cookies. */
+export async function issueWebSession(
+  db: DbClient,
+  userId: string,
+): Promise<{ access: string; refresh: string }> {
+  const id = randomUUID();
+  const [access, refresh] = await Promise.all([
+    issueAccessToken(userId, id),
+    issueOpaqueToken(db, userId, 'REFRESH', { id }),
+  ]);
+  return { access, refresh };
 }
 
 export async function issueHookToken(
   db: DbClient,
   userId: string,
   ttlDays?: number,
+  machineLabel?: string,
 ): Promise<string> {
-  return issueOpaqueToken(db, userId, 'HOOK', ttlDays);
+  return issueOpaqueToken(db, userId, 'HOOK', { machineLabel, ttlDays });
 }
 
 export type OpaqueTokenPayload = {
@@ -295,9 +342,10 @@ export async function rotateRefreshToken(
       },
     });
 
+    const id = successorId(record.id);
     const [refresh, access] = await Promise.all([
-      issueOpaqueToken(tx, userId, 'REFRESH', undefined, successorId(record.id)),
-      issueAccessToken(userId),
+      issueOpaqueToken(tx, userId, 'REFRESH', { id }),
+      issueAccessToken(userId, id),
     ]);
     return { access, refresh };
   });

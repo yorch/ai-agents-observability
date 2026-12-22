@@ -50,7 +50,8 @@ aiot vX.Y.Z
 Usage: aiot <command> [options]
 
 Commands:
-  login         Authenticate with the observability server (device-code flow)
+  login         Authenticate with the observability server (GitHub device-code flow)
+                flags: --password (sign in with email and password instead)
   config        Persist or show web and ingest service URLs
   status        Show auth status, queue depth, and service state
   pause         Pause telemetry collection (writes a marker file)
@@ -101,7 +102,8 @@ and [Install modes](#install-modes).
 aiot config set web-url https://observability.example.com
 aiot config set ingest-url https://ingest.example.com
 
-# 2. Authenticate (prints a URL + code to complete the GitHub device flow)
+# 2. Authenticate (prints a URL + code to complete the GitHub device flow; with an
+#    email and password account: aiot login --password)
 aiot login
 
 # 3. Wire hooks into detected agents and install the two background services
@@ -117,6 +119,11 @@ aiot status
 ### `login`
 
 Runs a GitHub device-code OAuth flow via the observability web app. Prompts you to visit a URL and enter a short code. On success, writes a hook token to `~/.aiot/identity.json`.
+
+`aiot login --password` asks for your email and password instead. Plain `login` does the same when
+the server has no GitHub sign-in. The two answers can also be piped in, one per line.
+
+Both send this machine's hostname, which names the token in your dashboard (Settings, Tokens).
 
 Uses the persisted `web-url`, defaulting to `http://localhost:3000`.
 `AIOT_API` remains a higher-precedence override.
@@ -234,7 +241,7 @@ Limits: a hard-linked config is broken by the rename (the other name keeps the o
 content), ownership/ACLs/xattrs are not preserved, and a dangling link whose parent
 directories are missing gets them created. The `config.toml` that Codex's legacy
 `notify` wiring edits is still rewritten in place (truncate, then write), not atomically. Agents that are not
-detected get their snippet printed for manual setup.
+detected are named; `aiot install --no-auto --dry-run --agent <name>` prints what to paste for one.
 
 Running `install` (in either mode, except `--dry-run`) also stops whatever currently holds the
 delivery lease, so a running drainer, a resident flusher or shipper, or an
@@ -246,7 +253,7 @@ delivery lease, so a running drainer, a resident flusher or shipper, or an
 | `--force` | With `--no-auto`, write service files even when running uncompiled (from the Bun runtime, not the binary). Agent hooks are never wired from the Bun runtime, with or without `--force` |
 | `--yes` | Wire all detected agents without prompting |
 | `--agent <name>` | Wire only this agent (repeatable); skips detection and prompting |
-| `--no-auto` | Skip auto-wiring entirely; print snippets for all agents (legacy behavior) |
+| `--no-auto` | Wire no agent; print the config to paste instead, for all agents or only those named with `--agent` |
 | `--dry-run` | Show what would be wired without modifying any files |
 | `--mode resident\|on-demand` | `resident`: launchd/systemd services. `on-demand`: no service units, a short-lived drainer runs after agent activity. **Without the flag the recorded mode is kept** (`resident` when none is), so re-running `aiot install` after an upgrade never turns an on-demand install back into services |
 

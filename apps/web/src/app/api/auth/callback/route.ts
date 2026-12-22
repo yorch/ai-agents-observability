@@ -1,5 +1,5 @@
 import type { ExternalIdentity } from '@ai-agents-observability/auth';
-import { issueAccessToken, issueRefreshToken } from '@ai-agents-observability/auth';
+import { issueWebSession } from '@ai-agents-observability/auth';
 import { NextResponse } from 'next/server';
 
 import { withRouteLogging } from '@/lib/api-logging';
@@ -100,10 +100,7 @@ export const GET = withRouteLogging('auth.callback', async (request: Request) =>
       logger.warn({ err, reqId: getRequestId(), userId }, 'auth.callback.team_sync_failed');
     }
 
-    const [access, refresh] = await Promise.all([
-      issueAccessToken(userId),
-      issueRefreshToken(db, userId),
-    ]);
+    const { access, refresh } = await issueWebSession(db, userId);
 
     await setAuthCookies(access, refresh);
     const next = await consumeNextCookie();

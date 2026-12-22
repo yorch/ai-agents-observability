@@ -13,6 +13,8 @@ Some `feat!:` releases require self-hosters to do something before the new versi
 - Releases after v3.3.0 (sign-in changes). Copy these into that version's release notes:
   - **Clear email addresses that users typed in themselves.** Profile email can no longer be edited, but addresses claimed before the upgrade stay claimed, and sessions shared with them go to whoever claimed them. After the upgrade, run `bun run scripts/clear-self-set-emails.ts` and then the same with `--apply`: [runbook](../runbooks/self-set-emails.md).
   - **Set `APP_BASE_URL` on web if it is served over plain HTTP behind a proxy that rewrites `Host`.** Otherwise sign-in and sign-out answer 403, and web logs `auth.origin_mismatch`. HTTPS deployments are not affected.
+  - **`aiot login` now sends the machine's hostname**, which its owner sees beside the token. Older CLIs keep working; their tokens show as "Unnamed machine".
+  - **`create-password-user.ts` refuses addresses that the sign-in form refuses**, and can name the first org admin (`--role org-admin`).
 - Releases after v3.3.0 (deployment changes). Copy or link these too: [Compose](./README.md#upgrading-a-compose-stack-from-330-or-earlier) and [Helm](./kubernetes.md#from-a-chart-up-to-330).
 
 ## How it works

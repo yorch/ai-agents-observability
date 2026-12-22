@@ -1,6 +1,7 @@
 import { personLabel } from '@ai-agents-observability/access';
 import { TeamRole } from '@ai-agents-observability/db';
 import { listTeamsWithActiveMembers } from '@ai-agents-observability/queries/page-queries/admin';
+import { NoTeams } from '@/components/NoTeams';
 import {
   ActionForm,
   Badge,
@@ -56,11 +57,7 @@ export default async function TeamRolesAdminPage() {
         ))}
       </dl>
 
-      {teams.length === 0 && (
-        <p className="text-sm text-text-3">
-          No teams yet. Teams come from GitHub sign-in or team sync.
-        </p>
-      )}
+      {teams.length === 0 && <NoTeams />}
 
       <div className="space-y-8">
         {teams.map((team) => (

@@ -175,28 +175,18 @@ function detectAgents(): { key: string; label: string; detail: string }[] {
 
 /**
  * Run the auto-wire flow: detect agents, prompt the user (or use --yes/--agent),
- * and apply hooks to the selected agents. Returns the list of agent keys that
- * were wired (or would be wired in dry-run mode).
+ * and apply hooks to the selected agents.
  */
-async function autoWire(
-  bin: string,
-  opts: InstallOptions,
-): Promise<{ wired: string[]; undetected: string[] }> {
-  // --no-auto: skip entirely, caller prints snippets.
+async function autoWire(bin: string, opts: InstallOptions): Promise<void> {
+  // --no-auto: wire nothing, print the snippets instead (only the --agent ones, if any are named).
   if (opts.noAuto) {
-    return { undetected: Object.keys(ADAPTERS), wired: [] };
+    printSnippets(bin, opts.agents.length > 0 ? knownAgents(opts.agents) : Object.keys(ADAPTERS));
+    return;
   }
 
   // --agent X: wire only the specified agents, no detection or prompt.
   if (opts.agents.length > 0) {
-    const wired: string[] = [];
-    for (const name of opts.agents) {
-      const key = adapterKeyFor(name);
-      if (!key) {
-        process.stderr.write(`Unknown agent: ${name}\n`);
-        process.stderr.write(`Available: ${Object.keys(ADAPTERS).join(', ')}\n`);
-        continue;
-      }
+    for (const key of knownAgents(opts.agents)) {
       const adapter = ADAPTERS[key];
       if (!adapter) {
         continue;
@@ -213,19 +203,19 @@ async function autoWire(
         const result = cfg.apply(bin);
         if (result) {
           process.stdout.write(`Wired ${cfg.agentName}: ${result}\n`);
-          wired.push(key);
         }
       }
     }
-    return { undetected: [], wired };
+    return;
   }
 
   // Detect installed agents.
   const detected = detectAgents();
 
   if (detected.length === 0) {
-    // No agents detected — print snippets for all.
-    return { undetected: Object.keys(ADAPTERS), wired: [] };
+    process.stdout.write('\nNo supported agent was found on this machine.\n');
+    printManualHint(Object.keys(ADAPTERS));
+    return;
   }
 
   // Determine which agents to wire.
@@ -249,12 +239,12 @@ async function autoWire(
     selectedKeys = await checkboxPrompt(items);
     if (selectedKeys === null) {
       process.stdout.write('Skipped agent wiring.\n');
-      return { undetected: Object.keys(ADAPTERS), wired: [] };
+      printManualHint(Object.keys(ADAPTERS));
+      return;
     }
   }
 
   // Apply hooks to selected agents.
-  const wired: string[] = [];
   for (const key of selectedKeys) {
     const adapter = ADAPTERS[key];
     if (!adapter) {
@@ -266,27 +256,47 @@ async function autoWire(
     }
     if (opts.dryRun) {
       process.stdout.write(`[dry-run] Would wire ${cfg.agentName}\n`);
-      wired.push(key);
       continue;
     }
     const result = cfg.apply(bin);
     if (result) {
       process.stdout.write(`Wired ${cfg.agentName}: ${result}\n`);
-      wired.push(key);
     }
   }
 
-  // Undetected agents: collect for snippet printing.
   const undetected = Object.keys(ADAPTERS).filter((k) => !detected.some((d) => d.key === k));
-
-  return { undetected, wired };
+  if (undetected.length > 0) {
+    process.stdout.write(`\nNot found on this machine: ${undetected.join(', ')}.\n`);
+    printManualHint(undetected);
+  }
 }
 
-/** Print snippets for agents that were not auto-wired. */
-function printUndetectedSnippets(bin: string, keys: string[]): void {
-  if (keys.length === 0) {
-    return;
-  }
+/** The adapters named by --agent. Reports the names it does not know. */
+function knownAgents(names: readonly string[]): string[] {
+  return names.flatMap((name) => {
+    const key = adapterKeyFor(name);
+    if (!key) {
+      process.stderr.write(`Unknown agent: ${name}\n`);
+      process.stderr.write(`Available: ${Object.keys(ADAPTERS).join(', ')}\n`);
+    }
+    return key ?? [];
+  });
+}
+
+/**
+ * How to set up an agent that was not wired. The snippets themselves run to hundreds of lines for
+ * all agents, which buried what `install` had done, so they are printed only on request.
+ */
+function printManualHint(keys: readonly string[]): void {
+  const example = keys[0] ?? '<name>';
+  process.stdout.write(
+    `To wire one anyway:      aiot install --agent ${example}\n` +
+      `To see what to paste:    aiot install --no-auto --dry-run --agent ${example}\n`,
+  );
+}
+
+/** Print the config to paste for each agent. */
+function printSnippets(bin: string, keys: readonly string[]): void {
   if (!isCompiledBinary(bin)) {
     // A snippet for the Bun runtime is `bun hook <kind>`: copy-pasteable and wrong.
     process.stdout.write(
@@ -294,7 +304,7 @@ function printUndetectedSnippets(bin: string, keys: string[]): void {
     );
     return;
   }
-  process.stdout.write('\nManual setup for undetected agents:\n');
+  process.stdout.write('\nManual setup:\n');
   for (const key of keys) {
     const adapter = ADAPTERS[key];
     if (!adapter) {
@@ -389,8 +399,7 @@ async function installOnDemand(
       '[dry-run] Would record mode on-demand and remove any resident service units\n',
     );
     process.stdout.write('[dry-run] Would write NO launchd/systemd units\n');
-    const { undetected } = await autoWire(bin, opts);
-    printUndetectedSnippets(bin, undetected);
+    await autoWire(bin, opts);
     return 0;
   }
 
@@ -407,8 +416,7 @@ async function installOnDemand(
       'short-lived drainer. No resident process runs between agent sessions (a drainer\n' +
       'can linger up to 120 s after the last hook).\n\n',
   );
-  const { undetected } = await autoWire(bin, opts);
-  printUndetectedSnippets(bin, undetected);
+  await autoWire(bin, opts);
   return 0;
 }
 
@@ -429,8 +437,7 @@ async function installDarwin(
     if (opts.start) {
       process.stdout.write('[dry-run] Would run: launchctl load for both services\n');
     }
-    const { undetected } = await autoWire(bin, opts);
-    printUndetectedSnippets(bin, undetected);
+    await autoWire(bin, opts);
     return 0;
   }
 
@@ -474,8 +481,7 @@ async function installDarwin(
     }
     if (startFailed) {
       process.stderr.write('Service files were written but one or more services failed to load.\n');
-      const { undetected } = await autoWire(bin, opts);
-      printUndetectedSnippets(bin, undetected);
+      await autoWire(bin, opts);
       return 1;
     }
     process.stdout.write('Services loaded.\n\n');
@@ -485,8 +491,7 @@ async function installDarwin(
     process.stdout.write(`  launchctl load ${shipperPath}\n\n`);
   }
 
-  const { undetected } = await autoWire(bin, opts);
-  printUndetectedSnippets(bin, undetected);
+  await autoWire(bin, opts);
   return 0;
 }
 
@@ -510,8 +515,7 @@ async function installLinux(
         '[dry-run] Would run: systemctl --user enable --now for both services\n',
       );
     }
-    const { undetected } = await autoWire(bin, opts);
-    printUndetectedSnippets(bin, undetected);
+    await autoWire(bin, opts);
     return 0;
   }
 
@@ -548,8 +552,7 @@ async function installLinux(
         `Error: systemctl daemon-reload exited ${reload.exitCode}\n` +
           '  Service files were written but systemd was not reloaded.\n',
       );
-      const { undetected } = await autoWire(bin, opts);
-      printUndetectedSnippets(bin, undetected);
+      await autoWire(bin, opts);
       return 1;
     }
     let startFailed = false;
@@ -567,8 +570,7 @@ async function installLinux(
       process.stderr.write(
         'Service files were written but one or more services failed to start.\n',
       );
-      const { undetected } = await autoWire(bin, opts);
-      printUndetectedSnippets(bin, undetected);
+      await autoWire(bin, opts);
       return 1;
     }
     process.stdout.write('Services enabled and started.\n\n');
@@ -579,8 +581,7 @@ async function installLinux(
     process.stdout.write('  systemctl --user enable --now aiot-shipper\n\n');
   }
 
-  const { undetected } = await autoWire(bin, opts);
-  printUndetectedSnippets(bin, undetected);
+  await autoWire(bin, opts);
   return 0;
 }
 
@@ -652,7 +653,6 @@ async function install(
   }
 
   process.stderr.write(`Unsupported platform: ${process.platform}. Manual setup required.\n\n`);
-  const { undetected } = await autoWire(bin, opts);
-  printUndetectedSnippets(bin, undetected);
+  await autoWire(bin, opts);
   return 1;
 }

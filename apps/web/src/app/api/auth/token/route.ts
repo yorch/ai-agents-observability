@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { jsonError, withRouteLogging } from '@/lib/api-logging';
-import { issueAuditedHookToken } from '@/lib/hook-token';
+import { issueAuditedHookToken, machineLabelField } from '@/lib/hook-token';
 import { logger } from '@/lib/logger';
 import { passwordLogin } from '@/lib/password-login';
 import { getPrisma } from '@/lib/prisma';
@@ -10,6 +10,7 @@ import { getRequestId } from '@/lib/request-context';
 
 const RequestBody = z.object({
   email: z.string().email(),
+  machine: machineLabelField,
   password: z.string().min(1).max(1024),
 });
 
@@ -34,6 +35,7 @@ export const POST = withRouteLogging('auth.token', async (request: Request) => {
       request,
       user.id,
       'Password-based hook token issued via CLI',
+      parsed.data.machine,
     );
     await db.user.update({ data: { lastSeenAt: new Date() }, where: { id: user.id } });
   } catch (err) {

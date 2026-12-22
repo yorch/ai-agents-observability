@@ -17,6 +17,9 @@ type CacheEntry = { expiresAt: number; value: CachedUser };
 // instant-invalidation would require inter-process pub/sub (e.g. Redis) which
 // is out of scope for this single-tenant system.
 const TOKEN_CACHE_TTL_MS = 5_000;
+/** How stale `last_used_at` may get. It answers "is this machine still in use?", so a write per
+ * batch would be wasted. */
+const LAST_USED_INTERVAL_MS = 15 * 60 * 1_000;
 const CCT_PREFIX = 'cct_';
 
 class TtlCache {
@@ -38,6 +41,28 @@ class TtlCache {
   delete(key: string): void {
     this.store.delete(key);
   }
+}
+
+/**
+ * Records that a token was used, at most once per interval across all replicas. Not awaited, and a
+ * failure is only logged: it must never cost or delay a delivery.
+ */
+function touchLastUsed(
+  db: DbClient,
+  logger: Logger,
+  token: { id: string; lastUsedAt: Date | null },
+  now: Date,
+): void {
+  const staleBefore = new Date(now.getTime() - LAST_USED_INTERVAL_MS);
+  if (token.lastUsedAt && token.lastUsedAt > staleBefore) {
+    return;
+  }
+  db.authToken
+    .updateMany({
+      data: { lastUsedAt: now },
+      where: { id: token.id, OR: [{ lastUsedAt: null }, { lastUsedAt: { lte: staleBefore } }] },
+    })
+    .catch((err: unknown) => logger.warn({ err }, 'auth: could not record token use'));
 }
 
 export function authRequired(db: DbClient, logger: Logger): MiddlewareHandler<AppEnv> {
@@ -96,6 +121,7 @@ export function authRequired(db: DbClient, logger: Logger): MiddlewareHandler<Ap
       // revokedAt and deactivatedAt are not cached; both take effect within
       // TOKEN_CACHE_TTL_MS (5s).
       cache.set(tokenHash, user);
+      touchLastUsed(db, logger, record, now);
     } else if (user.expiresAt && user.expiresAt < now) {
       cache.delete(tokenHash);
       logger.warn({ reqId: c.get('requestId') }, 'auth: cached token expired');

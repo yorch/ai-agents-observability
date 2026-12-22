@@ -26,11 +26,12 @@ export { hashPassword, verifyPassword } from './password';
 export type { ExternalIdentity, IdentityProvider, TeamMembership } from './provider';
 export type { AccessTokenPayload, OpaqueTokenPayload, RefreshRefusal } from './tokens';
 export {
+  accessTokenUser,
   endWebSessions,
   hashToken,
   issueAccessToken,
   issueHookToken,
-  issueRefreshToken,
+  issueWebSession,
   RefreshTokenError,
   refreshTokenUser,
   revokeToken,

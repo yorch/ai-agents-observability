@@ -62,6 +62,11 @@ function retryLater(error: string, status: number, seconds: number): NextRespons
   return NextResponse.json({ error }, { headers: { 'Retry-After': String(seconds) }, status });
 }
 
+function inTime(seconds: number): string {
+  const [n, unit] = seconds < 60 ? [seconds, 'second'] : [Math.ceil(seconds / 60), 'minute'];
+  return `in ${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
 /**
  * The signed-in user, or the response that refuses the attempt. Unknown address, wrong password,
  * no password set and deactivated all look the same to the caller.
@@ -77,7 +82,11 @@ export async function passwordLogin(
   const attempt = beginLoginAttempt(clientIp(request.headers), email);
   if ('retryAfter' in attempt) {
     return {
-      response: retryLater('Too many login attempts. Try again later.', 429, attempt.retryAfter),
+      response: retryLater(
+        `Too many login attempts. Try again ${inTime(attempt.retryAfter)}.`,
+        429,
+        attempt.retryAfter,
+      ),
     };
   }
   try {

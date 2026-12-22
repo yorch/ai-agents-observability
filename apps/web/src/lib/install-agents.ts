@@ -5,9 +5,15 @@ import {
 } from '@ai-agents-observability/schemas';
 
 /** Where `aiot install` wires the hooks, and whether `aiot import` reads the agent's history. */
-const SETUP: Partial<Record<AgentTypeKey, { configPath: string; importable: boolean }>> = {
+const SETUP: Partial<
+  Record<AgentTypeKey, { configPath: string; importable: boolean; pathNote?: string }>
+> = {
   CLAUDE_CODE: { configPath: '~/.claude/settings.json', importable: true },
-  CODEX: { configPath: '~/.codex/hooks.json', importable: true },
+  CODEX: {
+    configPath: '~/.codex/config.toml',
+    importable: true,
+    pathNote: '~/.codex/hooks.json instead when the hooks feature is turned on in config.toml',
+  },
   COPILOT: { configPath: '~/.copilot/hooks/', importable: false },
   GEMINI_CLI: { configPath: '~/.gemini/settings.json', importable: false },
   OMP: { configPath: '~/.omp/agent/extensions/', importable: true },
@@ -21,6 +27,8 @@ export type InstallAgent = {
   flag: string;
   importable: boolean;
   label: string;
+  /** When another file is used instead. */
+  pathNote?: string;
 };
 
 /**

@@ -4,6 +4,7 @@ import {
   REFRESH_INTERVAL_MS,
   REFRESH_PATH,
   refreshSession,
+  resumeSession,
   signOut,
 } from '../src/components/SessionRefresher';
 
@@ -173,5 +174,64 @@ describe('refreshSession', () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     const result = await refreshSession();
     expect(result).toBe(false);
+  });
+});
+
+describe('resumeSession', () => {
+  const fetchMock = vi.fn();
+  const store = new Map<string, string>();
+  const answer = (status: number) => new Response(null, { status });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ advanceTimeDelta: 50, shouldAdvanceTime: true });
+    fetchMock.mockReset();
+    store.clear();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('is true once the refresh cookie was exchanged', async () => {
+    fetchMock.mockResolvedValue(answer(204));
+    expect(await resumeSession()).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again when another tab won the race, whose cookie is on its way', async () => {
+    fetchMock.mockResolvedValueOnce(answer(409)).mockResolvedValueOnce(answer(409));
+    fetchMock.mockResolvedValue(answer(204));
+    const resumed = resumeSession();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await resumed).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up without retrying when there is no session', async () => {
+    fetchMock.mockResolvedValue(answer(401));
+    expect(await resumeSession()).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up on a race that never settles, and on a network failure', async () => {
+    fetchMock.mockResolvedValue(answer(409));
+    const resumed = resumeSession();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await resumed).toBe(false);
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    expect(await resumeSession()).toBe(false);
+  });
+
+  it('does not loop when the page sends the visitor straight back to /login', async () => {
+    fetchMock.mockResolvedValue(answer(204));
+    expect(await resumeSession()).toBe(true);
+    expect(await resumeSession()).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -101,6 +101,18 @@ This prints a URL and a short device code. Open the URL in your browser, enter
 the code, and authorize. Your auth token is stored locally in
 `~/.aiot/identity.json`.
 
+If you sign in to the dashboard with email and password instead of GitHub, run:
+
+```bash
+aiot login --password
+```
+
+If you have no account yet, ask your administrator (for a new install, see
+[First user and first admin](./deploy/README.md#first-user-and-first-admin)).
+
+`login` also sends this machine's hostname, so that you can tell your machines
+apart under **Settings → Tokens**. Only you see it there.
+
 **Containers and CI.** CI has no one to complete the device flow. Run
 `aiot login` once elsewhere and pass the `token` field of its `identity.json` as
 `AIOT_TOKEN` (a devcontainer with `AIOT_HOME` on a volume can simply run
@@ -116,8 +128,8 @@ variable; replace it. See [Containers and CI](#containers-and-ci).
 
 `install` does two things: it sets up **how delivery runs** (next section), and
 it auto-detects and auto-wires any supported agent harnesses it finds on your
-machine. Snippets are printed only for agents it could not detect, so you can
-wire them by hand. Run it from the compiled `aiot` binary; from the Bun runtime
+machine. It names the agents it did not find; to wire one of those by hand, print
+its config with `aiot install --no-auto --dry-run --agent <name>`. Run it from the compiled `aiot` binary; from the Bun runtime
 it refuses to wire hooks.
 
 ### Choose how delivery runs

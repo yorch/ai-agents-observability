@@ -30,4 +30,11 @@ describe('install page agents', () => {
       expect(adapters).toMatch(new RegExp(`(?:'${flag}'|\\b${flag}):`));
     }
   });
+
+  it('names the Codex file that install writes by default', () => {
+    // The adapter wires `notify` in config.toml unless the hooks feature is on.
+    const codex = INSTALL_AGENTS.find((a) => a.flag === 'codex');
+    expect(codex?.configPath).toBe('~/.codex/config.toml');
+    expect(codex?.pathNote).toContain('hooks.json');
+  });
 });

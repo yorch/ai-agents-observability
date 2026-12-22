@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { ArrowLeftIcon, CheckIcon } from '@/components/icons';
 import { Card, Cell, Row, Table } from '@/components/ui';
 import { Segmented, SegmentedLink } from '@/components/ui/Segmented';
+import { getConfig } from '@/lib/config';
 import { INSTALL_AGENTS } from '@/lib/install-agents';
 
 const DELIVERY_MODES = [
@@ -25,6 +26,7 @@ export default async function InstallPage({
   searchParams: Promise<{ agent?: string }>;
 }) {
   const { agent: selectedFlag } = await searchParams;
+  const webUrl = getConfig().appBaseUrl?.replace(/\/+$/, '') ?? 'https://observability.example.com';
   const fallback = INSTALL_AGENTS[0];
   const selected = INSTALL_AGENTS.find((a) => a.flag === selectedFlag) ?? fallback;
   if (!selected) {
@@ -132,13 +134,25 @@ mv aiot-runtime-<os>-<arch> ~/.local/bin/aiot-runtime`}
           If the server is not on localhost, point the hook at it, then log in:
         </p>
         <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-surface-2 px-4 py-3 text-sm font-mono text-text overflow-x-auto">
-          {`aiot config set web-url https://observability.example.com
+          {`aiot config set web-url ${webUrl}
 aiot config set ingest-url https://ingest.example.com
 aiot login`}
         </pre>
+        <p className="text-sm text-text-2">
+          Replace the ingest address with your server&apos;s. Your administrator knows it.
+        </p>
+        <p className="text-sm text-text-2">
+          If you sign in here with email and password instead of GitHub, run{' '}
+          <code className="font-mono text-xs">aiot login --password</code>.
+        </p>
         <p className="text-xs text-text-3">
-          This prints a URL and a short device code — open the URL in your browser and enter the
-          code to authorize. Your auth token is stored locally in{' '}
+          <code className="font-mono">aiot login</code> prints a URL and a short device code — open
+          the URL in your browser and enter the code to authorize. It also sends this machine&apos;s
+          hostname, so you can tell your tokens apart under{' '}
+          <Link href="/me/settings/tokens" className="text-accent hover:underline">
+            Tokens
+          </Link>
+          . Your auth token is stored locally in{' '}
           <code className="font-mono">~/.aiot/identity.json</code>.
         </p>
       </section>
@@ -154,8 +168,7 @@ aiot login`}
 
         <p className="text-sm text-text-2">
           Select your agent to see the install command. It auto-detects and auto-wires supported
-          agent harnesses it finds on your machine. Config snippets are printed only for agents it
-          could not detect, so you can wire them by hand.
+          agent harnesses it finds on your machine, and names the ones it did not find.
         </p>
 
         <div className="overflow-x-auto">
@@ -212,9 +225,13 @@ aiot login`}
         </p>
 
         <p className="text-sm text-text-2">
-          Hooks are wired into <code className="font-mono text-xs">{selected.configPath}</code>; if
-          the command could not do that it prints a snippet to paste there. For the exact snippet
-          for each agent, see the{' '}
+          Hooks are wired into <code className="font-mono text-xs">{selected.configPath}</code>
+          {selected.pathNote && ` (${selected.pathNote})`}. To paste the config yourself, print it
+          with{' '}
+          <code className="font-mono text-xs">
+            aiot install --no-auto --dry-run --agent {selected.flag}
+          </code>
+          . More detail is in the{' '}
           <a
             href={`${REPO_URL}/blob/main/docs/getting-started.md`}
             className="text-accent hover:underline"
@@ -241,7 +258,7 @@ aiot login`}
             If you have historical sessions from before the hook was installed, backfill them:
           </p>
           <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-surface-2 px-4 py-3 text-sm font-mono text-text overflow-x-auto">
-            {`aiot import --dry-run
+            {`aiot import --agent ${selected.flag} --dry-run
 aiot import --agent ${selected.flag} --since 2026-01-01`}
           </pre>
           <p className="text-xs text-text-3">

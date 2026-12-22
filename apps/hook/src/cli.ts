@@ -38,7 +38,8 @@ const HELP = `aiot v${VERSION}
 Usage: aiot <command> [options]
 
 Commands:
-  login         Authenticate with the observability server (device-code flow)
+  login         Authenticate with the observability server (GitHub device-code flow)
+                flags: --password (sign in with email and password instead)
   config        Persist or show web and ingest service URLs
   status        Show auth status, queue depth, and service state
   pause         Pause telemetry collection (writes a marker file)
@@ -120,7 +121,7 @@ async function main(): Promise<number> {
   }
 
   if (cmd === 'login') {
-    return runLogin();
+    return runLogin(args.filter((a) => a !== cmd));
   }
 
   if (cmd === 'config' || cmd === 'configure') {

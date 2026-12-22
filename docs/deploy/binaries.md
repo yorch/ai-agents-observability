@@ -257,6 +257,21 @@ Binary deployments still need migrations. Options:
 
 Run migrations before starting the server binaries. The migration runner is idempotent (`prisma migrate deploy` + `applySqlMigrations`), so re-running is safe.
 
+## First user and first admin
+
+After the migrations, create the first account. It asks for a password:
+
+```bash
+docker run --rm -it --network host \
+  -e DATABASE_URL=postgresql://user:pass@localhost:5432/ai_agents_observability \
+  ghcr.io/yorch/ai-agents-observability/migrations-runner:<tag> \
+  bun run create-password-user.ts --email you@example.com --role org-admin
+```
+
+Or, from a source checkout, `DATABASE_URL=... bun run scripts/create-password-user.ts` with the same
+options. See [README.md](./README.md#first-user-and-first-admin), and
+[HTTPS is required](./README.md#https-is-required) before you open the dashboard.
+
 ## Updating
 
 1. Download the new release binaries/tarball.

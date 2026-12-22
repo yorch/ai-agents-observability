@@ -6,11 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 type Cookie = { maxAge?: number; path?: string; value: string };
 
 const mocks = vi.hoisted(() => ({
+  accessTokenUser: vi.fn(),
   endWebSessions: vi.fn(),
   jar: new Map<string, Cookie>(),
   refreshTokenUser: vi.fn(),
   rotate: vi.fn(),
-  verifyAccessToken: vi.fn(),
 }));
 
 vi.mock('@ai-agents-observability/auth', () => {
@@ -20,11 +20,11 @@ vi.mock('@ai-agents-observability/auth', () => {
     }
   }
   return {
+    accessTokenUser: mocks.accessTokenUser,
     endWebSessions: mocks.endWebSessions,
     RefreshTokenError,
     refreshTokenUser: mocks.refreshTokenUser,
     rotateRefreshToken: mocks.rotate,
-    verifyAccessToken: mocks.verifyAccessToken,
   };
 });
 vi.mock('next/headers', () => ({
@@ -60,7 +60,7 @@ beforeEach(() => {
   mocks.jar.clear();
   mocks.jar.set('cc_access', { value: 'a1' });
   mocks.jar.set('cc_refresh_token', { value: 'r1' });
-  mocks.verifyAccessToken.mockResolvedValue({ userId: 'u1' });
+  mocks.accessTokenUser.mockResolvedValue('u1');
   mocks.refreshTokenUser.mockResolvedValue('u1');
 });
 
@@ -117,8 +117,8 @@ describe('POST /api/auth/logout', () => {
     expect(held()).toEqual({});
   });
 
-  it('ends the sessions when the access token has already expired', async () => {
-    mocks.verifyAccessToken.mockRejectedValue(new Error('expired'));
+  it('ends the sessions when the access token is no longer good', async () => {
+    mocks.accessTokenUser.mockResolvedValue(null);
     await logout(post());
     expect(mocks.refreshTokenUser).toHaveBeenCalledWith(expect.anything(), 'r1');
     expect(mocks.endWebSessions).toHaveBeenCalledWith(expect.anything(), 'u1');

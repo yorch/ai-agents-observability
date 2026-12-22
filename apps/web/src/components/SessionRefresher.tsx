@@ -30,10 +30,15 @@ const ROTATION_RACE_RETRY_MS = 750;
 /** One in-flight refresh, shared by every concurrent caller. */
 let inFlight: Promise<boolean> | null = null;
 
-function post(): Promise<Response> {
+function post(init: RequestInit = {}): Promise<Response> {
   // keepalive: a navigation must not cut the request off between the server spending the old token
   // and the browser storing the new one. A replayed token ends the session.
-  return fetch(REFRESH_PATH, { credentials: 'same-origin', keepalive: true, method: 'POST' });
+  return fetch(REFRESH_PATH, {
+    credentials: 'same-origin',
+    keepalive: true,
+    method: 'POST',
+    ...init,
+  });
 }
 
 /** /login, returning to the current page after sign-in. */
@@ -83,6 +88,65 @@ export function refreshSession(): Promise<boolean> {
     inFlight = null;
   });
   return inFlight;
+}
+
+const RESUMED_AT_KEY = 'aiot:session-resumed-at';
+/** Back on /login this soon after resuming means the session does not help. Ask to sign in. */
+const RESUME_AGAIN_AFTER_MS = 60 * 1000;
+const RESUME_ATTEMPTS = 5;
+/** Longest wait for the other tabs, and for one answer. */
+const RESUME_TIMEOUT_MS = 10 * 1000;
+
+let resuming: Promise<boolean> | null = null;
+
+/**
+ * Exchanges the refresh cookie for a new session, for a visitor whose 8-hour access cookie is gone.
+ * Only /login can do this: pages are refused before they render, and the refresh cookie is not sent
+ * to them. True when the browser is signed in again.
+ *
+ * Reopening a browser restores many tabs, and all of them land on /login together with the same
+ * single-use token. A lock makes them take turns, so each presents the cookie the one before it
+ * installed. A 409 is still possible (a page in another tab refreshing by itself), and means the
+ * winner's cookie is on its way: wait and present that one.
+ */
+export function resumeSession(): Promise<boolean> {
+  resuming ??= takeTurn(doResume)
+    .catch(() => false)
+    .finally(() => {
+      resuming = null;
+    });
+  return resuming;
+}
+
+async function takeTurn(task: () => Promise<boolean>): Promise<boolean> {
+  // Absent over plain HTTP, where the session cookies are not stored either.
+  if (!navigator.locks) {
+    return task();
+  }
+  return navigator.locks.request(
+    'aiot:resume-session',
+    { signal: AbortSignal.timeout(RESUME_TIMEOUT_MS) },
+    task,
+  );
+}
+
+async function doResume(): Promise<boolean> {
+  const last = Number(sessionStorage.getItem(RESUMED_AT_KEY));
+  if (Date.now() - last < RESUME_AGAIN_AFTER_MS) {
+    return false;
+  }
+  for (let attempt = 0; attempt < RESUME_ATTEMPTS; attempt++) {
+    const res = await post({ signal: AbortSignal.timeout(RESUME_TIMEOUT_MS) });
+    if (res.ok) {
+      sessionStorage.setItem(RESUMED_AT_KEY, String(Date.now()));
+      return true;
+    }
+    if (res.status !== 409) {
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300 + Math.random() * 500));
+  }
+  return false;
 }
 
 // How long sign-out waits for a refresh that hangs.
