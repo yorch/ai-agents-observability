@@ -1,15 +1,6 @@
+import { normalizeGitHubHost } from '@ai-agents-observability/github';
 import { commaSeparatedList } from '@ai-agents-observability/schemas';
 import { z } from 'zod';
-
-// GITHUB_HOST is shared with apps/web and should be a full origin. Normalize
-// legacy bare-host values by prepending https:// so older environments continue
-// to pass this service's URL validation.
-export function normalizeHost(raw: string | undefined): string | undefined {
-  if (!raw) {
-    return raw;
-  }
-  return /^https?:\/\//.test(raw) ? raw : `https://${raw}`;
-}
 
 const ConfigSchema = z.object({
   // When set, GET /admin/health requires a matching X-Admin-Secret header.
@@ -49,7 +40,7 @@ export function loadConfig(): Config {
     github_app_id: process.env.GITHUB_APP_ID,
     github_app_private_key_b64: process.env.GITHUB_APP_PRIVATE_KEY,
     github_app_webhook_secret: process.env.GITHUB_APP_WEBHOOK_SECRET,
-    github_host: normalizeHost(process.env.GITHUB_HOST),
+    github_host: normalizeGitHubHost(process.env.GITHUB_HOST),
     jira_project_keys: process.env.JIRA_PROJECT_KEYS,
     log_level: process.env.LOG_LEVEL,
     node_env: process.env.NODE_ENV,

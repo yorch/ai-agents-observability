@@ -1,7 +1,9 @@
+import { normalizeGitHubHost } from '@ai-agents-observability/github';
+
 export const GITHUB_COM_HOST = 'https://github.com';
 
 export function getGitHubHost(): string {
-  return (process.env.GITHUB_HOST ?? GITHUB_COM_HOST).replace(/\/$/, '');
+  return normalizeGitHubHost(process.env.GITHUB_HOST);
 }
 
 export function getOAuthBase(host: string): string {

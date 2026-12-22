@@ -1,5 +1,5 @@
 export type { CreateGitHubClientOptions, GitHubClient } from './client';
-export { createGitHubClient, resolveApiBase } from './client';
+export { createGitHubClient, normalizeGitHubHost, resolveApiBase } from './client';
 
 export {
   getAuthenticatedUserTeams,
