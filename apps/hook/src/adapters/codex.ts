@@ -20,7 +20,13 @@ import {
 } from '@ai-agents-observability/schemas';
 
 import { clientInfo } from '../lib/client-info';
-import { type CodexUsage, parseRolloutRecords, usageDelta } from '../lib/codex-rollout';
+import {
+  type CodexToolCall,
+  type CodexUsage,
+  codexExitStatus,
+  parseRolloutRecords,
+  usageDelta,
+} from '../lib/codex-rollout';
 import {
   createBackupIfAbsent,
   dirExists,
@@ -37,6 +43,7 @@ import { userIdClaim } from '../lib/identity';
 import { log } from '../lib/log';
 import { agentStateDir } from '../lib/paths';
 import { NIL_UUID, sessionUuid } from '../lib/session-id';
+import { pruneStaleCursors } from '../lib/state-sweep';
 import { readNewLines, safeJsonLine } from '../lib/tail-read';
 import { uuidv7 } from '../lib/uuid';
 import type {
@@ -46,7 +53,7 @@ import type {
   RemoveOutcome,
   TranscriptTarget,
 } from './index';
-import { createStdinHookAdapter } from './stdin-hook-factory';
+import { buildGenericToolInfo, createStdinHookAdapter } from './stdin-hook-factory';
 
 // OpenAI Codex CLI adapter — TWO capture paths, because Codex has two extension
 // points and the good one is still experimental.
@@ -148,12 +155,7 @@ function assemble(
   } as ConformantEvent;
 }
 
-function toolInfo(call: {
-  name: string;
-  inputBytes: number;
-  outputBytes: number;
-  wasDenied: boolean;
-}): ToolInfo {
+function toolInfo(call: CodexToolCall): ToolInfo {
   const isMcp = call.name.startsWith('mcp__');
   return {
     // codex's rollout file records only byte counts for a tool call, not its
@@ -166,7 +168,7 @@ function toolInfo(call: {
     // per-call timestamp for a function_call/function_call_output pair, so
     // duration is genuinely unobservable on this path, not merely unread.
     duration_ms: null,
-    exit_status: null,
+    exit_status: call.exitStatus,
     input_bytes: call.inputBytes,
     input_hash: null,
     mcp_server: null,
@@ -463,7 +465,13 @@ function locateRolloutUncached(raw: Record<string, unknown>): RolloutLocation | 
 // session key but can resolve different files (the hooks path trusts the
 // payload's transcript_path; notify scans for the rollout), and a stale offset
 // carried across files either skips a turn's records or re-reads them.
+//
+// It is NOT dropped when the session ends: a session can be resumed, usage is a running
+// total, and live event ids are random, so a lost baseline bills the whole history
+// again. For the same reason it is kept far longer than Claude Code's cursors, whose
+// re-reads dedupe.
 type Cursor = { offset: number; path: string | null; usage: CodexUsage | null };
+const CURSOR_TTL_DAYS = 180;
 
 function codexCursorDir(): string {
   return agentStateDir('codex');
@@ -491,16 +499,8 @@ function readCursor(sessionId: string, forPath: string): Cursor {
   } catch {
     // no cursor yet
   }
+  pruneStaleCursors(codexCursorDir(), CURSOR_TTL_DAYS);
   return { offset: 0, path: forPath, usage: null };
-}
-
-/** Forget a session's cursor. Best-effort — a stale cursor is not worth a throw. */
-function dropCursor(sessionId: string): void {
-  try {
-    rmSync(cursorPath(sessionId), { force: true });
-  } catch {
-    // nothing to clean up
-  }
 }
 
 function writeCursor(sessionId: string, cursor: Cursor): void {
@@ -514,9 +514,17 @@ function writeCursor(sessionId: string, cursor: Cursor): void {
 // ── Adapter ─────────────────────────────────────────────────────────────────
 
 // The native-hooks path. Codex's payload is Claude-shaped, so this is pure
-// configuration — no Codex-specific mapping code beyond the event names.
+// configuration — no Codex-specific mapping code beyond the event names and reading
+// an exit status out of the tool output.
 const hookAdapter = createStdinHookAdapter({
   agentType: 'CODEX',
+  buildTool: (raw, aliases, kind) => {
+    const tool = buildGenericToolInfo(raw, aliases, kind, 'CODEX');
+    if (kind === 'post-tool-use') {
+      tool.exit_status = codexExitStatus(raw.tool_response);
+    }
+    return tool;
+  },
   enrich: (event, _kind, raw) => {
     // PermissionRequest lands as a Notification; classify it the same way Claude's
     // permission prompts are, so `notification_kind` aggregates across agents.
@@ -604,13 +612,6 @@ function readUsageDelta(loc: RolloutLocation): {
 // Any failure returns null so the transport falls back to the single-event
 // mapPayload (a bare Stop) — a broken rollout never blocks the turn signal.
 function mapBatch(kind: string, raw: Record<string, unknown>): ConformantEvent[] | null {
-  if (kind === 'session-end') {
-    // The session is over, so its cursor is dead weight. Without this a heavy
-    // user accumulates one file per session forever — gemini already drains its
-    // accumulator on SessionEnd for exactly this reason.
-    dropCursor(sessionUuid('CODEX', sessionIdFromPayload(raw)));
-    return null; // fall through to the ordinary single-event mapping
-  }
   if (kind === 'stop') {
     return stopWithUsage(raw);
   }
