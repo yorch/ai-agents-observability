@@ -8,9 +8,9 @@ import { getPrisma } from './db';
 // sessions touched topic X", never "who asked about X". Every query here is
 // aggregate, visibility-scoped to org-metadata sharers, and only counts
 // USER-role messages (the questions developers asked). No transcript content
-// leaves the query — only per-topic session/user counts. The page applies
-// small-n suppression on top so a topic touched by one or two people can't be
-// used to re-identify anyone.
+// leaves the query — only per-topic session/user counts. Topics below the
+// small-n thresholds are left out here, for every reader (web and MCP), so a topic
+// touched by one person can't be used to re-identify anyone.
 //
 // Approach: a fixed keyword taxonomy (not embeddings — the pgvector spike was a
 // documented no-go, Phase 7 §12.7). Each topic is a Postgres `to_tsquery` OR of
@@ -78,6 +78,21 @@ export const KNOWLEDGE_TOPICS: KnowledgeTopic[] = [
   },
 ];
 
+/** Small-n suppression shared with prompt-queries.ts: distinct sessions and developers. */
+export const MIN_CLUSTER_SESSIONS = 3;
+export const MIN_CLUSTER_USERS = 2;
+
+/** Rows that clear the small-n thresholds, plus how many non-empty ones were held back. */
+export function suppressSmallClusters<T extends { sessionCount: number; userCount: number }>(
+  rows: T[],
+): { suppressed: number; visible: T[] } {
+  const visible = rows.filter(
+    (r) => r.sessionCount >= MIN_CLUSTER_SESSIONS && r.userCount >= MIN_CLUSTER_USERS,
+  );
+  const touched = rows.filter((r) => r.sessionCount > 0).length;
+  return { suppressed: touched - visible.length, visible };
+}
+
 export type KnowledgeTopicRow = {
   id: string;
   label: string;
@@ -86,6 +101,9 @@ export type KnowledgeTopicRow = {
 };
 
 export type KnowledgeResult = {
+  /** Topics that had sessions but fell below the small-n thresholds. */
+  suppressed: number;
+  /** Only topics that clear the small-n thresholds. */
   topics: KnowledgeTopicRow[];
   totalSessions: number;
 };
@@ -123,5 +141,6 @@ export async function getKnowledgeTopics(since: Date): Promise<KnowledgeResult> 
     userCount: Number(row[`users_${i}`] ?? 0n),
   })).sort((a, b) => b.sessionCount - a.sessionCount);
 
-  return { topics, totalSessions: Number(row.total_sessions ?? 0n) };
+  const { suppressed, visible } = suppressSmallClusters(topics);
+  return { suppressed, topics: visible, totalSessions: Number(row.total_sessions ?? 0n) };
 }

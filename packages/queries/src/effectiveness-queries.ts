@@ -209,6 +209,7 @@ export async function getUserEffectiveness(
  * at aggregate scale the recompute fallback isn't worth the row scan, and the
  * nightly job + P7-001 backfill keep stored coverage high. Pass `userIds` to scope
  * to a team; omit for org-wide. Visibility-policy filtering is the caller's job.
+ * Friction is null below `MIN_BUCKET_SCORED` scored sessions (small-n suppression).
  */
 async function effectivenessDistribution(
   range: DateRange,
@@ -255,7 +256,9 @@ async function effectivenessDistribution(
   const pct = pctRows[0];
   const scoredSessions = pct ? Number(pct.count) : 0;
   const friction =
-    pct && pct.p50 !== null ? { p25: pct.p25 ?? 0, p50: pct.p50, p75: pct.p75 ?? 0 } : null;
+    pct && pct.p50 !== null && scoredSessions >= MIN_BUCKET_SCORED
+      ? { p25: pct.p25 ?? 0, p50: pct.p50, p75: pct.p75 ?? 0 }
+      : null;
 
   const shapeMix: Record<string, number> = {};
   for (const r of shapeRows) {

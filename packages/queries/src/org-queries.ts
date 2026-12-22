@@ -606,7 +606,7 @@ export async function getRoutingSpendByTeam(
  * post-fetch filter), matching the other org-queries: a member who hasn't shared
  * metadata with the org never contributes to the aggregate. Null friction scores
  * are excluded (never counted as 0). Returns the shared EffectivenessDistribution
- * shape; the <5-session suppression is enforced in the rendering component.
+ * shape, with friction null below `MIN_BUCKET_SCORED` scored sessions.
  */
 export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDistribution> {
   const prisma = getPrisma();
@@ -641,7 +641,9 @@ export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDis
   const pct = pctRows[0];
   const scoredSessions = pct ? Number(pct.count) : 0;
   const friction =
-    pct && pct.p50 !== null ? { p25: pct.p25 ?? 0, p50: pct.p50, p75: pct.p75 ?? 0 } : null;
+    pct && pct.p50 !== null && scoredSessions >= MIN_BUCKET_SCORED
+      ? { p25: pct.p25 ?? 0, p50: pct.p50, p75: pct.p75 ?? 0 }
+      : null;
 
   // Integer counts (NOT proportions) — ShapeDistributionChart renders counts and
   // derives proportions itself; feeding proportions broke its tooltip (showed 0.33).

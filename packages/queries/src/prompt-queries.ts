@@ -1,6 +1,7 @@
 import { Prisma } from '@ai-agents-observability/db';
 
 import { getPrisma } from './db';
+import { suppressSmallClusters } from './knowledge-queries';
 
 // E3: Prompt pattern mining — clusters user prompts by intent and shows
 // success/cost per cluster.
@@ -9,8 +10,8 @@ import { getPrisma } from './db';
 // many sessions/users had prompts matching intent X", never "who asked X".
 // Every query is aggregate, visibility-scoped to org-metadata sharers, and
 // only counts USER-role messages. No transcript content leaves the query —
-// only per-intent aggregate counts, cost, and friction. The page applies
-// small-n suppression on top.
+// only per-intent aggregate counts, cost, and friction. Intents below the
+// small-n thresholds are left out here, for every reader (web and MCP).
 //
 // Approach: a fixed intent taxonomy (not embeddings — the pgvector spike was
 // a documented no-go). Each intent is a Postgres `to_tsquery` OR of stems
@@ -94,7 +95,10 @@ export type PromptIntentRow = {
 };
 
 export type PromptMiningResult = {
+  /** Only intents that clear the small-n thresholds. */
   intents: PromptIntentRow[];
+  /** Intents that had sessions but fell below the small-n thresholds. */
+  suppressed: number;
   totalSessions: number;
 };
 
@@ -189,5 +193,6 @@ export async function getPromptIntents(since: Date): Promise<PromptMiningResult>
     };
   }).sort((a, b) => b.sessionCount - a.sessionCount);
 
-  return { intents, totalSessions: Number(row.total_sessions ?? 0n) };
+  const { suppressed, visible } = suppressSmallClusters(intents);
+  return { intents: visible, suppressed, totalSessions: Number(row.total_sessions ?? 0n) };
 }

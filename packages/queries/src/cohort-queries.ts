@@ -38,9 +38,17 @@ export async function getUserShapeTrend(userId: string, since: Date): Promise<We
     .map(([weekStart, shapeCounts]) => ({ shapeCounts, weekStart }));
 }
 
+/**
+ * Small-group suppression: a cohort needs this many distinct devs and scored sessions before
+ * its median is returned, so one new hire's friction score is never re-identifiable. It is
+ * applied here, not in a component, because the web page is not the only reader (MCP).
+ */
+export const MIN_COHORT_USERS = 3;
+export const MIN_COHORT_SCORED_SESSIONS = 5;
+
 export type CohortFrictionRow = {
   cohortMonth: string;
-  medianFriction: number | null;
+  medianFriction: number;
   scoredSessions: number;
   userCount: number;
 };
@@ -51,7 +59,7 @@ export type CohortFrictionRow = {
  * Cohort = month of the user's earliest session ever (tenure proxy; no HR data),
  * so the answer to "do newer cohorts ramp to the same effectiveness as veterans?"
  * doesn't depend on the trailing window also containing that user's first session.
- * Small cohorts are suppressed by the rendering component, not here.
+ * Small cohorts are left out (`MIN_COHORT_USERS`, `MIN_COHORT_SCORED_SESSIONS`).
  */
 export async function getOrgCohortFriction(since: Date): Promise<CohortFrictionRow[]> {
   const rows = await getPrisma().$queryRaw<
@@ -83,10 +91,23 @@ export async function getOrgCohortFriction(since: Date): Promise<CohortFrictionR
     ORDER BY fs.cohort_month ASC
   `);
 
-  return rows.map((r) => ({
-    cohortMonth: r.cohort_month,
-    medianFriction: r.median_friction !== null ? Number(r.median_friction) : null,
-    scoredSessions: Number(r.scored_sessions),
-    userCount: Number(r.user_count),
-  }));
+  return rows.flatMap((r) => {
+    const scoredSessions = Number(r.scored_sessions);
+    const userCount = Number(r.user_count);
+    if (
+      r.median_friction === null ||
+      userCount < MIN_COHORT_USERS ||
+      scoredSessions < MIN_COHORT_SCORED_SESSIONS
+    ) {
+      return [];
+    }
+    return [
+      {
+        cohortMonth: r.cohort_month,
+        medianFriction: Number(r.median_friction),
+        scoredSessions,
+        userCount,
+      },
+    ];
+  });
 }
