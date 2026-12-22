@@ -1,3 +1,4 @@
+import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { JiraLink } from '@/components/JiraLink';
 import { StatusBadge } from '@/components/me/StatusBadge';
@@ -35,6 +36,7 @@ export function SessionsTable({
       <Table
         columns={[
           { label: 'Started (UTC)' },
+          { label: 'Agent' },
           { label: 'Repo' },
           { label: 'Ticket' },
           { label: 'Shape' },
@@ -58,6 +60,9 @@ export function SessionsTable({
                 >
                   {fmtDateTime(s.startedAt)}
                 </Link>
+              </Cell>
+              <Cell className="whitespace-nowrap text-text-2 text-xs">
+                {agentDisplayName(s.agentType)}
               </Cell>
               <Cell className="text-text-2 max-w-[200px] truncate">{s.repoName ?? '—'}</Cell>
               <Cell className="text-xs">

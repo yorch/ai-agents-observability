@@ -44,6 +44,8 @@ export function frictionBandWhere(band: FrictionBand): Prisma.FloatNullableFilte
 }
 
 export type SessionRow = {
+  /** AgentType enum value ('CLAUDE_CODE', …) — label it with `agentDisplayName`. */
+  agentType: string;
   costUsd: number;
   durationSeconds: number | null;
   endedAt: Date | null;
@@ -207,6 +209,7 @@ export async function* iterateSessions(
 
 function toSessionRow(s: SessionWithRepo): SessionRow {
   return {
+    agentType: s.agentType,
     costUsd: Number(s.totalCostUsd),
     durationSeconds: s.endedAt
       ? Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 1000)
@@ -359,6 +362,8 @@ export type SessionEvent = {
   slashCommand: string | null;
   subagentType: string | null;
   toolName: string | null;
+  /** The call ran and the agent reported a non-zero status. */
+  toolFailed: boolean;
   toolWasDenied: boolean | null;
   ts: Date;
 };
@@ -379,6 +384,7 @@ export async function getSessionEvents(userId: string, sessionId: string): Promi
       model: string | null;
       slash_command: string | null;
       subagent_type: string | null;
+      tool_failed: boolean;
       tool_name: string | null;
       tool_was_denied: boolean | null;
       ts: Date;
@@ -388,6 +394,7 @@ export async function getSessionEvents(userId: string, sessionId: string): Promi
            event_type,
            tool_name,
            tool_was_denied,
+           ${toolFailedSql('events')} AS tool_failed,
            mcp_server,
            mcp_tool,
            slash_command,
@@ -409,6 +416,7 @@ export async function getSessionEvents(userId: string, sessionId: string): Promi
     model: r.model,
     slashCommand: r.slash_command,
     subagentType: r.subagent_type,
+    toolFailed: r.tool_failed,
     toolName: r.tool_name,
     toolWasDenied: r.tool_was_denied,
     ts: r.ts,

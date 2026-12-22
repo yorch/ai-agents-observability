@@ -618,6 +618,7 @@ export async function listTeamSessions(
 
   return {
     sessions: rows.map((s) => ({
+      agentType: s.agentType,
       costUsd: Number(s.totalCostUsd),
       durationSeconds: s.endedAt
         ? Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 1000)

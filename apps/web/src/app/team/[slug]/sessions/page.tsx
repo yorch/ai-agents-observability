@@ -1,10 +1,13 @@
 import { parseDayBound } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
+import { RangeProblem } from '@/components/RangeProblem';
 import { TeamSessionsTable } from '@/components/team/TeamSessionsTable';
 import { ActiveSessionStream } from '@/components/team-org/ActiveSessionStream';
+import { TeamOverlapNote } from '@/components/team-org/TeamOverlapNote';
 import { Button, Card, Field, FilterPanel, Input, PageHeader, Select } from '@/components/ui';
 import { teamTitle } from '@/lib/page-title';
 import { parsePageParam } from '@/lib/pagination';
+import { dayRangeProblem } from '@/lib/reporting-range';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams, textParam } from '@/lib/route-params';
 import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
@@ -18,13 +21,7 @@ export function generateMetadata({ params }: { params: Promise<{ slug: string }>
 
 export const dynamic = 'force-dynamic';
 
-type SearchParams = {
-  from?: string;
-  page?: string;
-  repo?: string;
-  status?: string;
-  to?: string;
-};
+type SearchParams = Partial<Record<'from' | 'page' | 'repo' | 'status' | 'to', string | string[]>>;
 
 const CHIP_LABELS: Record<string, string> = {
   from: 'From',
@@ -44,33 +41,33 @@ export default async function TeamSessionsPage({
   const { teamId, teamName } = await requireTeamLead(slug);
 
   const { visibleIds, totalCount } = await resolveTeamVisibility(teamId);
-  const page = parsePageParam(search.page);
-  const status = SESSION_STATUSES.includes(search.status as (typeof SESSION_STATUSES)[number])
-    ? search.status
-    : undefined;
+  const page = parsePageParam(textParam(search.page));
+  const statusRaw = textParam(search.status);
+  const status = SESSION_STATUSES.find((s) => s === statusRaw);
+  const rangeProblem = dayRangeProblem(search.from, search.to);
+  const from = rangeProblem ? undefined : textParam(search.from) || undefined;
+  const to = rangeProblem ? undefined : textParam(search.to) || undefined;
 
   const repo = textParam(search.repo) || undefined;
 
   const [{ sessions, total }, repos] = await Promise.all([
     listTeamSessions(visibleIds, {
-      from: parseDayBound(search.from, 'start'),
+      from: parseDayBound(from, 'start'),
       page,
       repo,
       status,
-      to: parseDayBound(search.to, 'end'),
+      to: parseDayBound(to, 'end'),
     }),
     listTrendRepos(visibleIds),
   ]);
 
-  const hiddenCount = totalCount - visibleIds.length;
-
   // Active filters as removable chips, and a pager that carries them — dropping
   // filters on page 2 has shipped in this app before.
   const active: Record<string, string | undefined> = {
-    from: search.from,
+    from,
     repo,
     status,
-    to: search.to,
+    to,
   };
   const basePath = teamHref(slug, 'sessions');
   const chips = Object.entries(active)
@@ -106,17 +103,16 @@ export default async function TeamSessionsPage({
         breadcrumb={teamName}
         description={
           <>
-            {total} sessions across {visibleIds.length} member
-            {visibleIds.length !== 1 ? 's' : ''}
-            {hiddenCount > 0 && (
-              <span className="ml-1 text-text-3">
-                ({hiddenCount} member{hiddenCount !== 1 ? 's' : ''} opted out of sharing)
-              </span>
-            )}
+            {total.toLocaleString()} {total === 1 ? 'session' : 'sessions'} ·{' '}
+            {from || to ? 'in the dates below' : 'all time'} · {visibleIds.length} of {totalCount}{' '}
+            members (those who share)
           </>
         }
         title="Sessions"
       />
+
+      <TeamOverlapNote />
+      <RangeProblem problem={rangeProblem} shown="all dates" />
 
       {/* Leads had pagination and nothing else, while /me/sessions has a full
           facet set over the same shape of data — and the report drilled in here
@@ -144,10 +140,10 @@ export default async function TeamSessionsPage({
             </Select>
           </Field>
           <Field label="From" htmlFor="team-from-filter">
-            <Input id="team-from-filter" type="date" name="from" defaultValue={search.from} />
+            <Input id="team-from-filter" type="date" name="from" defaultValue={from} />
           </Field>
           <Field label="To" htmlFor="team-to-filter">
-            <Input id="team-to-filter" type="date" name="to" defaultValue={search.to} />
+            <Input id="team-to-filter" type="date" name="to" defaultValue={to} />
           </Field>
         </div>
         <Button type="submit" size="sm">

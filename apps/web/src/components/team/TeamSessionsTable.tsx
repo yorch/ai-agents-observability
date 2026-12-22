@@ -1,3 +1,4 @@
+import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { StatusBadge } from '@/components/me/StatusBadge';
 import { ShapeBadge } from '@/components/me/shape';
@@ -49,6 +50,7 @@ export function TeamSessionsTable({
         columns={[
           { label: 'Member' },
           { label: 'Started (UTC)' },
+          { label: 'Agent' },
           { label: 'Repo' },
           { label: 'Shape' },
           { align: 'right', label: 'Duration' },
@@ -84,6 +86,9 @@ export function TeamSessionsTable({
                 <Link href={sessionPath} className="hover:text-accent transition-colors">
                   {fmtDateTime(s.startedAt)}
                 </Link>
+              </Cell>
+              <Cell className="whitespace-nowrap text-text-2 text-xs">
+                {agentDisplayName(s.agentType)}
               </Cell>
               <Cell className="text-text-2 max-w-[180px] truncate">{s.repoName ?? '—'}</Cell>
               <Cell>

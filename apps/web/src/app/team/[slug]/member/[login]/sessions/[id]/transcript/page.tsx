@@ -64,6 +64,7 @@ export default async function TeamMemberTranscriptPage({
             <ArrowLeftIcon /> Session
           </Link>
         </div>
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-text">Transcript</h1>
         <EmptyState>This member has not shared transcripts with the team.</EmptyState>
       </div>
     );

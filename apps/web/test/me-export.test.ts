@@ -20,6 +20,7 @@ import { NextRequest } from 'next/server';
 import { GET } from '../src/app/api/me/export/route';
 
 const session = (i: number, over: Record<string, unknown> = {}) => ({
+  agentType: 'CODEX',
   endedAt: null,
   frictionScore: null,
   repo: { githubName: 'web', githubOwner: 'acme' },
@@ -48,6 +49,13 @@ describe('GET /api/me/export', () => {
       cursor: { sessionId: 's999' },
       skip: 1,
     });
+  });
+
+  it('names the agent in a last column, so positions of the others do not move', async () => {
+    mocks.findMany.mockResolvedValueOnce([session(1)]);
+    const lines = (await (await get()).text()).trimEnd().split('\n');
+    expect(lines[0]).toMatch(/^cost_usd,.*,status,agent$/);
+    expect(lines[1]).toMatch(/,COMPLETED,CODEX$/);
   });
 
   it('neutralises formulas and carriage returns in cells', async () => {
