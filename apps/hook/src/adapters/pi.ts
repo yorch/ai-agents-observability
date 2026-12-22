@@ -1,12 +1,11 @@
-import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
   homeDir as configHomeDir,
-  createBackupIfAbsent,
   dirExists,
-  removeBackup,
-  writeTextFile,
+  PLUGIN_FILE_NAME,
+  removeOwnedPlugin,
+  writeOwnedPlugin,
 } from '../lib/config-wire';
 
 import type { HookAdapter, RemoveOutcome } from './index';
@@ -49,7 +48,7 @@ function renderSnippet(bin: string): string {
   return renderExtensionSnippet({
     agentArg: 'pi',
     bin,
-    header: '// ~/.pi/agent/extensions/telemetry.ts  (or .pi/extensions/telemetry.ts)',
+    header: '// ~/.pi/agent/extensions/aiot-telemetry.ts  (or .pi/extensions/aiot-telemetry.ts)',
     paramName: 'pi',
     sessionFileExpr: 'ctx?.sessionManager?.path ?? undefined',
     sessionIdExpr: 'ctx?.sessionManager?.sessionId ?? event?.sessionId',
@@ -59,7 +58,9 @@ function renderSnippet(bin: string): string {
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
 
 const PI_EXTENSIONS_DIR = () => join(PI_HOME(), 'agent', 'extensions');
-const PI_PLUGIN_FILE = () => join(PI_EXTENSIONS_DIR(), 'telemetry.ts');
+const PI_PLUGIN_FILE = () => join(PI_EXTENSIONS_DIR(), PLUGIN_FILE_NAME);
+/** Where earlier versions wrote the extension. */
+const PI_LEGACY_FILES = () => [join(PI_EXTENSIONS_DIR(), 'telemetry.ts')];
 
 function detectPi(): boolean {
   return dirExists(PI_HOME());
@@ -68,8 +69,7 @@ function detectPi(): boolean {
 function applyPi(bin: string): string | null {
   const pluginFile = PI_PLUGIN_FILE();
   try {
-    createBackupIfAbsent(pluginFile);
-    writeTextFile(pluginFile, renderSnippet(bin));
+    writeOwnedPlugin(pluginFile, renderSnippet(bin), PI_LEGACY_FILES());
     return `wrote ${pluginFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring Pi: ${(err as Error).message}\n`);
@@ -80,12 +80,7 @@ function applyPi(bin: string): string | null {
 function removePi(): RemoveOutcome {
   const pluginFile = PI_PLUGIN_FILE();
   try {
-    const existed = existsSync(pluginFile);
-    if (existed) {
-      rmSync(pluginFile, { force: true });
-    }
-    removeBackup(pluginFile);
-    return existed ? 'removed' : 'unchanged';
+    return removeOwnedPlugin(pluginFile, PI_LEGACY_FILES()) ? 'removed' : 'unchanged';
   } catch (err) {
     process.stderr.write(`Error removing Pi extension: ${(err as Error).message}\n`);
     return 'failed';
@@ -100,7 +95,7 @@ export const piAdapter: HookAdapter = createPiFamilyAdapter({
     detect: detectPi,
     remove: removePi,
     renderSnippet,
-    settingsHint: 'Add a Pi extension (~/.pi/agent/extensions/telemetry.ts):',
+    settingsHint: 'Add a Pi extension (~/.pi/agent/extensions/aiot-telemetry.ts):',
   },
   sessionRoots: () => [join(PI_HOME(), 'agent', 'sessions')],
 });

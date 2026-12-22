@@ -20,19 +20,23 @@ import {
 } from '@ai-agents-observability/schemas';
 
 import { clientInfo } from '../lib/client-info';
+import { addNotify, NOTIFY_WRAPPER_NAME, type NotifyEdit, removeNotify } from '../lib/codex-notify';
 import { type CodexUsage, parseRolloutRecords, usageDelta } from '../lib/codex-rollout';
 import {
+  BACKUP_SUFFIX,
   createBackupIfAbsent,
   dirExists,
+  type HookEntries,
   homeDir,
+  mergeOwnedHooks,
   readJsonFile,
   removeBackup,
-  stripOwnedEntries,
-  writeJsonFile,
-  writeTextFile,
+  removeOwnedHooks,
+  shellQuote,
+  writeFileAtomic,
 } from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
-import { pickString } from '../lib/fields';
+import { isPlainRecord, pickString } from '../lib/fields';
 import { userIdClaim } from '../lib/identity';
 import { log } from '../lib/log';
 import { agentStateDir } from '../lib/paths';
@@ -57,8 +61,10 @@ import { createStdinHookAdapter } from './stdin-hook-factory';
 //    `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`, `turn_id`,
 //    and the usual `tool_name` / `tool_input` / `tool_response`. That is the
 //    stdin-hook factory's shape exactly, so per-tool capture is configuration.
-//    They are gated behind `[features] hooks = true` in config.toml and are not
-//    available on Windows, so they cannot be the only path.
+//    Newer Codex versions run them by default, but SKIP every hook the user has not
+//    reviewed and trusted in `/hooks`; older ones need `[features] hooks = true`. So
+//    install uses them only when that flag is written out in config.toml, and
+//    otherwise wires `notify`, which works at once on every version.
 //
 // 2. `notify` (fallback, P8-007). Codex's long-stable extension point: one
 //    invocation per turn, with no per-tool or token data. The rich record lives in
@@ -237,8 +243,7 @@ function codexSessionsDir(): string {
 // rather than losing the turn.
 let hooksWiredMemo: boolean | null = null;
 
-// Matches OUR HOOK INVOCATION specifically — `--agent codex` in TOML/string form
-// and `"--agent","codex"` in a hooks.json argv array — and nothing else.
+// Matches OUR HOOK INVOCATION specifically (`--agent codex`) and nothing else.
 //
 // A bare `aiot` substring test would have been catastrophic here: the
 // notify install snippet this very file generates writes
@@ -262,33 +267,51 @@ export function resetCodexHooksCache(): void {
 }
 
 function detectHooksWired(): boolean {
-  const home = codexHome();
-  for (const file of ['hooks.json', 'config.toml']) {
-    try {
-      const text = readFileSync(join(home, file), 'utf8');
-      // Comments don't wire anything. This matters for config.toml specifically:
-      // our own notify instructions are pasted there as `#` comments, and they
-      // legitimately contain the hook invocation as documentation.
-      const active = file.endsWith('.toml')
-        ? text
-            .split('\n')
-            .map((line) => stripComment(line))
-            .join('\n')
-        : text;
-      if (OUR_HOOK_MARKER.test(active)) {
-        return true;
-      }
-    } catch {
-      // missing or unreadable — try the next candidate
+  try {
+    if (hooksJsonRunsUs(readJsonFile(CODEX_HOOKS_JSON()))) {
+      return true;
     }
+  } catch {
+    // unreadable — try config.toml
   }
-  return false;
+  try {
+    // Comments don't wire anything: our own notify instructions are pasted into
+    // config.toml as `#` comments, and they legitimately contain the hook
+    // invocation as documentation.
+    const active = readFileSync(CODEX_CONFIG_TOML(), 'utf8').split('\n').map(stripComment);
+    return OUR_HOOK_MARKER.test(active.join('\n'));
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Is Codex's hook SYSTEM enabled (`[features] hooks = true`)? Used only to pick
- * the install snippet, never to suppress capture — so being wrong here costs a
- * confusing hint, not data.
+ * Does hooks.json hold our invocation in the shape Codex RUNS: a matcher group's
+ * `hooks[]` handler whose `command` is a string? Earlier versions of this adapter
+ * wrote `{command: [argv]}` straight into the event's array. Codex reads that as a
+ * group with no handlers and never runs it, so counting it as wired made `notify`
+ * stand down for a hook that captures nothing.
+ */
+function hooksJsonRunsUs(config: unknown): boolean {
+  const hooks = isPlainRecord(config) ? config.hooks : null;
+  return (
+    isPlainRecord(hooks) &&
+    Object.values(hooks)
+      .flatMap((groups) => (Array.isArray(groups) ? groups : []))
+      .flatMap((group) => (isPlainRecord(group) && Array.isArray(group.hooks) ? group.hooks : []))
+      .some(
+        (h) => isPlainRecord(h) && typeof h.command === 'string' && OUR_HOOK_MARKER.test(h.command),
+      )
+  );
+}
+
+/**
+ * Did the user turn Codex's hook SYSTEM on explicitly (`[features] hooks = true`)?
+ * Used only to pick the install path, never to suppress capture.
+ *
+ * A MISSING flag deliberately answers false, although current Codex versions enable
+ * hooks by default: they also skip untrusted hooks, so picking the hooks path for a
+ * user who did not ask for it would capture nothing until they open `/hooks`.
  *
  * TOML-aware enough to avoid the obvious traps: trailing comments, the
  * `[features]` table specifically (a `hooks = true` under `[tui]` is a different
@@ -552,13 +575,10 @@ function mapPayload(kind: string, raw: Record<string, unknown>): ConformantEvent
 
 /**
  * Rollout usage consumed since the last read. Returns a `commit()` the caller
- * invokes only once the events are built — advancing the cursor eagerly would
- * consume a turn's records and then lose them if anything downstream threw,
- * because the next turn diffs against the already-advanced baseline.
- *
- * (The residual window is small but real: `hook-entry` enqueues AFTER this
- * commits, so a queue failure still costs that turn's delta. Closing it fully
- * needs the transport to confirm the write, which the seam does not model.)
+ * hands to `deferCommit`, which runs it only once the events are durably queued —
+ * advancing the cursor any earlier would consume a turn's records and then lose
+ * them if anything downstream failed, because the next turn diffs against the
+ * already-advanced baseline.
  */
 function readUsageDelta(loc: RolloutLocation): {
   commit: () => void;
@@ -729,23 +749,26 @@ function rolloutForHook(
   return null;
 }
 
+/** The script `notify` runs. Codex passes the notification JSON as the first argument. */
+function notifyWrapper(bin: string): string {
+  return `#!/bin/sh\nprintf '%s' "$1" | ${shellQuote(bin)} hook ${NOTIFY_KIND} --agent codex\n`;
+}
+
 function renderSnippet(bin: string): string {
-  const home = homeDir();
   return [
-    '# 1. Save this wrapper as ~/.codex/aiot-notify.sh and `chmod +x` it.',
+    `# 1. Save this wrapper as ${CODEX_NOTIFY_WRAPPER()} and \`chmod +x\` it.`,
     '#    Codex passes the notification JSON as the first argument:',
-    '#!/bin/sh',
-    `printf '%s' "$1" | ${bin} hook turn-complete --agent codex`,
-    '',
-    '# 2. Point Codex at the wrapper in ~/.codex/config.toml:',
-    `notify = ["${home}/.codex/aiot-notify.sh"]`,
+    notifyWrapper(bin),
+    `# 2. Point Codex at the wrapper. Put this FIRST in ${CODEX_CONFIG_TOML()}, above`,
+    '#    every [table] (below one it is a key of that table and Codex ignores it):',
+    `notify = [${JSON.stringify(CODEX_NOTIFY_WRAPPER())}]`,
     '',
     '# Richer capture (per-tool events) is available via Codex lifecycle hooks.',
-    '# They are experimental and off by default; enable them in config.toml with',
+    '# To use them instead, add this to config.toml:',
     '#   [features]',
     '#   hooks = true',
-    '# then re-run `aiot install --agent codex` for the hooks snippet.',
-    '# (Not available on Windows.)',
+    '# then re-run `aiot install --agent codex`, and trust the new hooks in Codex',
+    '# with `/hooks` (Codex skips hooks you have not reviewed).',
   ].join('\n');
 }
 
@@ -764,19 +787,32 @@ const HOOK_KIND_TO_CODEX_EVENT: Record<string, string> = {
   'user-prompt-submit': 'UserPromptSubmit',
 };
 
-function renderHooksSnippet(bin: string): string {
-  const hooks: Record<string, { command: string[]; type: string }[]> = {};
+/**
+ * Our hooks in Codex's documented shape (developers.openai.com/codex/hooks, and
+ * `HookEventsToml` / `MatcherGroup` / `HookHandlerConfig` in codex-rs/protocol):
+ * event → matcher groups → handlers, `command` a STRING that runs through a shell.
+ *
+ * `timeout` is in seconds. Codex waits 600 for a hook that names none, but only 1
+ * for SessionEnd, whose maximum is 3.
+ */
+function codexHookEntries(bin: string): HookEntries {
+  const hooks: HookEntries = {};
   for (const [kind, codexEvent] of Object.entries(HOOK_KIND_TO_CODEX_EVENT)) {
-    // Exec form (argv array), so a binary path containing spaces is not
-    // word-split and no shell metacharacter surface exists.
-    hooks[codexEvent] = [{ command: [bin, 'hook', kind, '--agent', 'codex'], type: 'command' }];
+    const command = `${shellQuote(bin)} hook ${kind} --agent codex`;
+    hooks[codexEvent] = [
+      { hooks: [{ command, timeout: kind === 'session-end' ? 3 : 5, type: 'command' }] },
+    ];
   }
-  return JSON.stringify({ hooks }, null, 2);
+  return hooks;
+}
+
+function renderHooksSnippet(bin: string): string {
+  return JSON.stringify({ hooks: codexHookEntries(bin) }, null, 2);
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
 
-const CODEX_NOTIFY_WRAPPER = () => join(codexHome(), 'aiot-notify.sh');
+const CODEX_NOTIFY_WRAPPER = () => join(codexHome(), NOTIFY_WRAPPER_NAME);
 const CODEX_HOOKS_JSON = () => join(codexHome(), 'hooks.json');
 const CODEX_CONFIG_TOML = () => join(codexHome(), 'config.toml');
 // hooks.json ownership is structural (lib/config-wire.ts isOwnedHook); apply and
@@ -786,114 +822,107 @@ function detectCodex(): boolean {
   return dirExists(codexHome());
 }
 
+const TRUST_STEP =
+  'Codex skips new hooks until you trust them: open Codex, run `/hooks`, and trust the aiot entries';
+
 function applyCodex(bin: string): string | null {
-  const hooksOn = codexHooksFeatureEnabled();
-  const actions: string[] = [];
   try {
-    if (hooksOn) {
-      // Hooks path: merge into hooks.json (same shape as renderHooksSnippet).
-      const hooksJsonPath = CODEX_HOOKS_JSON();
-      const existing = readJsonFile<Record<string, unknown>>(hooksJsonPath) ?? {};
-      createBackupIfAbsent(hooksJsonPath);
-
-      const ourHooks: Record<string, { command: string[]; type: string }[]> = {};
-      for (const [kind, codexEvent] of Object.entries(HOOK_KIND_TO_CODEX_EVENT)) {
-        ourHooks[codexEvent] = [
-          { command: [bin, 'hook', kind, '--agent', 'codex'], type: 'command' },
-        ];
-      }
-
-      const userHooks = (existing.hooks as Record<string, unknown[]>) ?? {};
-      const merged: Record<string, unknown[]> = {};
-      for (const [event, entries] of Object.entries(userHooks)) {
-        merged[event] = Array.isArray(entries) ? stripOwnedEntries(entries) : [];
-      }
-      for (const [event, entries] of Object.entries(ourHooks)) {
-        merged[event] = [...(merged[event] ?? []), ...entries];
-      }
-
-      writeJsonFile(hooksJsonPath, { ...existing, hooks: merged });
-      actions.push(`merged into ${hooksJsonPath}`);
-    } else {
-      // Notify path: write wrapper script + point config.toml at it.
-      const wrapperPath = CODEX_NOTIFY_WRAPPER();
-      const wrapperContent = `#!/bin/sh\nprintf '%s' "$1" | ${bin} hook turn-complete --agent codex\n`;
-      writeTextFile(wrapperPath, wrapperContent);
-      chmodSync(wrapperPath, 0o755);
-      actions.push(`wrote ${wrapperPath}`);
-
-      // Patch config.toml to add the notify entry if not already present.
-      const configPath = CODEX_CONFIG_TOML();
-      if (existsSync(configPath)) {
-        createBackupIfAbsent(configPath);
-        const raw = readFileSync(configPath, 'utf8');
-        if (!raw.includes('aiot-notify.sh')) {
-          const notifyLine = `notify = ["${wrapperPath}"]\n`;
-          writeFileSync(configPath, raw + (raw.endsWith('\n') ? '' : '\n') + notifyLine, 'utf8');
-          actions.push(`patched ${configPath}`);
-        }
-      }
+    if (codexHooksFeatureEnabled()) {
+      mergeOwnedHooks(CODEX_HOOKS_JSON(), codexHookEntries(bin));
+      return `merged into ${CODEX_HOOKS_JSON()}\n  NEXT STEP: ${TRUST_STEP}`;
     }
-    return actions.join(', ');
+    return applyNotify(bin);
   } catch (err) {
     process.stderr.write(`Error wiring Codex: ${(err as Error).message}\n`);
     return null;
   }
 }
 
-function removeCodex(): RemoveOutcome {
-  let changed = false;
+/** Notify path: the wrapper script, and config.toml pointing at it. */
+function applyNotify(bin: string): string {
+  const wrapperPath = CODEX_NOTIFY_WRAPPER();
+  const configPath = CODEX_CONFIG_TOML();
+  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : null;
+  let edit: NotifyEdit;
   try {
-    // Remove wrapper script.
-    const wrapperPath = CODEX_NOTIFY_WRAPPER();
-    if (existsSync(wrapperPath)) {
-      rmSync(wrapperPath, { force: true });
+    edit = addNotify(raw ?? '', wrapperPath);
+  } catch (err) {
+    throw new Error(`${configPath}: ${(err as Error).message}`);
+  }
+  if (edit.kind === 'taken') {
+    throw new Error(
+      `${configPath} already sets \`notify = ${edit.current}\`, and Codex runs only one. Nothing was changed.\n` +
+        '  To capture Codex as well, do ONE of these:\n' +
+        '  - use Codex hooks, which leave `notify` alone: put `hooks = true` under [features] in\n' +
+        '    config.toml and run `aiot install --agent codex` again\n' +
+        '  - have your own notify program also run this, with the JSON argument Codex gave it on stdin:\n' +
+        `      ${shellQuote(bin)} hook ${NOTIFY_KIND} --agent codex\n` +
+        '  - remove your `notify` line and run `aiot install --agent codex` again',
+    );
+  }
+
+  // The wrapper first: a config.toml naming a script that does not exist yet would
+  // make a Codex running right now fail its notification.
+  writeFileAtomic(wrapperPath, notifyWrapper(bin), 0o755);
+  chmodSync(wrapperPath, 0o755); // the umask applied to the mode above
+  const actions = [`wrote ${wrapperPath}`];
+  // Hooks of ours left from an earlier install would make `notify` stand down, and
+  // with `hooks = false` they never run: one path wired, not two.
+  if (removeOwnedHooks(CODEX_HOOKS_JSON())) {
+    actions.push(`removed the aiot entries from ${CODEX_HOOKS_JSON()}`);
+  }
+  if (edit.kind === 'ok' && edit.text !== null) {
+    createBackupIfAbsent(configPath);
+    // A file we create is 0600: config.toml can hold credentials later.
+    writeFileAtomic(configPath, edit.text, raw === null ? 0o600 : undefined);
+    actions.push(`${raw === null ? 'created' : 'patched'} ${configPath}`);
+  }
+  return actions.join(', ');
+}
+
+function removeCodex(): RemoveOutcome {
+  let outcome: RemoveOutcome = 'unchanged';
+  // Two independent files: a failure in one must not leave the other wired.
+  for (const step of [() => removeOwnedHooks(CODEX_HOOKS_JSON()), removeCodexNotify]) {
+    try {
+      if (step() && outcome === 'unchanged') {
+        outcome = 'removed';
+      }
+    } catch (err) {
+      process.stderr.write(`Error removing Codex hooks: ${(err as Error).message}\n`);
+      outcome = 'failed';
+    }
+  }
+  return outcome;
+}
+
+function removeCodexNotify(): boolean {
+  const configPath = CODEX_CONFIG_TOML();
+  let changed = false;
+  if (existsSync(configPath)) {
+    const edit = removeNotify(readFileSync(configPath, 'utf8'));
+    if (edit.kind === 'chained') {
+      // Deleting the wrapper under it would make that program fail every turn.
+      throw new Error(
+        `another program's \`notify\` in ${configPath} runs ${CODEX_NOTIFY_WRAPPER()}. ` +
+          'Take it out of that line, then run `aiot uninstall` again',
+      );
+    }
+    if (edit.kind === 'ok' && edit.text !== null) {
+      if (edit.text.trim() === '' && !existsSync(`${configPath}${BACKUP_SUFFIX}`)) {
+        rmSync(configPath, { force: true }); // install created it and nothing was added since
+      } else {
+        writeFileAtomic(configPath, edit.text);
+        removeBackup(configPath);
+      }
       changed = true;
     }
-
-    // Remove our entries from hooks.json.
-    const hooksJsonPath = CODEX_HOOKS_JSON();
-    const existing = readJsonFile<Record<string, unknown>>(hooksJsonPath);
-    if (existing) {
-      const hooks = (existing.hooks as Record<string, unknown[]>) ?? {};
-      const cleaned: Record<string, unknown[]> = {};
-      let hadAny = false;
-      for (const [event, entries] of Object.entries(hooks)) {
-        const stripped = Array.isArray(entries) ? stripOwnedEntries(entries) : entries;
-        if (Array.isArray(stripped)) {
-          if (JSON.stringify(stripped) !== JSON.stringify(entries)) {
-            hadAny = true;
-          }
-          if (stripped.length > 0) {
-            cleaned[event] = stripped;
-          }
-        } else {
-          cleaned[event] = stripped;
-        }
-      }
-      if (hadAny) {
-        writeJsonFile(hooksJsonPath, { ...existing, hooks: cleaned });
-        removeBackup(hooksJsonPath);
-        changed = true;
-      }
-    }
-
-    // Remove notify line from config.toml.
-    const configPath = CODEX_CONFIG_TOML();
-    if (existsSync(configPath)) {
-      const raw = readFileSync(configPath, 'utf8');
-      if (raw.includes('aiot-notify.sh')) {
-        const lines = raw.split('\n').filter((l) => !/^notify\s*=.*aiot-notify\.sh/.test(l));
-        writeFileSync(configPath, lines.join('\n'), 'utf8');
-        removeBackup(configPath);
-        changed = true;
-      }
-    }
-  } catch (err) {
-    process.stderr.write(`Error removing Codex hooks: ${(err as Error).message}\n`);
-    return 'failed';
   }
-  return changed ? 'removed' : 'unchanged';
+  if (existsSync(CODEX_NOTIFY_WRAPPER())) {
+    rmSync(CODEX_NOTIFY_WRAPPER(), { force: true });
+    changed = true;
+  }
+  return changed;
 }
 
 export const codexAdapter: HookAdapter = {
@@ -909,7 +938,7 @@ export const codexAdapter: HookAdapter = {
       remove: removeCodex,
       renderSnippet: hooksOn ? renderHooksSnippet : renderSnippet,
       settingsHint: hooksOn
-        ? 'Codex lifecycle hooks are enabled ([features] hooks = true). Write this to ~/.codex/hooks.json:'
+        ? `Codex lifecycle hooks are enabled ([features] hooks = true). Write this to ~/.codex/hooks.json. ${TRUST_STEP}:`
         : 'Wire Codex `notify` to the telemetry binary:',
     };
   },

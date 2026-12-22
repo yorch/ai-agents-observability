@@ -91,12 +91,24 @@ Two things that look like details and are not:
   `notify` stands down when our binary is wired as a hook. That check must stay
   narrow: matching a bare `aiot` substring also matches the notify
   wrapper's own path in `config.toml`, which stands the default install down and
-  captures *nothing*.
+  captures *nothing*. So does matching any mention in `hooks.json`: Codex only runs a
+  matcher group's `hooks[]` handler with a string `command`, and the flat argv entries we
+  once wrote were never run while `notify` stood down for them. Install picks hooks only on
+  an explicit `[features] hooks = true`, because Codex skips hooks the user has not trusted.
 
 Directory-shaped history is no longer an asymmetry: a `transcriptTarget` that
 points at a **directory** is collated into one JSONL by the shipper
 (`lib/transcript-collate.ts`), out of the hot path. That rule is agent-neutral,
 and it closed opencode's P8-004 transcript gap in P12-009.
+
+## Installing into agent configs: never clobber what the user wrote
+
+Every adapter goes through `lib/config-wire.ts`: `mergeOwnedHooks` / `removeOwnedHooks` for
+a JSON config we share, `writeOwnedPlugin` / `removeOwnedPlugin` for a module we own whole,
+and `lib/codex-notify.ts` for Codex's TOML. Ownership is always the CONTENT (our invocation,
+or the marker line in a plugin), never a file name: uninstall once deleted any
+`telemetry.ts` it found. Where our entry cannot be added without replacing something of the
+user's (a second `notify`, a `hooks` of another shape), refuse and print what to do.
 
 ## Installing into agent configs: tests never touch the real HOME
 

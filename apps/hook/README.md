@@ -192,15 +192,23 @@ and wires aiot hooks into each one. For each detected agent:
 
 - **Claude Code**: merges hook entries into `~/.claude/settings.json`
 - **Gemini CLI**: merges hook entries into `~/.gemini/settings.json`
-- **Codex CLI**: writes `~/.codex/hooks.json` (hooks path) or `~/.codex/aiot-notify.sh` + patches `config.toml` (notify path)
+- **Codex CLI**: writes `~/.codex/aiot-notify.sh` and a top-level `notify` line in `config.toml` (creating the
+  file if needed), or, with `[features] hooks = true` in `config.toml`, merges into `~/.codex/hooks.json`.
+  Codex skips new or changed hooks until you trust them: open Codex and run `/hooks`. If `config.toml`
+  already has your own `notify`, install changes nothing for Codex and prints the ways to capture anyway
 - **Copilot CLI**: writes `~/.copilot/hooks/aiot.json`
-- **Pi**: writes `~/.pi/agent/extensions/telemetry.ts`
-- **OMP**: writes `~/.omp/agent/hooks/telemetry.ts`
-- **opencode**: writes `~/.config/opencode/plugin/telemetry.ts`
+- **Pi**: writes `~/.pi/agent/extensions/aiot-telemetry.ts`
+- **OMP**: writes `~/.omp/agent/hooks/aiot-telemetry.ts`
+- **opencode**: writes `~/.config/opencode/plugin/aiot-telemetry.ts`
 
-For shared config files (`settings.json`, `hooks.json`), aiot creates a
+The plugin files of the last three start with a "Managed by aiot" line, and only a file aiot
+wrote is ever overwritten or deleted. (Earlier versions used the name `telemetry.ts`; install
+and uninstall remove that module, and restore the file it had replaced, if any.)
+
+For shared config files (`settings.json`, `hooks.json`, `config.toml`), aiot creates a
 `.aiot-backup` copy before the first modification and preserves all
-user-defined hooks. Repeated installs are idempotent — aiot strips its own
+user-defined hooks. A `hooks` entry that is not of the documented shape makes install
+refuse that agent rather than replace it. Repeated installs are idempotent — aiot strips its own
 previous entries before appending the current ones, so no duplicates
 accumulate. A config file that is a symlink (a dotfile manager) is updated
 through the link: the link stays, its target changes, and the target keeps its
@@ -433,11 +441,11 @@ Pass `--agent <name>` to `install` (and to `hook <kind>`, which the generated sn
 | `codex` | OpenAI Codex CLI | `~/.codex/hooks.json` when `[features] hooks = true`, else the `notify` wrapper | yes |
 | `gemini-cli` | Gemini CLI | `~/.gemini/settings.json` hooks | yes |
 | `copilot` | GitHub Copilot CLI | `~/.copilot/hooks/*.json` | no (none exposed) |
-| `pi` | Pi | `~/.pi/agent/extensions/telemetry.ts` | yes |
-| `omp` | omp (oh-my-pi) | `~/.omp/agent/hooks/telemetry.ts` | yes |
-| `opencode` | opencode | `~/.config/opencode/plugin/telemetry.ts` | yes (collated from its per-message storage) |
+| `pi` | Pi | `~/.pi/agent/extensions/aiot-telemetry.ts` | yes |
+| `omp` | omp (oh-my-pi) | `~/.omp/agent/hooks/aiot-telemetry.ts` | yes |
+| `opencode` | opencode | `~/.config/opencode/plugin/aiot-telemetry.ts` | yes (collated from its per-message storage) |
 
-Codex's lifecycle hooks are experimental and off by default; `install --agent codex` detects whether they are enabled and prints the matching snippet either way.
+Current Codex versions run lifecycle hooks by default but skip any you have not trusted in `/hooks`, so `install --agent codex` uses them only when `config.toml` says `[features] hooks = true`, and wires `notify` otherwise.
 
 If you already run the third-party `omp-hooks` plugin, omp can also be wired through Claude Code-style `settings.json` command hooks instead of the native module.
 
