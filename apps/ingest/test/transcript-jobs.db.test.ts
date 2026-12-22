@@ -191,12 +191,16 @@ describe.skipIf(!RUN_DB_TESTS)('transcript jobs (against a real Postgres)', () =
     expect(await rows(B)).toHaveLength(0);
   });
 
-  it('backfill-redaction completes the flags of old sessions, also partial ones', async () => {
+  it('backfill-redaction corrects the flags of old sessions, also wrong ones', async () => {
     put(KEY_A, [said('[REDACTED:github-token] and [REDACTED:email]')]);
     put(KEY_B, [said('[REDACTED:jwt]')]);
     await upload(A, KEY_A, new Date());
     await upload(B, KEY_B, new Date());
     await db.session.update({ data: { redactionFlags: ['email'] }, where: { sessionId: A } });
+    await db.session.update({
+      data: { redactionFlags: ['foo', 'high-entropy-secret'] },
+      where: { sessionId: B },
+    });
     await runBackfillRedaction(db, s3, 'b');
     const flags = await db.session.findMany({
       orderBy: { sessionId: 'asc' },
@@ -207,6 +211,24 @@ describe.skipIf(!RUN_DB_TESTS)('transcript jobs (against a real Postgres)', () =
       [A]: ['email', 'github-token'],
       [B]: ['jwt'],
     });
+  });
+
+  it('backfill-redaction leaves the flags of a transcript uploaded while it was reading', async () => {
+    put(KEY_A, [said('[REDACTED:jwt]')]);
+    await upload(A, KEY_A, new Date());
+    const racing = {
+      send: async (cmd: Parameters<S3Client['send']>[0]) => {
+        const out = await s3.send(cmd);
+        await db.session.update({
+          data: { redactionFlags: ['slack-token'], transcriptUploadedAt: new Date() },
+          where: { sessionId: A },
+        });
+        return out;
+      },
+    } as unknown as S3Client;
+    await runBackfillRedaction(db, racing, 'b');
+    const { redactionFlags } = await db.session.findUniqueOrThrow({ where: { sessionId: A } });
+    expect(redactionFlags).toEqual(['slack-token']);
   });
 
   it('the orphan sweep spares an object that may still be recorded on its session', async () => {

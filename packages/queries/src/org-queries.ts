@@ -1007,9 +1007,14 @@ export async function getOrgTopTools(
   const rows = await getPrisma().$queryRaw<
     { agent_type: string; call_count: bigint; tool_name: string; user_ids: string[] }[]
   >(Prisma.sql`
-    SELECT agent_type, tool_name, COUNT(*) AS call_count,
-           ARRAY_AGG(DISTINCT user_id::text) AS user_ids
-    FROM ${toolCallsSql(Prisma.sql`user_id = ANY(${userIds}::uuid[]) AND ts >= ${since}`)} c
+    SELECT agent_type, tool_name, SUM(calls)::bigint AS call_count,
+           ARRAY_AGG(user_id::text) AS user_ids
+    FROM (
+      -- Per developer first: a DISTINCT list over every call sorts all of them again.
+      SELECT agent_type, tool_name, user_id, COUNT(*) AS calls
+      FROM ${toolCallsSql(Prisma.sql`user_id = ANY(${userIds}::uuid[]) AND ts >= ${since}`)} c
+      GROUP BY agent_type, tool_name, user_id
+    ) per_developer
     GROUP BY agent_type, tool_name
     ORDER BY call_count DESC, tool_name
   `);

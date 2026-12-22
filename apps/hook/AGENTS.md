@@ -76,7 +76,8 @@ Rules the seam has accumulated, every one of them learned the hard way:
 - **A refused Claude Code call has no hook of its own.** Only its `PreToolUse` fires; the
   refusal is a `tool_result` in the transcript. The Stop and SessionEnd reads turn it into a
   `PostToolUse` with `was_denied`, under the id and `ts` that import gives it
-  (`RejectionReader` in `lib/claude-turns.ts`). The developer's reason is never sent.
+  (`RejectionReader` in `lib/claude-turns.ts`). The cursor carries the calls it has seen no
+  result for, so a read that ends between a call and its refusal does not lose it. The developer's reason is never sent.
 - **`metadata` is provenance, never content.** An adapter's known-key list is
   "captured elsewhere, don't duplicate" — it is *not* the privacy boundary. The
   boundary is `admitsToMetadata()` (`packages/schemas/src/metadata-safety.ts`),

@@ -226,7 +226,7 @@ export default async function OrgSecurityPage({
       {/* Secret exposure by class */}
       <Card
         title="Secret exposure by class"
-        caption="Sessions whose shipped transcript matched a redaction class before it hit storage."
+        caption="Sessions in which a key, token or password was found. It was removed before the transcript was stored."
         contentClassName="space-y-3"
       >
         <p className="text-xs text-text-2">
@@ -234,7 +234,7 @@ export default async function OrgSecurityPage({
             {redaction.sessionsWithSecrets ?? 'Hidden to protect individuals:'}
           </span>{' '}
           of <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
-          transcripts in this window matched a redaction class.
+          transcripts in this period had a secret removed.
         </p>
         <HeldRows
           empty={
@@ -263,15 +263,27 @@ export default async function OrgSecurityPage({
         </HeldRows>
       </Card>
 
+      {/* Not a secret, and in nearly every session, so it is kept out of the numbers above. */}
+      <Card title="Personal data" caption="Email addresses, removed before storage like secrets.">
+        <p className="text-xs text-text-2">
+          <span className="font-mono text-text">
+            {redaction.sessionsWithPersonalData ?? 'Hidden to protect individuals:'}
+          </span>{' '}
+          of <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
+          transcripts in this period had an email address removed. Most come from commit authors, so
+          a high number is normal. They do not count as secrets or trigger the secret alert.
+        </p>
+      </Card>
+
       {/* One row is one session, so only for a reader who may see individuals. */}
       {canView && (
         <Card
           title="Recent secret exposures"
-          caption="Sessions whose shipped transcript matched a redaction class — where a secret-exposure review starts. Classes only; no secret values are stored."
+          caption="The latest sessions in which a secret was found. Start a review here. Only the kind of secret is kept, never its value."
           contentClassName="space-y-3"
         >
           {recentExposures.length === 0 ? (
-            <CardEmpty>No sessions with redaction flags in this period.</CardEmpty>
+            <CardEmpty>No secrets were redacted in this period.</CardEmpty>
           ) : (
             <Table
               columns={[

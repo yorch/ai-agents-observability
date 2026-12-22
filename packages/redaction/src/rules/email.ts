@@ -6,6 +6,8 @@ import { makeRule } from './types';
 // Quantifiers are bounded to RFC 5321 limits (local ≤64, domain ≤255, label
 // ≤63) — that covers every real address while keeping the match linear-time on
 // pathological input, matching the rest of the redaction pipeline.
-const RE = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}\b/g;
+// `git@host` is the login name every SSH remote uses (`git@github.com:org/repo`), not a
+// person's address. Redacting it hid the host and flagged every session that ran `git remote`.
+const RE = /\b(?!git@)[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}\b/g;
 
 export const emailRule = makeRule('email', RE);

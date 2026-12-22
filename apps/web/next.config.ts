@@ -62,6 +62,7 @@ const nextConfig: NextConfig = {
     '@ai-agents-observability/github',
     '@ai-agents-observability/oauth',
     '@ai-agents-observability/queries',
+    '@ai-agents-observability/redaction',
   ],
 };
 

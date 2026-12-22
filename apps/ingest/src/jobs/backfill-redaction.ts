@@ -4,7 +4,7 @@ import { scanRedactionMarkers } from '@ai-agents-observability/redaction';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
-import { readTranscript } from '../lib/read-transcript';
+import { readTranscriptLines } from '../lib/read-transcript';
 import { itemOutcome, type JobRunDb, withJobRun } from './job-run';
 
 // jobRun + $queryRaw come from JobRunDb (the shared job scaffold); this job also
@@ -28,6 +28,8 @@ type BackfillRow = {
   session_id: string;
   started_at: Date;
   transcript_s3_key: string;
+  /** As text, because a Date drops the microseconds. */
+  uploaded_at: string | null;
 };
 
 /**
@@ -35,14 +37,16 @@ type BackfillRow = {
  * whose transcript was archived before that column existed, or while ingest
  * recorded only its own pass and missed what the client had already redacted.
  * Redaction always ran — only the per-session flag summary is
- * missing or partial — so this scans the stored (already-redacted) transcript text for
+ * wrong — so this scans the stored (already-redacted) transcript text for
  * `[REDACTED:<class>]` markers left behind by the pipeline (via the shared
  * scanRedactionMarkers from packages/redaction), rather than re-running
- * redaction against it.
+ * redaction against it. The flags become exactly what an upload of that text would
+ * record today, so a class the scan no longer counts (a model signature taken for a
+ * secret) goes away too. A transcript uploaded again meanwhile keeps the upload's flags.
  *
  * Drains the whole eligible backlog in a single invocation via a keyset walk
  * over `(started_at, session_id)`. Every stored transcript is a candidate, also
- * one with flags, because those can be partial. Advancing the cursor past every row we look at — flagged or not — guarantees
+ * one with flags, because those can be wrong. Advancing the cursor past every row we look at — flagged or not — guarantees
  * forward progress and termination while capping memory at `PAGE` rows.
  */
 export async function runBackfillRedaction(
@@ -65,24 +69,23 @@ export async function runBackfillRedaction(
     // without preemption between increments.
     const processRow = async (row: BackfillRow): Promise<void> => {
       try {
-        const lines = await readTranscript(s3, bucket, row.transcript_s3_key, logger);
+        const lines = await readTranscriptLines(s3, bucket, row.transcript_s3_key, logger);
         if (lines === null) {
           skipped++;
           return;
         }
 
-        // Scan each whole record, not just its text: the redaction pipeline runs `redact()`
-        // over the entire raw JSONL line, so markers can sit in tool-call inputs/results too.
+        // Whole raw lines, as in processTranscript: markers sit in tool inputs and results too.
         const found = new Set<string>();
         for (const line of lines) {
-          for (const flag of scanRedactionMarkers(JSON.stringify(line.src))) {
+          for (const flag of scanRedactionMarkers(line)) {
             found.add(flag);
           }
         }
         scanned++;
 
         const flags = [...found].sort();
-        if (flags.some((f) => !row.redaction_flags.includes(f))) {
+        if (flags.join() !== [...row.redaction_flags].sort().join()) {
           // run-kind-exempt: redaction backfill. It writes the marker-scan
           // result for a row already identified by session_id (from the
           // candidate walk below) — every transcript was redacted at ingest
@@ -91,8 +94,9 @@ export async function runBackfillRedaction(
           // permanently-wrong "nothing was redacted" summary.
           await db.$executeRaw(Prisma.sql`
             UPDATE sessions
-            SET redaction_flags = ${[...new Set([...row.redaction_flags, ...flags])].sort()}::text[]
+            SET redaction_flags = ${flags}::text[]
             WHERE session_id = ${row.session_id}::uuid
+              AND transcript_uploaded_at::text IS NOT DISTINCT FROM ${row.uploaded_at}
           `);
           flagged++;
         }
@@ -112,7 +116,8 @@ export async function runBackfillRedaction(
       // independent of run kind, since redaction
       // itself was never run-kind-gated.
       const rows = await db.$queryRaw<BackfillRow[]>(Prisma.sql`
-        SELECT s.session_id, s.started_at, s.transcript_s3_key, s.redaction_flags
+        SELECT s.session_id, s.started_at, s.transcript_s3_key, s.redaction_flags,
+               s.transcript_uploaded_at::text AS uploaded_at
         FROM sessions s
         WHERE s.transcript_s3_key IS NOT NULL
           ${

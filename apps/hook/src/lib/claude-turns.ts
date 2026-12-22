@@ -155,13 +155,29 @@ export function isRejectedResult(block: { content?: unknown; is_error?: unknown 
 /** A call the developer refused. `content` is only ever measured, never sent. */
 export type RejectedCall = { content: unknown; toolName: string; toolUseId: string; ts: string };
 
+/** A call still waiting for its result: `[tool_use id, tool name]`. */
+export type OpenCall = [string, string];
+
+/** How many of those a cursor carries. More than one turn issues at once. */
+const REMEMBERED_CALLS = 64;
+
 /**
  * Finds the refused calls in a transcript read line by line. The result names only the call's
- * id, so the tool names come from the assistant lines before it. A result whose call was in an
- * earlier read (or is a forked subagent's copy of the parent's) is left out.
+ * id, so the tool names come from the assistant lines before it. A read can end between the
+ * two, so the cursor carries the calls without a result (`open`) to the next one. A result
+ * whose call is in neither (a forked subagent's copy of the parent's) is left out.
  */
 export class RejectionReader {
-  private readonly names = new Map<string, string>();
+  private readonly names: Map<string, string>;
+
+  constructor(open: readonly OpenCall[] = []) {
+    this.names = new Map(open);
+  }
+
+  /** The newest calls that have no result yet. A call that never gets one drops out in time. */
+  get open(): OpenCall[] {
+    return [...this.names].slice(-REMEMBERED_CALLS);
+  }
 
   add(entry: ClaudeEntry): RejectedCall[] {
     const content = entry.message?.content;
@@ -175,6 +191,7 @@ export class RejectionReader {
       } else if (entry.type === 'user' && block?.type === 'tool_result') {
         const toolUseId = String(block.tool_use_id);
         const toolName = this.names.get(toolUseId);
+        this.names.delete(toolUseId);
         if (toolName !== undefined && isRejectedResult(block)) {
           rejected.push({
             content: block.content,
