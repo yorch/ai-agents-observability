@@ -927,6 +927,32 @@ describe('jobs', () => {
 
 describe('admin_set_model_policy', () => {
   it('sets an allow-list at tier 1 with a before/after diff and an audit row', async () => {
+describe('what a job run does is in the approval', () => {
+  it.each([
+    ['sweep-retention', 'permanently deletes the transcripts'],
+    ['send-report-digest', 'every enabled alert channel'],
+    ['evaluate-alerts', 'every enabled channel'],
+  ])('%s needs web approval and says it', async (job, text) => {
+    const e = await ready(ALL);
+    row(e, 'jobConfig', (r) => r.jobName === 'index-transcripts').jobName = job;
+    const { p } = await flow(e, 'admin_trigger_job', { job });
+    expect(p).toMatchObject({ approval_required: true, tier: 2 });
+    expect(p.will_change).toContain(text);
+  });
+
+  it('switching the digest on needs web approval and says what it sends', async () => {
+    const e = await ready(ALL);
+    const digest = row(e, 'jobConfig', (r) => r.jobName === 'index-transcripts');
+    Object.assign(digest, { enabled: false, jobName: 'send-report-digest' });
+    const on = await flow(e, 'admin_update_job_config', {
+      enabled: true,
+      job: 'send-report-digest',
+    });
+    expect(on.p.tier).toBe(2);
+    expect(on.p.will_change).toContain('sends the weekly totals');
+  });
+});
+
     const e = await ready(T1);
     const args = { agent_type: 'CLAUDE_CODE', kind: 'allowed_models', models: ['m-a', 'm-b'] };
     const { p, res } = await flow(e, 'admin_set_model_policy', args);

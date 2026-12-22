@@ -100,6 +100,12 @@ export { grantCovers } from './grant';
 export { extractJiraKey, extractJiraKeyFromSources } from './jira';
 export { BUG_ISSUE_TYPE_LIST, BUG_ISSUE_TYPES } from './jira-domain';
 export { CONFIGURABLE_JOBS, type ConfigurableJobName } from './jobs';
+export {
+  describeJobRun,
+  JOB_DESCRIPTIONS,
+  jobRunWarning,
+  jobScheduleWarning,
+} from './job-descriptions';
 export type {
   JudgeCoherenceLabel,
   JudgeCompletionLabel,

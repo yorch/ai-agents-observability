@@ -33,11 +33,17 @@ const PRIVILEGE: readonly Scope[] = ['admin:privilege'];
 const NONE: readonly Scope[] = [];
 
 /**
- * Jobs that read transcripts with a paid model, control retention, or evaluate and deliver
- * alerts (design 4.2; review F2: switching `evaluate-alerts` off silences every security
- * rule). Mirrors `SENSITIVE_JOBS` in packages/actions/src/jobs.ts.
+ * Jobs that read transcripts with a paid model, control retention, evaluate and deliver
+ * alerts, or post the weekly digest to every channel (design 4.2; review F2: switching
+ * `evaluate-alerts` off silences every security rule). Mirrors `SENSITIVE_JOBS` in
+ * packages/actions/src/jobs.ts.
  */
-export const SENSITIVE_JOBS = ['judge-sessions', 'sweep-retention', 'evaluate-alerts'] as const;
+export const SENSITIVE_JOBS = [
+  'judge-sessions',
+  'sweep-retention',
+  'evaluate-alerts',
+  'send-report-digest',
+] as const;
 
 export function isSensitiveJob(job: string): boolean {
   return (SENSITIVE_JOBS as readonly string[]).includes(job);
@@ -196,12 +202,6 @@ export const adminUnsilenceAlertRule = write({
   title: 'Unsilence an alert rule',
 });
 
-export const adminSetModelPolicy = write({
-  access: 'admin',
-  auditAction: 'MODEL_POLICY_CHANGED',
-  description:
-    'Set model policy for an agent. kind says which part: tier_override takes model and tier, allowed_models takes models, cheap_categories takes categories. Send only the arguments of that kind.',
-  idempotent: true,
 /** The arguments each `kind` takes. All of them are required, and no other kind's. */
 const MODEL_POLICY_FIELDS = {
   allowed_models: ['models'],
@@ -210,6 +210,12 @@ const MODEL_POLICY_FIELDS = {
 } as const;
 const MODEL_POLICY_KINDS = ['tier_override', 'allowed_models', 'cheap_categories'] as const;
 
+export const adminSetModelPolicy = write({
+  access: 'admin',
+  auditAction: 'MODEL_POLICY_CHANGED',
+  description:
+    'Set model policy for an agent. kind says which part: tier_override takes model and tier, allowed_models takes models, cheap_categories takes categories. Send only the arguments of that kind.',
+  idempotent: true,
   // One plain object, not a union per kind: model APIs refuse a tool whose input schema has
   // oneOf, anyOf or allOf at the root. The pairing is checked below instead.
   input: z
@@ -278,7 +284,7 @@ export const adminUpdateJobConfig = write({
   access: 'admin',
   auditAction: 'ADMIN_JOB_CONFIG_CHANGED',
   description:
-    'Enable, disable or reschedule a configurable job. judge-sessions, sweep-retention and evaluate-alerts need step-up approval.',
+    'Enable, disable or reschedule a configurable job. judge-sessions, sweep-retention, evaluate-alerts and send-report-digest need step-up approval.',
   idempotent: true,
   input: z.strictObject({
     ...confirmFields,
@@ -312,7 +318,7 @@ export const adminTriggerJob = write({
   access: 'admin',
   auditAction: 'ADMIN_JOB_TRIGGERED',
   description:
-    'Request a one-off run of a job web can trigger. judge-sessions, sweep-retention and evaluate-alerts need step-up approval.',
+    'Request a one-off run of a job. sweep-retention permanently deletes transcripts, judge-sessions sends transcripts to a paid model, evaluate-alerts and send-report-digest send messages to the alert channels: those four need step-up approval.',
   idempotent: false,
   input: z.strictObject({ ...confirmFields, job: jobName }),
   name: 'admin_trigger_job',

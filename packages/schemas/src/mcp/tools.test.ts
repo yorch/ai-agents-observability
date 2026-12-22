@@ -528,6 +528,7 @@ describe('scopesFor / tierFor', () => {
     expect([...SENSITIVE_JOBS].sort()).toEqual([
       'evaluate-alerts',
       'judge-sessions',
+      'send-report-digest',
       'sweep-retention',
     ]);
     expect(isSensitiveJob('evaluate-alerts')).toBe(true);

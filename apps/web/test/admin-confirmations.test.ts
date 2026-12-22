@@ -64,6 +64,23 @@ describe('job settings confirmation', () => {
     expect(result).toMatchObject({ confirm: { value: 'false:5:0' } });
     expect(updateJobConfigDomain).not.toHaveBeenCalled();
   });
+  it('asks before the weekly digest is switched on, and says that it sends', async () => {
+    const enable = {
+      ...disable,
+      enabled: 'on',
+      expected: 'false:1:0',
+      jobName: 'send-report-digest',
+    };
+    const asked = await updateJobConfig(form(enable));
+    expect(asked).toMatchObject({ confirm: { value: 'true:1:0' }, ok: false });
+    expect(asked).toMatchObject({ error: expect.stringContaining('every enabled alert channel') });
+    expect(updateJobConfigDomain).not.toHaveBeenCalled();
+    // Switching it off, or moving the time of a digest that is on, sends nothing new.
+    await updateJobConfig(form({ ...disable, jobName: 'send-report-digest' }));
+    await updateJobConfig(form({ ...enable, expected: 'true:2:0' }));
+    expect(updateJobConfigDomain).toHaveBeenCalledTimes(2);
+  });
+
 
   it('does not ask about a harmless job or an unchanged row', async () => {
     await updateJobConfig(form({ ...disable, jobName: 'refresh-caggs' }));
