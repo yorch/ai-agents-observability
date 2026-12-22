@@ -5,7 +5,7 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
 import { readTranscript } from '../lib/read-transcript';
-import { type JobRunDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRunDb, withJobRun } from './job-run';
 
 // jobRun + $queryRaw come from JobRunDb (the shared job scaffold); this job also
 // reads `session` rows and issues a parameterized UPDATE.
@@ -149,5 +149,6 @@ export async function runBackfillRedaction(
       { candidates, failed, flagged, jobName, scanned, skipped },
       'Redaction-flag backfill complete',
     );
+    return itemOutcome(failed, candidates, 'transcript scans');
   });
 }

@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from './generated/client/client';
 import { buildPoolConfig, type ClientOptions } from './pool-config';
 
 export { isUniqueViolation } from './errors';
+export { expiredTranscriptsSql } from './expired-transcripts';
 export type * from './generated/client/client';
 export * from './generated/client/enums';
 export { getJiraProjectAllowlist, resetJiraProjectAllowlistCache } from './jira-projects';

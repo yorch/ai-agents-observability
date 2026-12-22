@@ -1,12 +1,12 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
-import { Prisma } from '@ai-agents-observability/db';
+import { expiredTranscriptsSql, Prisma } from '@ai-agents-observability/db';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
 import { purgeJudgeRationales } from '../lib/judge-rationales';
 import { deleteObjects } from '../lib/s3';
-import { withJobRun } from './job-run';
+import { itemOutcome, withJobRun } from './job-run';
 
 export { effectiveRetentionDays } from './retention-policy';
 
@@ -36,33 +36,15 @@ export async function runSweepRetention(
 
   const jobName = 'sweep-retention';
   await withJobRun(db, jobName, logger, async () => {
-    // Find sessions whose transcript is older than the OWNER's team effective
-    // retention. Effective days = team override (if set & non-zero) else the
-    // global default; clamped to the org max. `NULLIF(x, 0)` makes 0 mean
-    // "disabled" at BOTH levels: a team retention_days of 0 falls back to the
-    // global default (it must NEVER mean "delete everything"), and when the
-    // resolved value is NULL (global 0 with no override) the row is excluded —
-    // retention is disabled for that session. Note LEAST() ignores NULLs, so the
-    // `IS NOT NULL` guard is required to keep disabled rows from clamping to the
-    // org max. Computed per-row so one query covers every team's policy.
+    // Sessions whose transcript is past the owner's team retention (see expiredTranscriptsSql,
+    // shared with the count the retention page asks an admin to confirm).
     // run-kind-exempt: retention sweep. This deletes stored transcript bytes
     // once they age past the policy window — a storage-lifecycle operation on
-    // the row, not a report about a person. A CI or eval session's transcript
-    // occupies S3 exactly like an interactive one's and must age out the same
-    // way, or non-interactive transcripts would accumulate forever.
+    // the row, not a report about a person.
     const expiredRows = await db.$queryRaw<{ session_id: string; transcript_s3_key: string }[]>(
       Prisma.sql`
         SELECT s.session_id::text AS session_id, s.transcript_s3_key
-        FROM sessions s
-        JOIN users u ON u.id = s.user_id
-        LEFT JOIN teams t ON t.id = u.primary_team_id
-        WHERE s.transcript_s3_key IS NOT NULL
-          AND COALESCE(NULLIF(t.retention_days, 0), NULLIF(${retentionDays}::int, 0)) IS NOT NULL
-          AND s.transcript_uploaded_at <
-            NOW() - (LEAST(
-                       COALESCE(NULLIF(t.retention_days, 0), NULLIF(${retentionDays}::int, 0)),
-                       ${orgMaxRetentionDays}::int
-                     ) * INTERVAL '1 day')
+        ${expiredTranscriptsSql({ defaultDays: retentionDays, maxDays: orgMaxRetentionDays })}
       `,
     );
     const expired = expiredRows.map((r) => ({
@@ -71,6 +53,7 @@ export async function runSweepRetention(
     }));
 
     let purged = 0;
+    let failed = 0;
     const purgedSessionIds: string[] = [];
     for (const session of expired) {
       if (!session.transcriptS3Key) {
@@ -89,6 +72,7 @@ export async function runSweepRetention(
         purged++;
         purgedSessionIds.push(session.sessionId);
       } catch (err) {
+        failed++;
         logger?.warn({ err, sessionId: session.sessionId }, 'Failed to purge transcript');
       }
     }
@@ -107,6 +91,7 @@ export async function runSweepRetention(
     // Sweep orphaned S3 keys: list objects under transcripts/ and check for
     // sessions that no longer exist
     let orphans = 0;
+    let orphanFailures = 0;
     const orphanCutoff = new Date(Date.now() - ORPHAN_MIN_AGE_MS);
     let continuationToken: string | undefined;
     const knownKeys = new Set(expired.map((s) => s.transcriptS3Key).filter(Boolean));
@@ -135,8 +120,9 @@ export async function runSweepRetention(
         const trackedKeys = new Set(rows.map((r) => r.transcriptS3Key));
 
         const orphanKeys = keys.filter((key) => !trackedKeys.has(key) && !knownKeys.has(key));
-        const failed = await deleteObjects({ bucket, client: s3 }, orphanKeys, logger);
-        orphans += orphanKeys.length - failed.size;
+        const notDeleted = await deleteObjects({ bucket, client: s3 }, orphanKeys, logger);
+        orphans += orphanKeys.length - notDeleted.size;
+        orphanFailures += notDeleted.size;
       }
 
       continuationToken = list.NextContinuationToken;
@@ -154,6 +140,7 @@ export async function runSweepRetention(
       },
       'Retention sweep complete',
     );
+    return itemOutcome(failed + orphanFailures, expired.length + orphanFailures, 'transcripts');
   });
 }
 

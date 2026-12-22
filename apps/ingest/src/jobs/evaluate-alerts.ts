@@ -51,7 +51,7 @@ import { dispatchAlert } from '../lib/notify/channel';
 import type { EmailConfig } from '../lib/notify/email';
 import { buildAlertPayload } from '../lib/notify/payload';
 import { type AlertEvaluation, applyAlertTransition } from './alert-transition';
-import { type JobRunDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRunDb, withJobRun } from './job-run';
 
 type AlertsDb = Pick<
   PrismaClient,
@@ -631,7 +631,7 @@ export async function evalMcpTokenReuse(db: AlertsDb, params: unknown): Promise<
 }
 
 // MCP step-up denied burst: reads ONLY audit_log (+ users for the login) and, for the
-// cursor, the last successful `evaluate-alerts` job_runs row. Fires when ANY user has
+// cursor, the last completed `evaluate-alerts` job_runs row. Fires when ANY user has
 // at least `threshold` MCP_STEPUP_DENIED rows inside ANY sliding `windowMinutes` window.
 //
 // The job that runs this (evaluate-alerts) is a DAILY job, so counting only "the last
@@ -676,7 +676,8 @@ export async function evalMcpStepupDeniedBurst(
   const lastSuccess = await db.jobRun.findFirst({
     orderBy: { startedAt: 'desc' },
     select: { startedAt: true },
-    where: { jobName: 'evaluate-alerts', status: 'success' },
+    // A partly failed run still evaluated, so it moves the cursor like a successful one.
+    where: { jobName: 'evaluate-alerts', status: { in: ['success', 'partial'] } },
   });
   const cursorMs = lastSuccess ? lastSuccess.startedAt.getTime() : now - lookbackHours * 3_600_000;
   // `since`: only windows whose current row is newer than this are judged.
@@ -794,6 +795,8 @@ export async function runEvaluateAlerts(
     const channels = await db.alertChannelConfig.findMany({ where: { enabled: true } });
     let fired = 0;
     let resolved = 0;
+    let ruleFailures = 0;
+    let deliveryFailures = 0;
     const now = Date.now();
     for (const rule of rules) {
       try {
@@ -815,15 +818,23 @@ export async function runEvaluateAlerts(
               { details: evaluation.details, firedAt: new Date(), severity: evaluation.severity },
               appBaseUrl,
             );
-            await dispatchAlert(db, channels, payload, { emailConfig, logger });
+            const sent = await dispatchAlert(db, channels, payload, { emailConfig, logger });
+            deliveryFailures += sent.failed;
           }
         } else if (outcome === 'resolved') {
           resolved++;
         }
       } catch (err) {
+        ruleFailures++;
         logger?.warn({ err, ruleId: rule.id }, 'Alert rule evaluation failed');
       }
     }
     logger?.info({ fired, jobName, resolved, rules: rules.length }, 'Alert evaluation complete');
+    const rulesOutcome = itemOutcome(ruleFailures, rules.length, 'alert rules');
+    if (deliveryFailures === 0) {
+      return rulesOutcome;
+    }
+    const delivery = `${deliveryFailures} notification(s) could not be delivered. See Recent delivery failures on Admin > Alerts.`;
+    return { partial: rulesOutcome ? `${rulesOutcome.partial} ${delivery}` : delivery };
   });
 }

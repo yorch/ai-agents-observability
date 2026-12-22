@@ -23,8 +23,28 @@ const LOCK_TIMEOUT_MS = 24 * 3_600_000;
 const LOCK_MAX_WAIT_MS = 30_000;
 
 /**
+ * What a job returns when it ran to the end but part of its work failed. The run is recorded as
+ * `partial` with this text, so it does not read as a success on /admin/jobs.
+ */
+export type JobOutcome = { partial: string };
+
+/**
+ * The outcome of a run over `total` items of which `failed` failed. Every item failing is an
+ * error (thrown); some of them is a partly failed run.
+ */
+export function itemOutcome(failed: number, total: number, items: string): JobOutcome | undefined {
+  if (failed === 0) {
+    return undefined;
+  }
+  if (failed >= total) {
+    throw new Error(`All ${total} ${items} failed. Check the ingest logs.`);
+  }
+  return { partial: `${failed} of ${total} ${items} failed. Check the ingest logs.` };
+}
+
+/**
  * Standard job scaffold: pg advisory lock (skip if another run holds it), a JobRun row for
- * observability, success/error status updates. Every job runs through this.
+ * observability, success/partial/error status updates. Every job runs through this.
  *
  * The lock is transaction-scoped and held by one otherwise idle transaction for as long as the
  * job runs. A session-level lock cannot work through a pool: the unlock may reach another
@@ -37,7 +57,7 @@ export async function withJobRun(
   db: JobRunDb,
   jobName: string,
   logger: Logger | undefined,
-  fn: () => Promise<void>,
+  fn: () => Promise<JobOutcome | undefined> | Promise<void>,
 ): Promise<void> {
   let acquired = false;
   try {
@@ -68,7 +88,7 @@ async function recordRun(
   db: JobRunDb,
   jobName: string,
   logger: Logger | undefined,
-  fn: () => Promise<void>,
+  fn: () => Promise<JobOutcome | undefined> | Promise<void>,
 ): Promise<void> {
   let jobRunId: bigint | undefined;
   try {
@@ -77,10 +97,13 @@ async function recordRun(
     });
     jobRunId = jobRun.id;
 
-    await fn();
+    const outcome = await fn();
 
     await db.jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
+      data: {
+        finishedAt: new Date(),
+        ...(outcome ? { errorText: outcome.partial, status: 'partial' } : { status: 'success' }),
+      },
       where: { id: jobRunId },
     });
   } catch (err) {

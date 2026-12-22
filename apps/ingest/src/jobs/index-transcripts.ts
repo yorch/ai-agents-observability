@@ -5,7 +5,7 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
 import { readTranscript } from '../lib/read-transcript';
-import { type JobRunDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRunDb, withJobRun } from './job-run';
 
 type SessionRow = { session_id: string; transcript_s3_key: string; uploaded_at: string | null };
 
@@ -95,6 +95,7 @@ export async function runIndexTranscripts(
       }
     }
     logger?.info({ failed, indexed, jobName, total }, 'Transcript indexing complete');
+    return itemOutcome(failed, total, 'transcripts');
   });
 }
 

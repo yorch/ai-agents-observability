@@ -29,7 +29,8 @@ export async function runSendReportDigest(
     const last = await db.jobRun.findFirst({
       orderBy: { startedAt: 'desc' },
       select: { startedAt: true },
-      where: { jobName, status: 'success' },
+      // A partly failed digest reached some channels, so it counts as sent.
+      where: { jobName, status: { in: ['success', 'partial'] } },
     });
     if (last && Date.now() - last.startedAt.getTime() < MIN_GAP_MS) {
       return;
@@ -54,6 +55,22 @@ export async function runSendReportDigest(
       url: `${appBaseUrl}/org/report?range=7`,
     };
     const channels = await db.alertChannelConfig.findMany({ where: { enabled: true } });
-    await dispatchAlert(db, channels as ChannelConfigRow[], payload, { emailConfig, logger });
+    const { failed, sent } = await dispatchAlert(db, channels as ChannelConfigRow[], payload, {
+      emailConfig,
+      logger,
+    });
+    const reason = 'See Recent delivery failures on Admin > Alerts.';
+    if (sent === 0 && channels.length === 0) {
+      throw new Error('No notification channel is enabled. Add one in Admin > Alerts.');
+    }
+    if (sent === 0) {
+      throw new Error(`The digest was not delivered to any channel. ${reason}`);
+    }
+    if (failed > 0) {
+      return {
+        partial: `The digest did not reach ${failed} of ${channels.length} channels. ${reason}`,
+      };
+    }
+    return undefined;
   });
 }

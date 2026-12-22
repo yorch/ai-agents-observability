@@ -5,6 +5,7 @@ const sent = vi.hoisted(() => [] as { description: string }[]);
 vi.mock('../src/lib/notify/channel', () => ({
   dispatchAlert: async (_db: unknown, _channels: unknown, payload: { description: string }) => {
     sent.push(payload);
+    return { failed: 0, sent: 1 };
   },
 }));
 

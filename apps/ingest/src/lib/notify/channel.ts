@@ -65,13 +65,15 @@ async function deliverOnce(
  * per channel (exponential backoff) and a delivery-log row per channel. NEVER
  * throws — a bad webhook URL or SMTP error must not block the evaluation job
  * (P9-001). Persistent failures surface via alert_delivery_log in the admin UI.
+ * Returns how many channels got it and how many did not.
  */
 export async function dispatchAlert(
   db: DeliveryLogDb,
   channels: ChannelConfigRow[],
   payload: AlertPayload,
   opts: DispatchOptions = {},
-): Promise<void> {
+): Promise<{ failed: number; sent: number }> {
+  const result = { failed: 0, sent: 0 };
   const {
     emailConfig,
     guard,
@@ -101,6 +103,7 @@ export async function dispatchAlert(
         }
       }
     }
+    result[success ? 'sent' : 'failed']++;
     if (!success) {
       logger?.warn({ channelType: ch.channelType, error: lastError }, 'alert delivery failed');
     }
@@ -115,4 +118,5 @@ export async function dispatchAlert(
       })
       .catch(() => {});
   }
+  return result;
 }

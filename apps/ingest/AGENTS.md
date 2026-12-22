@@ -266,7 +266,10 @@ deliberately absent from `CONFIGURABLE_JOBS`.
 **Wrap new jobs in `withJobRun()`** (`src/jobs/job-run.ts`). It takes
 `pg_try_advisory_xact_lock(hashtext('job:<name>'))` in a transaction that stays open on its
 own connection until the job ends, skips the run with a warning if it can't get the lock,
-and records the `job_runs` row. Never take a session-level `pg_try_advisory_lock` through
+and records the `job_runs` row: `success`, `error`, or `partial` when the job returns
+`itemOutcome(failed, total, items)` because some of its items failed. A job asked to run that
+is not configured records an `error` naming the settings (`cannotRun` in `scheduler.ts`).
+Readers of "the last run that did its work" must accept `partial` too. Never take a session-level `pg_try_advisory_lock` through
 the pool: the unlock can reach another connection and leave the job locked out. A job's own
 work goes through the normal client, not the lock's transaction. The stack is
 single-instance today; the locking is what keeps that from being an assumption.
@@ -401,7 +404,7 @@ that is working as built.
 
 **`mcp_stepup_denied_burst` reads from a cursor, not a fixed lookback.** `evaluate-alerts`
 is daily, so a 24 h lookback leaves gaps and loses a day on a skipped run. The evaluator
-reads from the last *successful* `evaluate-alerts` `job_runs.started_at` (max 7 days, 24 h
+reads from the last completed (`success` or `partial`) `evaluate-alerts` `job_runs.started_at` (max 7 days, 24 h
 fallback) minus `windowMinutes`, and judges a window only if its newest row is newer than
 the cursor, so overlap never double-fires. Its SQL is covered by
 `test/mcp-stepup-denied-burst.db.test.ts` (`bun run --cwd apps/ingest test:db`).

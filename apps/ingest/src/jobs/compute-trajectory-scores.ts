@@ -13,7 +13,7 @@ import {
 } from '@ai-agents-observability/schemas';
 import type { Logger } from 'pino';
 import { scoreUpserts } from '../lib/scores';
-import { type JobRawDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRawDb, withJobRun } from './job-run';
 
 /**
  * Deterministic trajectory scoring (P13-003).
@@ -141,6 +141,8 @@ export async function processTrajectoryBatch(
   sessions: SessionRow[],
   baselines: Map<string, StepEfficiencyBaseline>,
   logger?: Logger,
+  /** Called once for each session whose scores could not be written. */
+  onFailure?: () => void,
 ): Promise<number> {
   if (sessions.length === 0) {
     return 0;
@@ -285,6 +287,7 @@ export async function processTrajectoryBatch(
       await db.$transaction(statements.map((sql) => db.$executeRaw(sql)));
       written++;
     } catch (err) {
+      onFailure?.();
       logger?.warn({ err, sessionId: s.session_id }, 'Failed to write trajectory scores');
     }
   }
@@ -317,6 +320,8 @@ async function walkSessions(db: DbWithRaw, options: WalkOptions, logger?: Logger
     let cursorTs = new Date(0);
     let cursorId = NIL_UUID;
     let totalWritten = 0;
+    let candidates = 0;
+    let failed = 0;
     let batches = 0;
     for (;;) {
       // run-kind-exempt: candidate walk for the per-session trajectory scorer
@@ -336,7 +341,8 @@ async function walkSessions(db: DbWithRaw, options: WalkOptions, logger?: Logger
         break;
       }
 
-      totalWritten += await processTrajectoryBatch(db, sessions, baselines, logger);
+      candidates += sessions.length;
+      totalWritten += await processTrajectoryBatch(db, sessions, baselines, logger, () => failed++);
       batches++;
 
       // Advance past the batch even if some of its sessions failed to score:
@@ -351,6 +357,7 @@ async function walkSessions(db: DbWithRaw, options: WalkOptions, logger?: Logger
     }
 
     logger?.info({ batches, jobName, scored: totalWritten }, 'Trajectory scoring complete');
+    return itemOutcome(failed, candidates, 'sessions');
   });
 }
 

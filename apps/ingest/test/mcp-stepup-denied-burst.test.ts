@@ -69,7 +69,7 @@ describe('evalMcpStepupDeniedBurst', () => {
     const a = dbReturning([row()], new Date('2026-12-07T01:00:00Z'));
     await evalMcpStepupDeniedBurst(a.db, {}, now);
     expect((a.findFirst.mock.calls as unknown[][])[0]?.[0]).toMatchObject({
-      where: { jobName: 'evaluate-alerts', status: 'success' },
+      where: { jobName: 'evaluate-alerts', status: { in: ['success', 'partial'] } },
     });
     expect(dates((a.$queryRaw.mock.calls[0] as unknown as [{ values: unknown[] }])[0])).toEqual([
       '2026-12-07T00:45:00.000Z',

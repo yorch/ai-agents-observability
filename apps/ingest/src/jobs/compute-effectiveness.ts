@@ -8,7 +8,7 @@ import type { Logger } from 'pino';
 
 import { aggregateResponseLatency } from '../lib/response-latency';
 import { scoreUpserts } from '../lib/scores';
-import { type JobRawDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRawDb, withJobRun } from './job-run';
 
 type DbWithRaw = JobRawDb;
 
@@ -210,6 +210,7 @@ export async function runComputeEffectiveness(db: DbWithRaw, logger?: Logger): P
     }
 
     logger?.info({ jobName, total, updated }, 'Effectiveness computation complete');
+    return itemOutcome(total - updated, total, 'sessions');
   });
 }
 
