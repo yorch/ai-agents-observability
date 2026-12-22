@@ -85,6 +85,24 @@ export function refreshSession(): Promise<boolean> {
   return inFlight;
 }
 
+// How long sign-out waits for a refresh that hangs.
+const SIGN_OUT_WAIT_MS = 5_000;
+
+/**
+ * Signs out, after any refresh in flight has settled: its response would otherwise put a signed-in
+ * cookie back. False when the server refused or could not be reached, so the session is still on.
+ */
+export async function signOut(): Promise<boolean> {
+  if (inFlight) {
+    await Promise.race([inFlight, new Promise((resolve) => setTimeout(resolve, SIGN_OUT_WAIT_MS))]);
+  }
+  try {
+    return (await fetch('/api/auth/logout', { method: 'POST' })).ok;
+  } catch {
+    return false;
+  }
+}
+
 export function SessionRefresher() {
   const lastRefresh = useRef(0);
 

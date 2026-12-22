@@ -125,7 +125,7 @@ web:
   # INGEST_URL defaults to the in-cluster ingest service. With mcp.enabled,
   # MCP_PUBLIC_URL and APP_BASE_URL default to mcp.publicUrl and mcp.webPublicUrl.
   env: {}
-  # APP_BASE_URL: https://observability.example.com  # required for production OAuth
+  # APP_BASE_URL: https://observability.example.com  # required for production OAuth, and over plain HTTP when a proxy rewrites Host
   # TRUSTED_PROXY_COUNT: "1"  # proxies in front of web; unset ignores X-Forwarded-For
   # NEXT_PUBLIC_JIRA_BASE_URL: https://your-org.atlassian.net
 

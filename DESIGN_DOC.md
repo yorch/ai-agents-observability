@@ -771,6 +771,7 @@ Every failure mode of the read — missing, truncated, locked or malformed trans
 | `backfill-session-ends` | operator-triggered via `/admin/jobs` | Moves `sessions.ended_at` to the last `Stop`/`SessionEnd` for sessions stored while ingest kept the first one |
 | `backfill-redaction` | operator-triggered via `/admin/jobs` | Backfills `sessions.redaction_flags` for transcripts archived before the column existed, by scanning stored (already-redacted) transcript text for `[REDACTED:<class>]` markers; drains the whole backlog in one run via a keyset walk (memory-bounded per page) |
 | `reprice-events` / `reprice-events-apply` | operator-triggered via `/admin/jobs` | Recomputes historical `events.cost_usd` from the stored token counts against the **current** price tables, then the `sessions` / `pr_rollups` totals and the two cost continuous aggregates that derive from it. Two names, one job: the bare name only reports what would change, `-apply` writes. Repricing is all-or-nothing — a windowed run would leave sessions straddling the boundary summed from a mix of old and new rates |
+| `repair-claude-usage` / `repair-claude-usage-apply` | operator-triggered via `/admin/jobs` | Corrects Claude Code sessions stored while the hook billed every transcript line instead of every API message, from the archived transcript. The bare name reports, `-apply` writes: [runbook](docs/runbooks/repair-claude-usage.md) |
 
 ### 6.6 Identity Trust Model
 
@@ -784,7 +785,7 @@ The provider decides what the four rates mean. Anthropic reports four disjoint t
 
 A model absent from its agent's table bills `$0` and increments `unknown_model_events_total`; the `unknown_model_surge` alert names the offending models, and `/admin/price-tables` lists them with their traffic — that, not a guess, is the signal to extend the table.
 
-Correcting a table only affects events ingested *after* the fix; `cost_usd` is written once. The operator-triggered `reprice-events` job recomputes history from the stored token counts (§6.5), and is the only supported way to do so — hand-written UPDATEs leave the session totals, PR rollups and continuous aggregates disagreeing with the events they summarize.
+Correcting a table only affects events ingested *after* the fix; `cost_usd` is written once. The operator-triggered `reprice-events` job recomputes history from the stored token counts (§6.5), and is the only supported way to do so — hand-written UPDATEs leave the session totals, PR rollups and continuous aggregates disagreeing with the events they summarize. It trusts the stored counts; if those are wrong, as in Claude Code history from hooks up to 3.3.0, see [the usage repair runbook](docs/runbooks/repair-claude-usage.md).
 
 (Alternative considered: pull billed amounts from Anthropic's admin API. Adds a dependency; scaffolded behind a flag in P8, see §13 Q4.)
 

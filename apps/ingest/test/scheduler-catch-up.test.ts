@@ -17,6 +17,9 @@ function start(
     $executeRaw: vi.fn(async () => 0),
     // No lock: every dispatched job returns at once.
     $queryRaw: vi.fn(async () => [{ pg_try_advisory_lock: false }]),
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+      fn({ $queryRaw: async () => [{ locked: false }] }),
+    ),
     jobConfig: {
       findMany: vi.fn(async () =>
         jobs.map((j) => ({
@@ -39,7 +42,12 @@ function start(
     info.mock.calls
       .filter(([, msg]) => msg === 'Scheduler: firing scheduled jobs')
       .map(([fields]) => (fields as { jobNames: string[] }).jobNames);
-  return { fired, groupBy, scheduler };
+  const completed = (name: string) =>
+    info.mock.calls.filter(
+      ([fields, msg]) =>
+        msg === 'Scheduler: job completed' && (fields as { jobName: string }).jobName === name,
+    ).length;
+  return { completed, fired, groupBy, scheduler };
 }
 
 describe('scheduled runs', () => {
@@ -113,6 +121,40 @@ describe('scheduled runs', () => {
     expect(await scheduler.stop(1000)).toBe(true);
     await tick(5);
     expect(fired()).toEqual([]);
+  });
+});
+
+describe('fixed-interval jobs', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date('2026-06-10T09:30:00Z') });
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  const tick = (minutes = 1) => vi.advanceTimersByTimeAsync(minutes * 60_000);
+
+  it('runs a job that came due while restarts kept resetting the clock', async () => {
+    const { completed } = start([], { 'run-deletions': new Date('2026-06-10T03:30:00Z') });
+    await tick();
+    expect(completed('run-deletions')).toBe(1);
+  });
+
+  it('does not run one again after a restart until its interval has passed', async () => {
+    const { completed } = start([], { 'run-deletions': new Date('2026-06-10T09:00:00Z') });
+    await tick(5 * 60);
+    expect(completed('run-deletions')).toBe(0);
+    await tick(31);
+    expect(completed('run-deletions')).toBe(1);
+  });
+
+  it('keeps the interval for a job that never writes a run row', async () => {
+    const { completed } = start([]);
+    await tick(30);
+    expect(completed('sweep-stale-hosts')).toBe(1);
+    await tick(31);
+    expect(completed('sweep-stale-hosts')).toBe(2);
   });
 });
 

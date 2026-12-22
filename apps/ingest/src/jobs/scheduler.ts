@@ -23,6 +23,7 @@ import { type JudgeRunConfig, runJudgeSessions } from './judge-sessions';
 import { runLinkTurnEvents } from './link-turn-events';
 import { type BillingSource, NullBillingSource, runReconcileCost } from './reconcile-cost';
 import { runRefreshCaggs } from './refresh-caggs';
+import { runRepairClaudeUsage } from './repair-claude-usage';
 import { runRepriceEvents } from './reprice-events';
 import { runDeletions } from './run-deletions';
 import { runSendReportDigest } from './send-report-digest';
@@ -83,7 +84,7 @@ export type SchedulerHandle = {
 // The two reprice-events names are one job behind a safety interlock: the bare
 // name only reports, `-apply` writes. The trigger endpoint takes no body, so a
 // flag would have had nowhere to live — and repricing history by default is not
-// a mistake worth making available.
+// a mistake worth making available. repair-claude-usage is split the same way.
 const ALL_KNOWN_JOBS = new Set<string>([
   'sync-teams',
   'sync-jira',
@@ -96,6 +97,8 @@ const ALL_KNOWN_JOBS = new Set<string>([
   'backfill-session-ends',
   'reprice-events',
   'reprice-events-apply',
+  'repair-claude-usage',
+  'repair-claude-usage-apply',
   ...CONFIGURABLE_JOBS,
 ]);
 
@@ -353,10 +356,26 @@ export async function triggerJob(
         logger,
       });
       break;
+    // Operator-triggered repair of Claude Code history billed once per transcript line.
+    // Report and `-apply`, like the reprice pair above.
+    case 'repair-claude-usage':
+    case 'repair-claude-usage-apply':
+      if (!priceTables) {
+        logger?.warn({ jobName }, 'repair-claude-usage: skipped, no price-table registry wired');
+        break;
+      }
+      await runRepairClaudeUsage(db, s3, bucket, priceTables, {
+        apply: jobName === 'repair-claude-usage-apply',
+        logger,
+      });
+      break;
     default:
       logger?.warn({ jobName }, 'triggerJob: unknown job name');
   }
 }
+
+/** How often the scheduler looks for due jobs. */
+const TICK_MS = 60_000;
 
 export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
   const { db, logger } = deps;
@@ -423,13 +442,72 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
     }
   })();
 
+  // ── Fixed-cadence jobs (not configurable via UI) ─────────────────────────────
+
+  // Guards re-entrant invocations: if the previous run is still in-flight when
+  // the next interval fires, we skip rather than overlap.
+  function guarded(fn: () => Promise<void>, name: string): () => void {
+    let running = false;
+    return () => {
+      if (running) {
+        logger?.warn({ jobName: name }, 'Scheduler: skipping re-entrant job invocation');
+        return;
+      }
+      running = true;
+      const start = Date.now();
+      const run = fn()
+        .then(() => {
+          logger?.info(
+            { duration_ms: Date.now() - start, jobName: name },
+            'Scheduler: job completed',
+          );
+        })
+        .catch((err) => logger?.error({ err }, `Unhandled error in ${name} job`))
+        .finally(() => {
+          running = false;
+          inFlight.delete(run);
+        });
+      inFlight.add(run);
+    };
+  }
+
+  // Due by the last recorded start, not by a timer: a timer starts again at every boot, so a
+  // service restarted more often than the interval would never run the job at all.
+  const HOUR_MS = 3_600_000;
+  const fixedJobs: { everyMs: number; lastFired: number; name: string; run: () => void }[] = [];
+  function fixed(name: string, everyMs: number): void {
+    const run = guarded(() => triggerJob(deps, name), name);
+    fixedJobs.push({ everyMs, lastFired: 0, name, run });
+  }
+
+  fixed('sync-teams', HOUR_MS);
+  fixed('sweep-abandoned', HOUR_MS / 6);
+  fixed('sweep-scratch', HOUR_MS);
+  // Stale-host detection (diagnostic): hourly sweep for hosts that went silent.
+  fixed('sweep-stale-hosts', HOUR_MS);
+  // GDPR deletion (high-priority, fixed cadence).
+  fixed('run-deletions', 6 * HOUR_MS);
+  fixed('sweep-auth-tokens', 6 * HOUR_MS);
+
+  // Jira issue-metadata sync — gated on Jira credentials. The job itself skips issues with
+  // a fresh (<6h) snapshot, so running it again is idempotent.
+  if (deps.jiraConfig) {
+    fixed('sync-jira', 6 * HOUR_MS);
+  }
+
+  // Cost reconciliation (P8-006) — gated, disabled by default. Always reconciles the
+  // previous calendar month, so a daily run is idempotent.
+  if (deps.billingReconciliationEnabled) {
+    fixed('reconcile-cost', 24 * HOUR_MS);
+  }
+
   // The due time each configurable job was last fired for. `job_runs` is what survives a
   // restart; this covers a job whose row is not written yet, or never is (one that skips
   // itself because it is not configured).
   const firedFor = new Map<string, number>();
 
   // ── DB-driven configurable nightly jobs — polled every 60 s ─────────────────
-  every(60_000, () => {
+  every(TICK_MS, () => {
     void (async () => {
       const now = new Date();
 
@@ -441,8 +519,8 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
         runRequestedAt: Date | null;
         updatedAt: Date;
       }>;
-      // Latest start per enabled job, or null when it could not be read: then nothing is
-      // fired on schedule this tick, since a missed run is caught up on the next one.
+      // Latest start per job, or null when it could not be read: then nothing is fired on
+      // schedule this tick, since a missed run is caught up on the next one.
       let lastStart: Map<string, Date | null> | null = null;
 
       try {
@@ -451,22 +529,38 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
         logger?.error({ err }, 'Scheduler: failed to fetch job_config');
         return;
       }
-      const enabledJobs = configs.filter((c) => c.enabled).map((c) => c.jobName);
-      if (enabledJobs.length > 0) {
-        try {
-          const runs = await db.jobRun.groupBy({
-            _max: { startedAt: true },
-            by: ['jobName'],
-            where: { jobName: { in: enabledJobs } },
-          });
-          lastStart = new Map(runs.map((r) => [r.jobName, r._max.startedAt]));
-        } catch (err) {
-          logger?.error({ err }, 'Scheduler: failed to read job history');
-        }
+      const jobNames = configs.filter((c) => c.enabled).map((c) => c.jobName);
+      jobNames.push(...fixedJobs.map((j) => j.name));
+      try {
+        const runs = await db.jobRun.groupBy({
+          _max: { startedAt: true },
+          by: ['jobName'],
+          where: {
+            jobName: { in: jobNames },
+            // No cadence is longer than a day; older rows only make this slower.
+            startedAt: { gte: new Date(now.getTime() - 25 * 3_600_000) },
+          },
+        });
+        lastStart = new Map(runs.map((r) => [r.jobName, r._max.startedAt]));
+      } catch (err) {
+        logger?.error({ err }, 'Scheduler: failed to read job history');
       }
       if (stopping) {
         return;
       }
+      if (lastStart) {
+        for (const job of fixedJobs) {
+          // The later of the recorded start and ours: a job that skips itself, or that keeps
+          // no history (sweep-scratch), writes no row.
+          const last = Math.max(lastStart.get(job.name)?.getTime() ?? 0, job.lastFired);
+          // Half a tick of slack, so a start recorded just after its tick does not cost a minute.
+          if (now.getTime() - last >= job.everyMs - TICK_MS / 2) {
+            job.lastFired = now.getTime();
+            job.run();
+          }
+        }
+      }
+
       const dueJobs: { due: Date; jobName: string }[] = [];
 
       // Batch-fetch the most recent run for all pending manual triggers in one query.
@@ -582,87 +676,6 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
       }
     })();
   });
-
-  // ── Fixed-cadence sub-hourly jobs (not yet configurable via UI) ──────────────
-
-  // Guards re-entrant invocations: if the previous run is still in-flight when
-  // the next interval fires, we skip rather than overlap.
-  function guarded(fn: () => Promise<void>, name: string): () => void {
-    let running = false;
-    return () => {
-      if (running) {
-        logger?.warn({ jobName: name }, 'Scheduler: skipping re-entrant job invocation');
-        return;
-      }
-      running = true;
-      const start = Date.now();
-      const run = fn()
-        .then(() => {
-          logger?.info(
-            { duration_ms: Date.now() - start, jobName: name },
-            'Scheduler: job completed',
-          );
-        })
-        .catch((err) => logger?.error({ err }, `Unhandled error in ${name} job`))
-        .finally(() => {
-          running = false;
-          inFlight.delete(run);
-        });
-      inFlight.add(run);
-    };
-  }
-
-  every(
-    60 * 60 * 1_000,
-    guarded(() => triggerJob(deps, 'sync-teams'), 'sync-teams'),
-  );
-
-  every(
-    10 * 60 * 1_000,
-    guarded(() => runSweepAbandoned(db, logger), 'sweep-abandoned'),
-  );
-
-  every(
-    60 * 60 * 1_000,
-    guarded(async () => {
-      await runSweepScratch(logger);
-    }, 'sweep-scratch'),
-  );
-
-  // Stale-host detection (diagnostic): hourly sweep for hosts that went silent.
-  every(
-    60 * 60 * 1_000,
-    guarded(() => runSweepStaleHosts(db, logger), 'sweep-stale-hosts'),
-  );
-
-  // Every 6 h: GDPR deletion (high-priority, fixed cadence).
-  every(
-    6 * 60 * 60 * 1_000,
-    guarded(() => triggerJob(deps, 'run-deletions'), 'run-deletions'),
-  );
-
-  every(
-    6 * 60 * 60 * 1_000,
-    guarded(() => triggerJob(deps, 'sweep-auth-tokens'), 'sweep-auth-tokens'),
-  );
-
-  // Jira issue-metadata sync — gated on Jira credentials. Every 6h; the job
-  // itself skips issues with a fresh (<6h) snapshot, so the tick is idempotent.
-  if (deps.jiraConfig) {
-    every(
-      6 * 60 * 60 * 1_000,
-      guarded(() => triggerJob(deps, 'sync-jira'), 'sync-jira'),
-    );
-  }
-
-  // Cost reconciliation (P8-006) — gated, disabled by default. Daily timer but
-  // always reconciles the previous calendar month, so a daily tick is idempotent.
-  if (deps.billingReconciliationEnabled) {
-    every(
-      24 * 60 * 60 * 1_000,
-      guarded(() => triggerJob(deps, 'reconcile-cost'), 'reconcile-cost'),
-    );
-  }
 
   logger?.info(
     {

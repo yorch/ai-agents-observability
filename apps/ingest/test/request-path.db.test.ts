@@ -117,6 +117,27 @@ describe.skipIf(!RUN_DB_TESTS)('ingest request path (against a real Timescale)',
     await db.$disconnect();
   });
 
+  it('adds to the session exactly the events it stored', async () => {
+    const llm = {
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      cost_usd: 0,
+      input_tokens: 1000,
+      model: 'claude-sonnet-4-6',
+      output_tokens: 0,
+    };
+    const turn = event({ event_type: 'Stop', llm });
+    const { body } = await post(ALICE, [turn, turn]);
+    expect(body).toMatchObject({ accepted: 1, deduped: 1 });
+    expect(Number((await row(sid))?.totalInputTokens)).toBe(1000);
+
+    const later = { ...turn, ts: new Date(Date.now() + 1000).toISOString() };
+    await post(ALICE, [turn, later]);
+    const [stored] = await db.$queryRaw<{ n: bigint }[]>`
+      SELECT SUM(input_tokens) AS n FROM events WHERE session_id = ${sid}::uuid`;
+    expect(Number((await row(sid))?.totalInputTokens)).toBe(Number(stored?.n));
+  });
+
   describe('session ownership', () => {
     const run = (extra: Record<string, unknown> = {}) =>
       event({

@@ -56,7 +56,7 @@ vi.mock('@/lib/prisma', () => ({
 // Rate limiting is not what this file tests — keep it permissive so a 401 here
 // always means "credentials rejected", never "throttled".
 vi.mock('@/lib/login-rate-limit', () => ({
-  beginLoginAttempt: () => ({ abandoned: vi.fn(), succeeded: vi.fn() }),
+  beginLoginAttempt: () => ({ abandoned: vi.fn(), finished: vi.fn(), succeeded: vi.fn() }),
 }));
 
 vi.mock('@/lib/request-context', () => ({ getRequestId: () => mocks.requestId }));

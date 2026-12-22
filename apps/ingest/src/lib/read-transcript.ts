@@ -19,8 +19,7 @@ const gunzipAsync = promisify(gunzip);
 
 /**
  * Downloads one stored transcript and yields its lines through the shared parser, in order.
- * Null when the object has no body, is too large or cannot be decompressed; a failed request
- * throws.
+ * Null and errors as in {@link readTranscriptLines}.
  */
 export async function readTranscript(
   s3: S3Client,
@@ -28,6 +27,23 @@ export async function readTranscript(
   key: string,
   logger?: Logger,
 ): Promise<Iterable<ParsedLine> | null> {
+  const lines = await readTranscriptLines(s3, bucket, key, logger);
+  return lines && parseLines(lines);
+}
+
+/**
+ * The stored lines as text. For content use {@link readTranscript}; this is for a caller that
+ * needs ids the shared parser does not model.
+ *
+ * Null when the object has no body, is too large or cannot be decompressed; a failed request
+ * throws.
+ */
+export async function readTranscriptLines(
+  s3: S3Client,
+  bucket: string,
+  key: string,
+  logger?: Logger,
+): Promise<Iterable<string> | null> {
   const obj = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   if (!obj.Body) {
     return null;
@@ -49,20 +65,23 @@ export async function readTranscript(
       return null;
     }
   }
-  return parseLines(bytes);
+  return splitLines(bytes);
 }
 
-function* parseLines(bytes: Buffer): Generator<ParsedLine> {
-  const parser = createTranscriptParser();
+function* splitLines(bytes: Buffer): Generator<string> {
   const splitter = createLineSplitter();
   const decoder = new TextDecoder('utf-8');
   for (let at = 0; at < bytes.length; at += DECODE_CHUNK_BYTES) {
     const chunk = decoder.decode(bytes.subarray(at, at + DECODE_CHUNK_BYTES), { stream: true });
-    for (const line of splitter.push(chunk)) {
-      yield* parser.line(line);
-    }
+    yield* splitter.push(chunk);
   }
-  for (const line of [...splitter.push(decoder.decode()), ...splitter.end()]) {
+  yield* splitter.push(decoder.decode());
+  yield* splitter.end();
+}
+
+function* parseLines(lines: Iterable<string>): Generator<ParsedLine> {
+  const parser = createTranscriptParser();
+  for (const line of lines) {
     yield* parser.line(line);
   }
   yield* parser.end();

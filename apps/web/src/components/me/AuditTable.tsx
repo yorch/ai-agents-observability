@@ -22,6 +22,7 @@ const ACTION_LABELS: Record<string, string> = {
   EXPORT_TEAM: 'team export',
   GRANT_APPROVED: 'share approved',
   GRANT_DENIED: 'share refused',
+  GRANT_REQUESTED: 'access requested',
   GRANT_REVOKED: 'share revoked',
   HOOK_TOKEN_ISSUED: 'CLI token issued',
   // P13-009: the LLM-as-judge runner read this transcript. Phrased as an

@@ -71,6 +71,8 @@ These SLOs define the measurable reliability targets for the ai-agents-observabi
 | `backfill-redaction` | Operator-triggered only (`POST /admin/jobs/backfill-redaction/run`) | one trigger drains the whole backlog | Any failure |
 | `reprice-events` | Operator-triggered only, report-only — never writes | < 5 min | Any failure |
 | `reprice-events-apply` | Operator-triggered only, **writes historical cost** | < 30 min | Any failure. A run that fails partway leaves history partly repriced — re-run it rather than leaving it, since `IS DISTINCT FROM` makes the rewrite idempotent. Do not run a report against a table mid-apply: it will describe a half-repriced state |
+| `repair-claude-usage` | Operator-triggered only, report-only. Reads every Claude Code transcript | no target | Any failure |
+| `repair-claude-usage-apply` | Operator-triggered only, **deletes surplus usage rows**. See [the runbook](./runbooks/repair-claude-usage.md) | no target | Any failure. Repaired sessions stay repaired: run it again |
 
 Three more jobs — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` — are one-shot and dispatchable only from in-process operator
