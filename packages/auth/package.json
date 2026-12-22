@@ -19,8 +19,7 @@
     "@ai-agents-observability/db": "workspace:*",
     "@ai-agents-observability/github": "workspace:*",
     "jose": "catalog:",
-    "keytar": "catalog:",
-    "zod": "catalog:"
+    "keytar": "catalog:"
   },
   "devDependencies": {
     "typescript": "catalog:",
