@@ -134,6 +134,9 @@ stack is running.
 just prod-user --email you@example.com --role org-admin
 ```
 
+If you built the images yourself (`just prod-source-up`), run `just prod-source-user` with the same
+arguments, so that your own image is used.
+
 It asks for a password, creates the account and makes it an org admin. Then open the dashboard
 and sign in.
 
@@ -146,9 +149,8 @@ APP_ENV_FILE=.env.production docker compose --env-file .env.production \
   bun run create-password-user.ts --email you@example.com --role org-admin
 ```
 
-If you built the images yourself (`just prod-source-up`), use this form and add
-`-f docker-compose.self-hosted.yml` after `docker-compose.prod.yml`, so that your own image is
-used.
+If you built the images yourself, add `-f docker-compose.self-hosted.yml` after
+`docker-compose.prod.yml`, so that your own image is used.
 
 **From a source checkout** (needs `DATABASE_URL`, which bun reads from `.env`):
 

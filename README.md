@@ -117,6 +117,7 @@ just prod-keys     # generate the Ed25519 and MCP keys (never overwrites)
 just prod-check
 just prod-up       # runs prod-check again before starting
 just prod-user --email you@example.com --role org-admin   # the first account; asks for a password
+# After a source build (just prod-source-up), use prod-source-user instead.
 ```
 
 Open the dashboard over HTTPS (or on `localhost`): browsers do not keep the sign-in cookies for
