@@ -1001,6 +1001,55 @@ describe('roles', () => {
     const e = await ready(ALL);
     const res = await preview(e, 'admin_set_org_role', { role: 'MEMBER', user_id: USER_A });
     expect(code(res)).toBe('forbidden');
+  it.each([
+    [{ kind: 'tier_override', model: 'm-x' }, 'tier: is required with kind tier_override'],
+    [{ kind: 'allowed_models' }, 'models: is required with kind allowed_models'],
+    [
+      { categories: ['fs_read'], kind: 'allowed_models', models: ['m-a'] },
+      'categories: not used with kind allowed_models, which takes models',
+    ],
+    [{ models: ['m-a'] }, 'kind: '],
+    [{ kind: 'nope' }, 'kind: must be tier_override, allowed_models or cheap_categories'],
+    [{ categories: ['file_read'], kind: 'cheap_categories' }, 'fs_read'],
+    [{ kind: 'allowed_models', models: ['m-a', 'two words'] }, 'models: entry 2 is not a model id'],
+    [
+      { kind: 'allowed_models', models: Array.from({ length: 101 }, (_, i) => `m-${i}`) },
+      'models: at most 100 models',
+    ],
+    [{ kind: 'tier_override', model: ' ', tier: null }, 'model: must be a model id'],
+  ])('refuses %j in the preview and says why', async (args, message) => {
+    const e = await ready(T1);
+    const res = await preview(e, 'admin_set_model_policy', { agent_type: 'CLAUDE_CODE', ...args });
+    expect(code(res)).toBe('invalid_input');
+    expect(res.text).toContain(message);
+    expect(res.text).not.toContain('two words');
+    expect(e.h.db.rows('oAuthConfirmation')).toHaveLength(0);
+  });
+
+  it('warns about a model id the price table does not have, and still accepts it', async () => {
+    q.loadModelPrices.mockResolvedValue({ 'm-a': { input_per_mtok: 1, output_per_mtok: 2 } });
+    const e = await ready(T1);
+    const list = await flow(e, 'admin_set_model_policy', {
+      agent_type: 'CLAUDE_CODE',
+      kind: 'allowed_models',
+      models: ['m-a', 'm-typo'],
+    });
+    expect(list.p.will_change).toContain('not in the price table');
+    expect(list.p.diff.find((d) => d.field === 'not_in_price_table')?.after).toEqual({
+      untrusted: true,
+      value: 'm-typo',
+    });
+    expect(list.res.structured).toMatchObject({ status: 'applied' });
+
+    const known = await flow(e, 'admin_set_model_policy', {
+      agent_type: 'CLAUDE_CODE',
+      kind: 'tier_override',
+      model: 'm-a',
+      tier: 'economy',
+    });
+    expect(known.p.will_change).not.toContain('price table');
+  });
+
     expect(e.h.db.rows('oAuthConfirmation')).toHaveLength(0);
     expect(row(e, 'user', (r) => r.id === USER_A).orgRole).toBe('ORG_ADMIN');
   });

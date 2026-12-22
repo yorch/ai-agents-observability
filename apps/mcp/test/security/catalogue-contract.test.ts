@@ -14,6 +14,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { describeTool } from '../../src/server/mcp-server';
 import { TOOL_GROUPS } from '../../src/tools/groups';
 import { registerAllTools, ToolRegistry } from '../../src/tools/registry';
 import { ARGS, NON_SECURITY_FACTS, SECURITY_FACTS } from './fixtures';
@@ -439,5 +440,92 @@ describe('contract snapshots', () => {
   it('scope table: tier and description per scope', async () => {
     const lines = SCOPES.map((s) => `${s} tier=${isStepUpScope(s) ? 2 : 1}`);
     await expect(`${lines.join('\n')}\n`).toMatchFileSnapshot('./__snapshots__/scopes.txt');
+  });
+});
+
+// ── published input schemas ──────────────────────────────────────────────────
+
+describe('published input schemas are ones the major model APIs accept', () => {
+  // A client passes these to its model API unchanged, and one refused tool fails the whole
+  // request. Anthropic's API refuses oneOf, allOf and anyOf at the root; OpenAI's refuses those
+  // plus enum and not, and wants an object. Below the root, only `anyOf` with null is portable.
+  const ROOT_KEYS = new Set([
+    '$schema',
+    'additionalProperties',
+    'description',
+    'properties',
+    'required',
+    'type',
+  ]);
+  const REFUSED = [
+    '$defs',
+    '$dynamicRef',
+    '$ref',
+    'allOf',
+    'definitions',
+    'dependentRequired',
+    'dependentSchemas',
+    'else',
+    'if',
+    'not',
+    'oneOf',
+    'patternProperties',
+    'prefixItems',
+    'propertyNames',
+    'then',
+    'unevaluatedProperties',
+  ];
+  type Json = Record<string, unknown>;
+  const isObject = (v: unknown): v is Json =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
+
+  /** Problems of one property's schema, depth first. */
+  function problems(schema: unknown, path: string): string[] {
+    if (!isObject(schema)) {
+      return [];
+    }
+    const out = REFUSED.filter((k) => k in schema).map((k) => `${path}: ${k}`);
+    if (Array.isArray(schema.type)) {
+      out.push(`${path}: a list of types`);
+    }
+    if (Array.isArray(schema.anyOf)) {
+      const options = schema.anyOf as Json[];
+      if (options.length !== 2 || options.filter((o) => o.type === 'null').length !== 1) {
+        out.push(`${path}: anyOf that is not "or null"`);
+      }
+      if ('type' in schema || 'properties' in schema) {
+        out.push(`${path}: anyOf beside type or properties`);
+      }
+      out.push(...options.flatMap((o, i) => problems(o, `${path}.anyOf[${i}]`)));
+    } else if (!('type' in schema)) {
+      out.push(`${path}: no type`);
+    }
+    for (const [name, child] of Object.entries((schema.properties as Json | undefined) ?? {})) {
+      if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(name)) {
+        out.push(`${path}.${name}: property name`);
+      }
+      out.push(...problems(child, `${path}.${name}`));
+    }
+    out.push(...problems(schema.items, `${path}[]`));
+    out.push(...problems(schema.additionalProperties, `${path}{}`));
+    return out;
+  }
+
+  it.each(names)('%s', async (name) => {
+    const registry = new ToolRegistry();
+    await registerAllTools(registry);
+    const tool = registry.list().find((t) => t.meta.name === name);
+    const published = describeTool(tool as NonNullable<typeof tool>);
+    const schema = published.inputSchema as Json;
+
+    expect(name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(schema.type).toBe('object');
+    expect(isObject(schema.properties)).toBe(true);
+    expect(schema.additionalProperties).toBe(false);
+    expect(Object.keys(schema).filter((k) => !ROOT_KEYS.has(k))).toEqual([]);
+    expect(problems(schema, name)).toEqual([]);
+    for (const [field, value] of Object.entries(schema.properties as Json)) {
+      expect((value as Json).description, `${name}.${field} has no description`).toBeTruthy();
+    }
   });
 });

@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { AGENT_TYPES } from '../../agent-registry';
 import { CONFIGURABLE_JOBS } from '../../jobs';
 import { MODEL_TIERS } from '../../model-policy';
+import { TOOL_CATEGORIES } from '../../tool-category';
 import { read, write } from '../builders';
 import {
   confirmFields,
@@ -199,39 +200,69 @@ export const adminSetModelPolicy = write({
   access: 'admin',
   auditAction: 'MODEL_POLICY_CHANGED',
   description:
-    'Set model policy for an agent: a tier override for one model, the allowed-model list, or the cheap tool categories.',
+    'Set model policy for an agent. kind says which part: tier_override takes model and tier, allowed_models takes models, cheap_categories takes categories. Send only the arguments of that kind.',
   idempotent: true,
-  input: z.discriminatedUnion(
-    'kind',
-    [
-      z.strictObject({
-        ...confirmFields,
-        agent_type: AgentTypeEnum,
-        kind: z.literal('tier_override').describe('Set or clear the tier of one model.'),
-        model: z.string().min(1).max(200).describe('Model id.'),
-        tier: z.enum(MODEL_TIERS).nullable().describe('null removes the override.'),
-      }),
-      z.strictObject({
-        ...confirmFields,
-        agent_type: AgentTypeEnum,
-        kind: z.literal('allowed_models').describe('Replace the allowed-model list.'),
-        models: z
-          .array(z.string().min(1).max(200))
-          .max(200)
-          .describe('The complete new list. Models left out are removed.'),
-      }),
-      z.strictObject({
-        ...confirmFields,
-        agent_type: AgentTypeEnum,
-        categories: z
-          .array(z.string().min(1).max(100))
-          .max(50)
-          .describe('The complete new list. Categories left out are removed.'),
-        kind: z.literal('cheap_categories').describe('Replace the cheap tool categories.'),
-      }),
-    ],
-    { error: 'must have a kind: tier_override, allowed_models or cheap_categories' },
-  ),
+/** The arguments each `kind` takes. All of them are required, and no other kind's. */
+const MODEL_POLICY_FIELDS = {
+  allowed_models: ['models'],
+  cheap_categories: ['categories'],
+  tier_override: ['model', 'tier'],
+} as const;
+const MODEL_POLICY_KINDS = ['tier_override', 'allowed_models', 'cheap_categories'] as const;
+
+  // One plain object, not a union per kind: model APIs refuse a tool whose input schema has
+  // oneOf, anyOf or allOf at the root. The pairing is checked below instead.
+  input: z
+    .strictObject({
+      ...confirmFields,
+      agent_type: AgentTypeEnum,
+      categories: z
+        .array(z.enum(TOOL_CATEGORIES))
+        .max(50)
+        .optional()
+        .describe(
+          'Only with kind cheap_categories, and required there: the complete new list. Categories left out are removed; an empty list returns to the default.',
+        ),
+      kind: z
+        .enum(MODEL_POLICY_KINDS, {
+          error: 'must be tier_override, allowed_models or cheap_categories',
+        })
+        .describe(
+          'tier_override sets or clears the tier of one model; allowed_models replaces the allowed-model list; cheap_categories replaces the cheap tool categories.',
+        ),
+      model: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe('Only with kind tier_override, and required there: the model id.'),
+      models: z
+        .array(z.string().min(1).max(200))
+        .max(200)
+        .optional()
+        .describe(
+          'Only with kind allowed_models, and required there: the complete new list of model ids, at most 100. Models left out are removed; an empty list allows every model.',
+        ),
+      tier: z
+        .enum(MODEL_TIERS)
+        .nullable()
+        .optional()
+        .describe(
+          'Only with kind tier_override, and required there: the new tier. null removes the override.',
+        ),
+    })
+    .superRefine((v, ctx) => {
+      const wanted: readonly string[] = MODEL_POLICY_FIELDS[v.kind];
+      for (const field of ['model', 'tier', 'models', 'categories'] as const) {
+        const message = wanted.includes(field)
+          ? v[field] === undefined && `is required with kind ${v.kind}`
+          : v[field] !== undefined &&
+            `not used with kind ${v.kind}, which takes ${wanted.join(' and ')}`;
+        if (message) {
+          ctx.addIssue({ code: 'custom', message, path: [field] });
+        }
+      }
+    }),
   name: 'admin_set_model_policy',
   output: writeResult(z.object({ agent_type: AgentTypeEnum })),
   scopes: ['admin:write'],
