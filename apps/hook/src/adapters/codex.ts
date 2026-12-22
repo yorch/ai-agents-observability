@@ -34,11 +34,14 @@ import {
   dirExists,
   type HookEntries,
   homeDir,
+  isRenderedFor,
   mergeOwnedHooks,
+  ownedHooksState,
   readJsonFile,
   removeBackup,
   removeOwnedHooks,
   shellQuote,
+  type WiringState,
   writeFileAtomic,
 } from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
@@ -86,7 +89,7 @@ import { buildGenericToolInfo, createStdinHookAdapter } from './stdin-hook-facto
 //
 // Lifecycle mapping (codex kind → canonical EventType):
 //   session-start       → SessionStart      (hook + notify)
-//   user-prompt-submit  → UserPromptSubmit  (hook + notify)
+//   user-prompt-submit  → UserPromptSubmit  (hook; notify reads it from the rollout)
 //   pre-tool-use        → PreToolUse        (hook only)
 //   post-tool-use       → PostToolUse       (hook only)
 //   permission-request  → Notification      (hook only)
@@ -592,11 +595,12 @@ function readUsageDelta(loc: RolloutLocation): {
   commit: () => void;
   delta: CodexUsage | null;
   toolCalls: ReturnType<typeof parseRolloutRecords>['toolCalls'];
+  userMessageTimes: ReturnType<typeof parseRolloutRecords>['userMessageTimes'];
 } {
   const cursor = readCursor(loc.sessionId, loc.path);
   const { lines, newOffset } = readNewLines(loc.path, cursor.offset);
   const records = lines.map(safeJsonLine).filter((r): r is Record<string, unknown> => r !== null);
-  const { toolCalls, cumulativeUsage } = parseRolloutRecords(records);
+  const { cumulativeUsage, toolCalls, userMessageTimes } = parseRolloutRecords(records);
   // `token_count` in the rollout is a running total, so it is diffed to a per-turn
   // delta — never summed.
   const delta = usageDelta(cursor.usage, cumulativeUsage);
@@ -617,6 +621,7 @@ function readUsageDelta(loc: RolloutLocation): {
     },
     delta: delta ? { ...delta, model: delta.model ?? cursor.usage?.model ?? null } : delta,
     toolCalls,
+    userMessageTimes,
   };
 }
 
@@ -625,9 +630,10 @@ function readUsageDelta(loc: RolloutLocation): {
 //   stop (hook)      → exactly one Stop, with usage read from the rollout. Tool
 //                      calls already arrived as their own PreToolUse/PostToolUse
 //                      hooks, so expanding them here would double-count.
-//   turn-complete    → the P8-007 expansion: a PostToolUse per tool call in the
-//   (notify)           turn plus a usage-bearing Stop, all inferred from the
-//                      rollout, because `notify` carries none of it.
+//   turn-complete    → the P8-007 expansion: a UserPromptSubmit per message the user
+//   (notify)           sent, a PostToolUse per tool call in the turn and a
+//                      usage-bearing Stop, all inferred from the rollout,
+//                      because `notify` carries none of it.
 //
 // Any failure returns null so the transport falls back to the single-event
 // mapPayload (a bare Stop) — a broken rollout never blocks the turn signal.
@@ -651,11 +657,17 @@ function mapBatch(kind: string, raw: Record<string, unknown>): ConformantEvent[]
     if (!loc) {
       return null;
     }
-    const { commit, delta, toolCalls } = readUsageDelta(loc);
+    const { commit, delta, toolCalls, userMessageTimes } = readUsageDelta(loc);
 
-    const events: ConformantEvent[] = toolCalls.map((c) =>
-      assemble('PostToolUse', loc.sessionId, loc.cwd, { tool: toolInfo(c) }),
-    );
+    const events: ConformantEvent[] = [
+      // At the time it was sent: how long the person took is read from the previous Stop to here.
+      ...userMessageTimes.map((ts) =>
+        assemble('UserPromptSubmit', loc.sessionId, loc.cwd, ts ? { ts } : undefined),
+      ),
+      ...toolCalls.map((c) =>
+        assemble('PostToolUse', loc.sessionId, loc.cwd, { tool: toolInfo(c) }),
+      ),
+    ];
     events.push(
       assemble(
         'Stop',
@@ -890,6 +902,27 @@ function applyNotify(bin: string): string {
   return actions.join(', ');
 }
 
+/** Either path counts: which one install picks depends on the user's `[features]` flag. */
+function codexWiring(): WiringState {
+  const hooks = ownedHooksState(CODEX_HOOKS_JSON(), codexHookEntries('aiot'));
+  if (hooks !== 'none') {
+    // Entries in the shape earlier versions wrote are ours, but Codex never runs them.
+    return hooksJsonRunsUs(readJsonFile(CODEX_HOOKS_JSON())) ? hooks : 'outdated';
+  }
+  const wrapper = CODEX_NOTIFY_WRAPPER();
+  if (!existsSync(wrapper)) {
+    return 'none';
+  }
+  // Earlier versions added `notify` at the end of config.toml, where it belongs to the last
+  // [table] and never runs.
+  const configPath = CODEX_CONFIG_TOML();
+  const edit = addNotify(existsSync(configPath) ? readFileSync(configPath, 'utf8') : '', wrapper);
+  const runs = edit.kind === 'chained' || (edit.kind === 'ok' && edit.text === null);
+  return runs && isRenderedFor(readFileSync(wrapper, 'utf8'), notifyWrapper)
+    ? 'current'
+    : 'outdated';
+}
+
 function removeCodex(): RemoveOutcome {
   let outcome: RemoveOutcome = 'unchanged';
   // Two independent files: a failure in one must not leave the other wired.
@@ -950,6 +983,7 @@ export const codexAdapter: HookAdapter = {
       settingsHint: hooksOn
         ? `Codex lifecycle hooks are enabled ([features] hooks = true). Write this to ~/.codex/hooks.json. ${TRUST_STEP}:`
         : 'Wire Codex `notify` to the telemetry binary:',
+      wiring: codexWiring,
     };
   },
 

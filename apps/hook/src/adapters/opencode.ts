@@ -15,6 +15,7 @@ import { clientInfo } from '../lib/client-info';
 import {
   dirExists,
   homeDir,
+  ownedPluginState,
   PLUGIN_FILE_NAME,
   removeOwnedPlugin,
   writeOwnedPlugin,
@@ -348,6 +349,8 @@ export const opencodeAdapter: HookAdapter = {
       remove: removeOpencode,
       renderSnippet,
       settingsHint: 'Add an opencode plugin (~/.config/opencode/plugin/aiot-telemetry.ts):',
+      wiring: () =>
+        ownedPluginState(OPENCODE_PLUGIN_FILE(), renderSnippet, OPENCODE_LEGACY_FILES()),
     };
   },
 

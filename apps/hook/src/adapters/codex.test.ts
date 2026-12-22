@@ -105,6 +105,40 @@ describe('codex adapter — rollout-backed mapBatch', () => {
     expect(stops[0]?.llm?.output_tokens).toBe(200);
   });
 
+  it('emits a UserPromptSubmit per message the user sent, at the time it was sent', () => {
+    const at = '2026-12-22T08:04:57.705Z';
+    const text = 'List the zebracorn files';
+    writeRollout([
+      // What Codex 0.60 writes: context and prompt both as role `user`, the prompt also as an event.
+      {
+        payload: { content: [{ text: '<environment_context>', type: 'input_text' }], role: 'user' },
+        timestamp: at,
+        type: 'response_item',
+      },
+      {
+        payload: { content: [{ text, type: 'input_text' }], role: 'user', type: 'message' },
+        timestamp: at,
+        type: 'response_item',
+      },
+      { payload: { message: text, type: 'user_message' }, timestamp: at, type: 'event_msg' },
+      {
+        payload: { arguments: '{}', call_id: 'c1', name: 'shell', type: 'function_call' },
+        type: 'response_item',
+      },
+    ]);
+
+    const events = codexAdapter.mapBatch?.('turn-complete', { 'session-id': sessionId }) ?? [];
+    expect(events.map((e) => e.event_type)).toEqual(['UserPromptSubmit', 'PostToolUse', 'Stop']);
+    expect(events[0]).toMatchObject({ session_id: sessionId, ts: at });
+    expect(conformanceErrors(events[0])).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain('zebracorn');
+
+    // The next turn reads on from the cursor and does not count it again.
+    commitDeferred();
+    const next = codexAdapter.mapBatch?.('turn-complete', { 'session-id': sessionId }) ?? [];
+    expect(next.map((e) => e.event_type)).toEqual(['Stop']);
+  });
+
   it('subtracts the cached tokens OpenAI counts inside input_tokens', () => {
     // OpenAI's input_tokens is the whole prompt: 1000 total = 600 cache reads +
     // 100 cache writes + 300 genuinely new. Emitting 1000 alongside the two cache

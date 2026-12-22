@@ -4,7 +4,14 @@ import { dirname, join } from 'node:path';
 import type { Event, EventType, ToolInfo } from '@ai-agents-observability/schemas';
 
 import { fieldBytes } from '../lib/bytes';
-import { dirExists, homeDir, mergeOwnedHooks, removeOwnedHooks } from '../lib/config-wire';
+import {
+  dirExists,
+  type HookEntries,
+  homeDir,
+  mergeOwnedHooks,
+  ownedHooksState,
+  removeOwnedHooks,
+} from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
 import { isRecord } from '../lib/fields';
 import { log } from '../lib/log';
@@ -267,8 +274,8 @@ function llmBlock(usage: Usage): NonNullable<Event['llm']> {
 
 // ── Install ───────────────────────────────────────────────────────────────────
 
-function renderSnippet(bin: string): string {
-  const hooks: Record<string, unknown[]> = {};
+function hookEntries(bin: string): HookEntries {
+  const hooks: HookEntries = {};
   for (const [kind, geminiEvent] of Object.entries(HOOK_KIND_TO_GEMINI_EVENT)) {
     hooks[geminiEvent] = [
       {
@@ -283,7 +290,11 @@ function renderSnippet(bin: string): string {
       },
     ];
   }
-  return JSON.stringify({ hooks }, null, 2);
+  return hooks;
+}
+
+function renderSnippet(bin: string): string {
+  return JSON.stringify({ hooks: hookEntries(bin) }, null, 2);
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
@@ -298,24 +309,7 @@ function detectGeminiCli(): boolean {
 function applyGeminiCli(bin: string): string | null {
   const settingsPath = GEMINI_SETTINGS_PATH();
   try {
-    // Build our hook entries (same shape as renderSnippet).
-    const ourHooks: Record<string, unknown[]> = {};
-    for (const [kind, geminiEvent] of Object.entries(HOOK_KIND_TO_GEMINI_EVENT)) {
-      ourHooks[geminiEvent] = [
-        {
-          hooks: [
-            {
-              command: `${JSON.stringify(bin)} hook ${kind} --agent gemini-cli`,
-              name: `aiot-${kind}`,
-              timeout: 5000,
-              type: 'command',
-            },
-          ],
-        },
-      ];
-    }
-
-    mergeOwnedHooks(settingsPath, ourHooks);
+    mergeOwnedHooks(settingsPath, hookEntries(bin));
     return `merged into ${settingsPath}`;
   } catch (err) {
     process.stderr.write(`Error wiring Gemini CLI: ${(err as Error).message}\n`);
@@ -346,6 +340,7 @@ const base = createStdinHookAdapter({
     remove: removeGeminiCli,
     renderSnippet,
     settingsHint: 'Add to ~/.gemini/settings.json (or .gemini/settings.json in a project):',
+    wiring: () => ownedHooksState(GEMINI_SETTINGS_PATH(), hookEntries('aiot')),
   },
   knownKeys: GEMINI_KNOWN_KEYS,
   nativeEvents: HOOK_KIND_TO_GEMINI_EVENT,

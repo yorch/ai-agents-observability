@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runStatus } from '../commands/status';
 import type { AdapterInstallConfig } from './index';
 import { ADAPTERS } from './index';
 
@@ -811,5 +812,106 @@ describe('plugin-file agents never touch a file aiot did not write', () => {
       MINE,
     );
     expect(cfgFor('pi').remove?.()).toBe('unchanged');
+  });
+});
+
+// ── wiring: does what is installed cover what this version installs? ─────────
+
+describe('wiring', () => {
+  const CONFIG_DIRS: Record<string, string> = {
+    'claude-code': '.claude',
+    codex: '.codex',
+    copilot: '.copilot',
+    'gemini-cli': '.gemini',
+    omp: '.omp',
+    opencode: '.config/opencode',
+    pi: '.pi',
+  };
+
+  it.each(Object.keys(ADAPTERS))('%s: none before install, current after it', (key) => {
+    mkdir(CONFIG_DIRS[key] as string);
+    const cfg = cfgFor(key);
+    expect(cfg.wiring?.()).toBe('none');
+    // A path that has to be quoted, and is not the one `wiring` compares with.
+    cfg.apply?.("/opt/it's here/aiot");
+    expect(cfg.wiring?.()).toBe('current');
+  });
+
+  /** ~/.claude/settings.json as v3.3.0 wrote it: no PostToolUseFailure. */
+  function wireClaudeLikeV330(): Record<string, unknown[]> {
+    mkdir('.claude');
+    cfgFor('claude-code').apply?.(BIN);
+    const { hooks } = readJson('.claude/settings.json') as { hooks: Record<string, unknown[]> };
+    delete hooks.PostToolUseFailure;
+    writeFile('.claude/settings.json', JSON.stringify({ hooks }));
+    return hooks;
+  }
+
+  it('is outdated when an event has no entry of ours, also when the user has one there', () => {
+    const hooks = wireClaudeLikeV330();
+    expect(cfgFor('claude-code').wiring?.()).toBe('outdated');
+    hooks.PostToolUseFailure = [{ hooks: [{ command: '/usr/bin/lint', type: 'command' }] }];
+    writeFile('.claude/settings.json', JSON.stringify({ hooks }));
+    expect(cfgFor('claude-code').wiring?.()).toBe('outdated');
+    cfgFor('claude-code').apply?.(BIN);
+    expect(cfgFor('claude-code').wiring?.()).toBe('current');
+  });
+
+  it("ignores a config that holds only the user's own hooks", () => {
+    writeFile(
+      '.claude/settings.json',
+      JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'say done', type: 'command' }] }] } }),
+    );
+    expect(cfgFor('claude-code').wiring?.()).toBe('none');
+  });
+
+  it('is outdated for a plugin whose text changed since', () => {
+    mkdir('.pi');
+    cfgFor('pi').apply?.(BIN);
+    const file = '.pi/agent/extensions/aiot-telemetry.ts';
+    const text = readFileSync(join(tmpHome, file), 'utf8');
+    writeFile(file, text.replace('detached: true', 'detached: false'));
+    expect(cfgFor('pi').wiring?.()).toBe('outdated');
+  });
+
+  it('is outdated for a Codex notify line below a table, where Codex never runs it', () => {
+    writeFile('.codex/config.toml', '[tui]\nx = 1\n');
+    cfgFor('codex').apply?.(BIN);
+    expect(cfgFor('codex').wiring?.()).toBe('current');
+    const wrapper = join(tmpHome, '.codex/aiot-notify.sh');
+    writeFile('.codex/config.toml', `[tui]\nx = 1\nnotify = ["${wrapper}"]\n`);
+    expect(cfgFor('codex').wiring?.()).toBe('outdated');
+  });
+
+  it('is outdated for Codex hooks in the shape Codex does not run', () => {
+    mkdir('.codex');
+    writeFile(
+      '.codex/hooks.json',
+      JSON.stringify({
+        hooks: { Stop: [{ command: [BIN, 'hook', 'stop', '--agent', 'codex'], type: 'command' }] },
+      }),
+    );
+    expect(cfgFor('codex').wiring?.()).toBe('outdated');
+  });
+
+  it('`aiot status` names the agents to re-install, and says nothing once they are current', async () => {
+    const status = async () => {
+      const out: string[] = [];
+      const write = process.stdout.write;
+      process.stdout.write = ((chunk: string) => out.push(chunk) > 0) as typeof write;
+      try {
+        expect(await runStatus()).toBe(0);
+      } finally {
+        process.stdout.write = write;
+      }
+      return out.join('');
+    };
+    wireClaudeLikeV330();
+    expect(await status()).toMatch(/WARNING: .*older aiot.*Claude Code\. Run `aiot install`/);
+    cfgFor('claude-code').apply?.(BIN);
+    expect(await status()).not.toContain('older aiot');
+    // An unreadable config must not break the command.
+    writeFile('.claude/settings.json', '{ nope');
+    expect(await status()).not.toContain('older aiot');
   });
 });

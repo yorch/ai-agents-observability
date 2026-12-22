@@ -156,6 +156,8 @@ Prints:
 - Last successful flush timestamp (resident mode)
 - Last error message (if any)
 - Whether the flusher and shipper services are running (resident mode, macOS/Linux)
+- A warning when an agent's hooks were installed by an older version that did not know every event
+  this one captures. Upgrading the program does not change them; `aiot install` does
 
 In `on-demand` mode there is no daemon, so there is no heartbeat to go stale and
 the heartbeat warning is not shown. Instead `status` reports what tells you

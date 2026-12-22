@@ -212,7 +212,7 @@ mv aiot-darwin-arm64 ~/.local/bin/aiot
 mv aiot-runtime-darwin-arm64 ~/.local/bin/aiot-runtime
 ```
 
-After replacing the binaries, re-run `aiot install` to restart the daemons with the new executable (resident mode). In on-demand mode there are no daemons to restart: the next drainer simply runs the new binary, and `install` only re-applies the hook wiring.
+After replacing the binaries, always re-run `aiot install`. It adds the events the new version captures to each agent's configuration (`aiot status` warns when one is behind), and in resident mode it restarts the daemons with the new executable. In on-demand mode there are no daemons to restart.
 
 ```bash
 aiot install    # resident: unloads old services, rewrites files, reloads. on-demand: re-wires hooks only

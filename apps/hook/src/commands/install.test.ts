@@ -237,6 +237,9 @@ describe('install --start (default)', () => {
     const { stderr, exit } = await captureOutput(() => install(['--force'], failingSpawn));
     expect(exit).toBe(1);
     expect(stderr).toContain('Error');
+    if (isLinux) {
+      expect(stderr).toContain('aiot install --mode on-demand');
+    }
     // Service files were still written.
     expect(existsSync(flusherPath())).toBe(true);
     expect(existsSync(shipperPath())).toBe(true);

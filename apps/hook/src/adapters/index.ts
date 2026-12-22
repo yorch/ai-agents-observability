@@ -1,4 +1,5 @@
 import type { Event } from '@ai-agents-observability/schemas';
+import type { WiringState } from '../lib/config-wire';
 import { log } from '../lib/log';
 
 import { claudeCodeAdapter } from './claude-code';
@@ -64,6 +65,11 @@ export type AdapterInstallConfig = {
    * `unchanged` (nothing of ours was wired), or `failed` (error on stderr).
    */
   remove?(): RemoveOutcome;
+  /**
+   * Whether what an earlier `aiot install` wrote still covers what `apply` writes today. For
+   * `aiot status` only, never the hook path. May throw on an unreadable config.
+   */
+  wiring?(): WiringState;
 };
 
 export interface HookAdapter {

@@ -41,6 +41,12 @@ export type RolloutParse = {
   // a running session total, so the adapter diffs this against the stored cursor
   // to get the per-turn delta (never sums totals — that would overcount).
   cumulativeUsage: CodexUsage | null;
+  /**
+   * When the user sent each message in these records, null where the record does not say. From
+   * `user_message` events only: a `message` with role `user` is also how Codex hands the model
+   * its own context (AGENTS.md, the environment), which nobody typed. Never the text.
+   */
+  userMessageTimes: (string | null)[];
 };
 
 function numOr0(v: unknown): number {
@@ -167,6 +173,7 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
   const ordered: CodexToolCall[] = [];
   let model: string | null = null;
   let cumulative: Omit<CodexUsage, 'model'> | null = null;
+  const userMessageTimes: (string | null)[] = [];
 
   for (const rec of records) {
     if (!isPlainRecord(rec)) {
@@ -176,6 +183,12 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
 
     // Model surfaces on session_meta / turn_context records.
     model = str(body.model) ?? str(body.model_id) ?? model;
+
+    if (type === 'user_message') {
+      const ms = Date.parse(str(rec.timestamp) ?? '');
+      userMessageTimes.push(Number.isNaN(ms) ? null : new Date(ms).toISOString());
+      continue;
+    }
 
     const isOutput =
       type.includes('function_call_output') ||
@@ -228,6 +241,7 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
   return {
     cumulativeUsage: cumulative ? { ...cumulative, model } : null,
     toolCalls: ordered,
+    userMessageTimes,
   };
 }
 

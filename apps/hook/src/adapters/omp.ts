@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   dirExists,
   homeDir,
+  ownedPluginState,
   PLUGIN_FILE_NAME,
   removeOwnedPlugin,
   writeOwnedPlugin,
@@ -159,6 +160,7 @@ export const ompAdapter: HookAdapter = createPiFamilyAdapter({
     remove: removeOmp,
     renderSnippet,
     settingsHint: 'Add an OMP extension (~/.omp/agent/extensions/aiot-telemetry.ts):',
+    wiring: () => ownedPluginState(ompPluginFile(), renderSnippet, ompLegacyFiles()),
   },
   sessionRoots,
 });
