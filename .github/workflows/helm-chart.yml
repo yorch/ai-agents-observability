@@ -57,7 +57,9 @@ jobs:
       - name: Render chart (defaults)
         run: helm template ai-agents-observability "${CHART_DIR}" > /dev/null
 
-      - name: Render chart (external backends, ingress on)
+      # The environment each service gets, with external backends and existing
+      # secrets too, is checked by scripts/deploy-env.test.ts in ci.yml.
+      - name: Render chart (external backends, every ingress on)
         run: |
           helm template ai-agents-observability "${CHART_DIR}" \
             --set timescaledb.enabled=false \
@@ -65,8 +67,13 @@ jobs:
             --set objectStore.enabled=false \
             --set externalS3.endpoint=https://s3.example.com \
             --set ingress.enabled=true \
+            --set ingestIngress.enabled=true \
             --set githubAppIngress.enabled=true \
-            > /dev/null
+            --set secrets.githubAppId=1 \
+            --set secrets.githubAppPrivateKey=a2V5 \
+            --set secrets.githubAppWebhookSecret=secret \
+            > "${RUNNER_TEMP}/external.yaml"
+          test "$(grep -c '^kind: Ingress$' "${RUNNER_TEMP}/external.yaml")" -eq 3
 
       - name: Render chart (bundled object store explicit)
         run: |
@@ -82,6 +89,14 @@ jobs:
             exit 1
           fi
           grep -q 'migrate-from-minio' "${RUNNER_TEMP}/minio.err"
+
+      - name: Enabling the GitHub App without its credentials must fail
+        run: |
+          if helm template ai-agents-observability "${CHART_DIR}" --set githubApp.enabled=true > /dev/null 2> "${RUNNER_TEMP}/app.err"; then
+            echo "expected the render to fail without the GitHub App secrets" >&2
+            exit 1
+          fi
+          grep -q 'githubApp' "${RUNNER_TEMP}/app.err"
 
       - name: Disabling the bundled store without external S3 must fail
         run: |
