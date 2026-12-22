@@ -1,7 +1,7 @@
 import { CONFIGURABLE_JOBS as CONFIGURABLE_JOB_LIST } from '@ai-agents-observability/schemas';
 
 /**
- * The jobs `/admin/jobs` may enable, reschedule, or run. The list is defined once,
+ * The jobs `/admin/jobs` may enable or reschedule. The list is defined once,
  * in `@ai-agents-observability/schemas` (`CONFIGURABLE_JOBS`), which the ingest
  * scheduler and `packages/actions` also read. This module keeps the web import
  * path and the `ReadonlySet` shape it always exposed.

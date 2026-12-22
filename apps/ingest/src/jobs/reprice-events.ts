@@ -318,6 +318,10 @@ async function refreshCostAggregates(db: RepriceDb, logger: Logger | undefined):
   logger?.info({ caggs: COST_CAGGS.length }, 'reprice: cost aggregates refreshed');
 }
 
+function signedUsd(n: number): string {
+  return `${n < 0 ? '-' : '+'}$${Math.abs(n).toFixed(2)}`;
+}
+
 export type RepriceOpts = {
   /** false (the default) reports only. True rewrites history. */
   apply?: boolean;
@@ -371,7 +375,7 @@ export async function runRepriceEvents(
         },
         'reprice: dry run complete — trigger reprice-events-apply to write',
       );
-      return;
+      return { summary: `${events} events would change, ${signedUsd(deltaUsd)} in total.` };
     }
 
     // The later stages run even when no event row is left to change. If an earlier apply failed
@@ -389,5 +393,6 @@ export async function runRepriceEvents(
       { deltaUsd: Number(deltaUsd.toFixed(6)), events, models: plan.rows.length },
       'reprice: applied',
     );
+    return { summary: `Repriced ${events} events, ${signedUsd(deltaUsd)} in total.` };
   });
 }

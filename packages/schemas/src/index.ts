@@ -99,7 +99,12 @@ export type { GrantScope, GrantTarget } from './grant';
 export { grantCovers } from './grant';
 export { extractJiraKey, extractJiraKeyFromSources } from './jira';
 export { BUG_ISSUE_TYPE_LIST, BUG_ISSUE_TYPES } from './jira-domain';
-export { CONFIGURABLE_JOBS, type ConfigurableJobName } from './jobs';
+export {
+  CONFIGURABLE_JOBS,
+  type ConfigurableJobName,
+  MAINTENANCE_JOBS,
+  type MaintenanceJobName,
+} from './jobs';
 export type {
   JudgeCoherenceLabel,
   JudgeCompletionLabel,

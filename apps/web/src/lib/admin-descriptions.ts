@@ -1,9 +1,16 @@
-import type { AlertRuleType, ConfigurableJobName } from '@ai-agents-observability/schemas';
+import type {
+  AlertRuleType,
+  ConfigurableJobName,
+  MaintenanceJobName,
+} from '@ai-agents-observability/schemas';
 
 /** One line per job on `/admin/jobs`: what it does and what running it costs or changes. */
-export const JOB_DESCRIPTIONS: Record<ConfigurableJobName, string> & Record<string, string> = {
-  'backfill-redaction': 'Marks old transcripts that contain redacted secrets.',
-  'backfill-session-ends': 'Corrects the end time of old sessions.',
+export const JOB_DESCRIPTIONS: Record<ConfigurableJobName | MaintenanceJobName, string> &
+  Record<string, string> = {
+  'backfill-redaction':
+    'Corrects which old sessions are marked as containing a secret. Run once after upgrading from 3.3.0 or earlier, before turning on the secret-exposure alert.',
+  'backfill-session-ends':
+    'Corrects the end time of old sessions, which was too early. Run once after upgrading from 3.3.0 or earlier.',
   'compute-cost-attribution': 'Splits the cost of each agent turn across the tools it called.',
   'compute-effectiveness': 'Scores friction and shape for recent sessions.',
   'compute-subject-scores': 'Scores skills and MCP servers for the comparison panels.',
@@ -15,10 +22,14 @@ export const JOB_DESCRIPTIONS: Record<ConfigurableJobName, string> & Record<stri
   'link-turn-events': 'Links each tool call to the agent turn that made it.',
   'reconcile-cost': 'Compares estimated cost with the vendor invoice.',
   'refresh-caggs': 'Rebuilds the daily totals behind the dashboards, for example after an import.',
-  'repair-claude-usage': 'Reports usage that was counted twice. Changes nothing.',
-  'repair-claude-usage-apply': 'Removes usage that was counted twice and recomputes cost.',
-  'reprice-events': 'Reports what repricing history would change. Changes nothing.',
-  'reprice-events-apply': 'Rewrites historical cost with the current prices.',
+  'repair-claude-usage':
+    'Reports Claude Code usage that hooks up to 3.3.0 counted more than once, and what correcting it does to cost. Changes nothing.',
+  'repair-claude-usage-apply':
+    'Deletes the surplus usage the report found and recomputes cost. Read the report and back up the database first.',
+  'reprice-events':
+    'Reports what applying the current prices to past usage would change. Changes nothing.',
+  'reprice-events-apply':
+    'Overwrites past cost with the current prices. Read the report and back up the database first.',
   'run-deletions': 'Erases the data of people who asked for deletion.',
   'send-report-digest': 'Sends the weekly totals to every enabled alert channel.',
   'sweep-abandoned': 'Closes sessions that stopped sending events.',

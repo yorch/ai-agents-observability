@@ -94,6 +94,10 @@ function consequence(jobName: string, enabled: boolean): string {
 /** Jobs whose manual run cannot be taken back, and what it does. */
 const RUN_WARNING: Record<string, string> = {
   'evaluate-alerts': 'This checks the alert rules and sends new alerts to every enabled channel.',
+  'repair-claude-usage-apply':
+    'This deletes the surplus usage rows and lowers past cost. It cannot be undone. Run repair-claude-usage first to see what changes, and back up the database.',
+  'reprice-events-apply':
+    'This overwrites past cost with the current prices. It cannot be undone. Run reprice-events first to see what changes, and back up the database.',
   'send-report-digest': 'This sends the report digest to every enabled alert channel.',
   'sweep-retention':
     'This permanently deletes the transcripts that are past their retention period.',

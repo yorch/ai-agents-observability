@@ -3,6 +3,7 @@ import {
   getJobRunHistory,
   type JobRunEntry,
 } from '@ai-agents-observability/queries/page-queries/admin-ops';
+import { MAINTENANCE_JOBS } from '@ai-agents-observability/schemas';
 import {
   ActionForm,
   Badge,
@@ -61,6 +62,8 @@ export default async function AdminJobsPage() {
   ]);
 
   const runsByJob = Map.groupBy(history, (r) => r.jobName);
+  const maintenance = new Set<string>(MAINTENANCE_JOBS);
+  const requestedAt = new Map(configs.map((c) => [c.jobName, c.runRequestedAt]));
 
   return (
     <div className="space-y-6">
@@ -98,12 +101,11 @@ export default async function AdminJobsPage() {
             ]}
           >
             {configs.map((cfg) => {
+              // A row exists for one of these once it has been run; they have their own table.
+              if (maintenance.has(cfg.jobName)) {
+                return null;
+              }
               const runs = runsByJob.get(cfg.jobName) ?? [];
-              const run = runs[0];
-              // A manual "Run now" that the scheduler hasn't picked up yet: the
-              // request is newer than the latest run (or there is no run at all).
-              const queued =
-                cfg.runRequestedAt != null && (!run || cfg.runRequestedAt > run.startedAt);
               const configurable = CONFIGURABLE_JOBS.has(cfg.jobName);
               const schedule = `${cfg.enabled}:${cfg.runHourUtc}:${cfg.runMinuteUtc}`;
               return (
@@ -115,12 +117,7 @@ export default async function AdminJobsPage() {
                       {/* No "Run now" for a disabled job: the scheduler refuses a
                           manual trigger for one. */}
                       {!configurable ? null : cfg.enabled ? (
-                        <ActionForm action={triggerJob}>
-                          <input type="hidden" name="jobName" value={cfg.jobName} />
-                          <Button size="sm" type="submit">
-                            Run now
-                          </Button>
-                        </ActionForm>
+                        <RunNow jobName={cfg.jobName} />
                       ) : (
                         <span className="text-text-3">Disabled — enable to run</span>
                       )}
@@ -130,8 +127,7 @@ export default async function AdminJobsPage() {
                   <Cell className="py-3 align-top">
                     {!configurable ? (
                       <span className="text-xs text-text-3">
-                        No schedule to edit. It runs on a fixed timer or when an operator triggers
-                        it.
+                        No schedule to edit. It runs on a fixed timer.
                       </span>
                     ) : (
                       // Enabled + schedule form — submitted together
@@ -198,35 +194,7 @@ export default async function AdminJobsPage() {
                   </Cell>
 
                   <Cell className="py-3 align-top text-xs text-text-2">
-                    {/* A queued manual run renders BESIDE the last outcome, never in
-                        place of it, so a failed run stays visible. */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {run ? <RunLine run={run} /> : null}
-                      {queued ? <Badge tone="neutral">queued</Badge> : null}
-                      {!run && !queued ? <span className="text-text-3">Never run</span> : null}
-                    </div>
-                    {run?.errorText ? (
-                      <p className="mt-1 max-w-sm break-words">{plainJobError(run.errorText)}</p>
-                    ) : null}
-                    {runs.length > 1 ? (
-                      <details className="mt-1">
-                        <summary className="cursor-pointer text-text-3">Earlier runs</summary>
-                        <ul className="mt-1 space-y-1">
-                          {runs.slice(1).map((r) => (
-                            <li key={r.startedAt.toISOString()}>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <RunLine run={r} />
-                              </div>
-                              {r.errorText ? (
-                                <p className="max-w-sm break-words text-text-3">
-                                  {plainJobError(r.errorText)}
-                                </p>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    ) : null}
+                    <Runs requestedAt={cfg.runRequestedAt} runs={runs} />
                   </Cell>
                 </Row>
               );
@@ -234,7 +202,87 @@ export default async function AdminJobsPage() {
           </Table>
         </Card>
       )}
+
+      <Card
+        title="One-off maintenance"
+        caption="These have no schedule. Run them by hand, for example after an upgrade."
+      >
+        <Table columns={[{ label: 'Job' }, { label: 'Last runs' }]}>
+          {MAINTENANCE_JOBS.map((jobName) => (
+            <Row key={jobName}>
+              <Cell className="py-3 align-top text-xs text-text">
+                <p className="font-medium">{jobName}</p>
+                <p className="mt-0.5 max-w-prose text-text-3">{JOB_DESCRIPTIONS[jobName]}</p>
+                <div className="mt-2">
+                  <RunNow jobName={jobName} />
+                </div>
+              </Cell>
+              <Cell className="py-3 align-top text-xs text-text-2">
+                <Runs
+                  requestedAt={requestedAt.get(jobName) ?? null}
+                  runs={runsByJob.get(jobName) ?? []}
+                />
+              </Cell>
+            </Row>
+          ))}
+        </Table>
+      </Card>
     </div>
+  );
+}
+
+function RunNow({ jobName }: { jobName: string }) {
+  return (
+    <ActionForm action={triggerJob}>
+      <input type="hidden" name="jobName" value={jobName} />
+      <Button size="sm" type="submit" aria-label={`Run now: ${jobName}`}>
+        Run now
+      </Button>
+    </ActionForm>
+  );
+}
+
+/** What a run left behind: its result when it succeeded, otherwise why it did not. */
+function runText(run: JobRunEntry): string | null {
+  if (!run.errorText) {
+    return null;
+  }
+  return run.status === 'success' ? run.errorText : plainJobError(run.errorText);
+}
+
+function Runs({ requestedAt, runs }: { requestedAt: Date | null; runs: JobRunEntry[] }) {
+  const run = runs[0];
+  // A manual "Run now" that the scheduler hasn't picked up yet: the request is newer than the
+  // latest run (or there is no run at all).
+  const queued = requestedAt != null && (!run || requestedAt > run.startedAt);
+  return (
+    <>
+      {/* A queued manual run renders BESIDE the last outcome, never in place of it, so a failed
+          run stays visible. */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {run ? <RunLine run={run} /> : null}
+        {queued ? <Badge tone="neutral">queued</Badge> : null}
+        {!run && !queued ? <span className="text-text-3">Never run</span> : null}
+      </div>
+      {run && runText(run) ? <p className="mt-1 max-w-sm break-words">{runText(run)}</p> : null}
+      {runs.length > 1 ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-text-3">Earlier runs</summary>
+          <ul className="mt-1 space-y-1">
+            {runs.slice(1).map((r) => (
+              <li key={r.startedAt.toISOString()}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <RunLine run={r} />
+                </div>
+                {runText(r) ? (
+                  <p className="max-w-sm break-words text-text-3">{runText(r)}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </>
   );
 }
 

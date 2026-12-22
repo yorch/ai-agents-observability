@@ -73,26 +73,29 @@ describe('job settings confirmation', () => {
 });
 
 describe('running a job now', () => {
-  it.each(['send-report-digest', 'evaluate-alerts', 'sweep-retention'])(
-    'starts %s only after a confirmation for that job',
-    async (jobName) => {
-      expect(await triggerJob(form({ jobName }))).toMatchObject({
-        confirm: { value: `run:${jobName}` },
-        ok: false,
-      });
-      expect(await triggerJob(form({ confirm: 'run:other', jobName }))).toMatchObject({
-        ok: false,
-      });
-      expect(triggerJobDomain).not.toHaveBeenCalled();
-      expect(await triggerJob(form({ confirm: `run:${jobName}`, jobName }))).toMatchObject({
-        ok: true,
-      });
-      expect(triggerJobDomain).toHaveBeenCalledOnce();
-    },
-  );
+  it.each([
+    'send-report-digest',
+    'evaluate-alerts',
+    'sweep-retention',
+    'repair-claude-usage-apply',
+    'reprice-events-apply',
+  ])('starts %s only after a confirmation for that job', async (jobName) => {
+    expect(await triggerJob(form({ jobName }))).toMatchObject({
+      confirm: { value: `run:${jobName}` },
+      ok: false,
+    });
+    expect(await triggerJob(form({ confirm: 'run:other', jobName }))).toMatchObject({
+      ok: false,
+    });
+    expect(triggerJobDomain).not.toHaveBeenCalled();
+    expect(await triggerJob(form({ confirm: `run:${jobName}`, jobName }))).toMatchObject({
+      ok: true,
+    });
+    expect(triggerJobDomain).toHaveBeenCalledOnce();
+  });
 
-  it('runs a harmless job at once', async () => {
-    expect(await triggerJob(form({ jobName: 'refresh-caggs' }))).toMatchObject({ ok: true });
+  it.each(['refresh-caggs', 'repair-claude-usage'])('runs %s at once', async (jobName) => {
+    expect(await triggerJob(form({ jobName }))).toMatchObject({ ok: true });
     expect(triggerJobDomain).toHaveBeenCalledOnce();
   });
 });

@@ -281,7 +281,7 @@ export const adminTriggerJob = write({
   access: 'admin',
   auditAction: 'ADMIN_JOB_TRIGGERED',
   description:
-    'Request a one-off run of a job web can trigger. judge-sessions, sweep-retention and evaluate-alerts need step-up approval.',
+    'Request a one-off run of a scheduled job. Maintenance jobs are run from the dashboard. judge-sessions, sweep-retention and evaluate-alerts need step-up approval.',
   idempotent: false,
   input: z.strictObject({ ...confirmFields, job: jobName }),
   name: 'admin_trigger_job',

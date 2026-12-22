@@ -1,4 +1,7 @@
-import { CONFIGURABLE_JOBS as CONFIGURABLE_JOB_LIST } from '@ai-agents-observability/schemas';
+import {
+  CONFIGURABLE_JOBS as CONFIGURABLE_JOB_LIST,
+  MAINTENANCE_JOBS as MAINTENANCE_JOB_LIST,
+} from '@ai-agents-observability/schemas';
 
 import type { ActionCtx } from './ctx';
 import { ActionFailure, type ActionOutcome, actionFail } from './errors';
@@ -10,7 +13,7 @@ import { adminWrite, auditAdmin } from './live-admin';
  */
 
 /**
- * The jobs `/admin/jobs` may enable, reschedule, or run. The list itself lives in
+ * The jobs `/admin/jobs` may enable or reschedule. The list itself lives in
  * `@ai-agents-observability/schemas` (`CONFIGURABLE_JOBS`), the one definition the
  * ingest scheduler and the web page also read. A `job_config` row is NOT proof a
  * job belongs here: ingest upserts placeholder rows for fixed-timer and operator
@@ -18,6 +21,16 @@ import { adminWrite, auditAdmin } from './live-admin';
  * schedule from this form.
  */
 export const CONFIGURABLE_JOBS: ReadonlySet<string> = new Set<string>(CONFIGURABLE_JOB_LIST);
+
+/** Jobs with no schedule that an admin may start by hand (see `packages/schemas/src/jobs.ts`). */
+export const MAINTENANCE_JOBS: ReadonlySet<string> = new Set<string>(MAINTENANCE_JOB_LIST);
+
+/** Manual runs that delete or rewrite stored data. */
+const DESTRUCTIVE_RUNS: ReadonlySet<string> = new Set([
+  'repair-claude-usage-apply',
+  'reprice-events-apply',
+  'sweep-retention',
+]);
 
 /**
  * The only evaluator of alert rules (including `secret_exposure`); the scheduler skips it
@@ -42,8 +55,7 @@ export type JobMutation =
 
 /**
  * Approval tier on mcp. Tier 2: newly enabling `judge-sessions` (paid model
- * reads of transcripts), disabling `sweep-retention`, or triggering a
- * `sweep-retention` run (it deletes data). Rescheduling an already-enabled
+ * reads of transcripts), disabling `sweep-retention`, or a run in `DESTRUCTIVE_RUNS`. Rescheduling an already-enabled
  * `judge-sessions` and every other job is tier 1. `evaluate-alerts`: every change and
  * every run is tier 2 (it is what delivers security alerts).
  */
@@ -53,7 +65,7 @@ export function classifyJobMutation(m: JobMutation): 1 | 2 {
     return 2;
   }
   if (m.kind === 'trigger') {
-    return m.jobName === 'sweep-retention' ? 2 : 1;
+    return DESTRUCTIVE_RUNS.has(m.jobName) ? 2 : 1;
   }
   if (m.jobName === 'judge-sessions') {
     return m.enabled && m.wasEnabled !== true ? 2 : 1;
@@ -146,10 +158,27 @@ export async function triggerJob(
   if (!jobName) {
     return actionFail('invalid_input', 'Missing job name.');
   }
-  if (!CONFIGURABLE_JOBS.has(jobName)) {
+  const maintenance = MAINTENANCE_JOBS.has(jobName);
+  if (!maintenance && !CONFIGURABLE_JOBS.has(jobName)) {
     return notConfigurable(jobName);
   }
   return adminWrite(ctx, async (tx) => {
+    if (maintenance) {
+      // The row only carries the request: `enabled: false` keeps it off any schedule, and the
+      // scheduler ignores it for these names (the ingest admin route writes the same row).
+      await tx.jobConfig.upsert({
+        create: {
+          enabled: false,
+          jobName,
+          runHourUtc: 0,
+          runMinuteUtc: 0,
+          runRequestedAt: ctx.now(),
+        },
+        update: { runRequestedAt: ctx.now() },
+        where: { jobName },
+      });
+      return requested(tx);
+    }
     // `enabled` is in the predicate, not merely in the UI: a job an admin
     // switched off must not be runnable from here either.
     const { count } = await tx.jobConfig.updateMany({
@@ -161,12 +190,16 @@ export async function triggerJob(
         'Job not found or disabled — enable it first, then refresh and try again.',
       );
     }
+    return requested(tx);
+  });
+
+  async function requested(tx: Parameters<typeof auditAdmin>[0]): Promise<JobWriteValue> {
     await auditAdmin(tx, ctx, 'ADMIN_JOB_TRIGGERED', `Manual run requested for job "${jobName}"`);
     return {
       message: 'Run requested — the scheduler picks it up within a minute.',
       tier: classifyJobMutation({ jobName, kind: 'trigger' }),
     };
-  });
+  }
 }
 
 function failNotFound(message: string): never {
