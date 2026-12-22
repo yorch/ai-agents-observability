@@ -5,12 +5,100 @@ import { getAllRunsPrisma, getPrisma } from '../db';
 // Page reads for `/admin/*` lists, extracted verbatim from the `page.tsx` files
 // that used to inline them.
 
-/** The 100 most recent access grants, newest request first. */
-export function listAccessGrants(): Promise<AccessGrant[]> {
-  return getPrisma().accessGrant.findMany({
-    orderBy: { requestedAt: 'desc' },
-    take: 100,
+/**
+ * Every pending access request, then the 100 most recent decided ones, newest
+ * request first. Pending is not capped: an admin must be able to see each
+ * request they can approve.
+ */
+export async function listAccessGrants(): Promise<AccessGrant[]> {
+  const db = getPrisma();
+  const pendingWhere = { grantedAt: null, revokedAt: null };
+  const [pending, decided] = await Promise.all([
+    db.accessGrant.findMany({ orderBy: { requestedAt: 'desc' }, where: pendingWhere }),
+    db.accessGrant.findMany({
+      orderBy: { requestedAt: 'desc' },
+      take: 100,
+      where: { NOT: pendingWhere },
+    }),
+  ]);
+  return [...pending, ...decided];
+}
+
+const PERSON = {
+  deactivatedAt: true,
+  displayName: true,
+  email: true,
+  githubLogin: true,
+  id: true,
+  orgRole: true,
+} satisfies Prisma.UserSelect;
+
+export type GrantPerson = Prisma.UserGetPayload<{ select: typeof PERSON }>;
+
+export type AccessGrantParties = {
+  approver: GrantPerson | null;
+  /** Null when the grant names a session or user that does not exist (any more). */
+  owner: GrantPerson | null;
+  requester: GrantPerson | null;
+  session: { agentType: string; repo: string | null; startedAt: Date } | null;
+};
+
+/**
+ * Who asks for access, whose data it is and which session, per grant id. For the
+ * org-admin approval screen only: it answers whether a target exists.
+ */
+export async function describeAccessGrants(
+  grants: AccessGrant[],
+): Promise<Map<string, AccessGrantParties>> {
+  const present = (ids: (string | null)[]) => [...new Set(ids.filter((id) => id !== null))];
+  // run-kind-exempt: a grant names one session by id, whatever kind of run it was.
+  const sessions = await getAllRunsPrisma(
+    'lookup of the sessions named by grants',
+  ).session.findMany({
+    select: {
+      agentType: true,
+      repo: { select: { githubName: true, githubOwner: true } },
+      sessionId: true,
+      startedAt: true,
+      userId: true,
+    },
+    where: { sessionId: { in: present(grants.map((g) => g.targetSessionId)) } },
   });
+  const sessionById = new Map(sessions.map((s) => [s.sessionId, s]));
+  const people = await getPrisma().user.findMany({
+    select: PERSON,
+    where: {
+      id: {
+        in: present([
+          ...grants.flatMap((g) => [g.granteeUserId, g.grantedByUserId, g.targetUserId]),
+          ...sessions.map((s) => s.userId),
+        ]),
+      },
+    },
+  });
+  const personById = new Map(people.map((p) => [p.id, p]));
+  const person = (id: string | null | undefined) => (id ? (personById.get(id) ?? null) : null);
+
+  return new Map(
+    grants.map((g) => {
+      const s = g.targetSessionId ? sessionById.get(g.targetSessionId) : undefined;
+      return [
+        g.id,
+        {
+          approver: person(g.grantedByUserId),
+          owner: person(g.scope === 'SINGLE_SESSION' ? s?.userId : g.targetUserId),
+          requester: person(g.granteeUserId),
+          session: s
+            ? {
+                agentType: s.agentType,
+                repo: s.repo ? `${s.repo.githubOwner}/${s.repo.githubName}` : null,
+                startedAt: s.startedAt,
+              }
+            : null,
+        },
+      ];
+    }),
+  );
 }
 
 /** Job configs and each job's latest run, for the jobs admin page. */
