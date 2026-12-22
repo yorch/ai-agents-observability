@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { noPrCost } from '../src/components/me/PrStateBadge';
+import { noPrCost, PrStateBadge } from '../src/components/me/PrStateBadge';
 import { ShareLink } from '../src/components/me/ShareSessionButton';
 import { SummaryCards } from '../src/components/me/SummaryCards';
 
@@ -13,9 +13,14 @@ vi.mock('../src/lib/auth', () => ({
 vi.mock('../src/lib/search-queries', () => ({ MIN_QUERY_LENGTH: 3, searchOwnTranscripts }));
 
 it('does not promise a cost for a PR that was closed without a merge', () => {
-  expect(noPrCost('open').cell).toBe('after merge');
-  expect(noPrCost('closed').cell).toBe('not merged');
-  expect(noPrCost('closed').text).not.toContain('Check back');
+  expect(noPrCost('OPEN').cell).toBe('after merge');
+  expect(noPrCost('CLOSED').cell).toBe('not merged');
+  expect(noPrCost('CLOSED').text).not.toContain('Check back');
+});
+
+it('colours the state of a PR as the database stores it', () => {
+  expect(renderToStaticMarkup(<PrStateBadge state="MERGED" />)).toContain('text-merged');
+  expect(renderToStaticMarkup(<PrStateBadge state="CLOSED" />)).toContain('crit');
 });
 
 it('shows the share link as text that can be selected', () => {

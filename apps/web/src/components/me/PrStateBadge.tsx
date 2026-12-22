@@ -5,7 +5,8 @@ import { Badge } from '@/components/ui';
  * read as merged — a domain colour with its own token, not a chart series slot
  * that would move the next time the series palette is re-tuned.
  */
-export function PrStateBadge({ state }: { state: string }) {
+export function PrStateBadge({ state: stored }: { state: string }) {
+  const state = stored.toLowerCase(); // stored as OPEN, CLOSED, MERGED
   if (state === 'merged') {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-merged-line bg-merged-soft px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-merged">
@@ -20,13 +21,13 @@ export function PrStateBadge({ state }: { state: string }) {
 
 /** What stands in for the cost of a pull request that has none: it is counted at the merge. */
 export function noPrCost(state: string): { cell: string; text: string } {
-  if (state === 'open') {
+  if (state === 'OPEN') {
     return {
       cell: 'after merge',
       text: 'The cost is counted when this PR is merged. Check back then.',
     };
   }
-  return state === 'closed'
+  return state === 'CLOSED'
     ? {
         cell: 'not merged',
         text: 'This PR was closed without being merged, so no cost was counted for it.',

@@ -40,6 +40,6 @@ export async function runBackfillSessionEnds(db: JobRawDb, logger?: Logger): Pro
       `);
     }
     logger?.info({ chunks: chunks.length, jobName, updated }, 'Session end backfill complete');
-    return { summary: updated === 0 ? 'Nothing to correct.' : `Corrected ${updated} end times.` };
+    return { summary: updated === 0 ? 'Nothing to correct.' : `End times corrected: ${updated}.` };
   });
 }
