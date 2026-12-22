@@ -19,11 +19,9 @@ import { type CodeOutcome, codeOutcomeOrThrow, redeemCodeInTx } from './codes';
 import { constantTimeEqual, randomToken, sha256Hex } from './crypto';
 import { type DbOrTx, inTx, type Tx, writeAudit } from './db';
 import { OAuthError } from './errors';
-import { revokeFamilyRows } from './revocation';
+import { ACCESS_REVOKED_REASON, FAMILY_REVOKED_WHERE, revokeFamilyRows } from './revocation';
 
 export const REFRESH_TOKEN_PREFIX = 'mcr_';
-/** `revokedReason` for a single revoked access token (does NOT revoke the family). */
-export const ACCESS_REVOKED_REASON = 'access_revoked';
 /** Live refresh families one user may hold for one client; the oldest are revoked beyond it. */
 export const MAX_LIVE_FAMILIES_PER_USER_CLIENT = 10;
 /** `revokedReason` for a family evicted by `MAX_LIVE_FAMILIES_PER_USER_CLIENT`. */
@@ -60,14 +58,7 @@ const SLIDING_MS = TOKEN_LIFETIMES.refreshSlidingSeconds * 1000;
 export async function isFamilyRevoked(tx: DbOrTx, familyId: string): Promise<boolean> {
   const hit = await tx.oAuthToken.findFirst({
     select: { id: true },
-    where: {
-      familyId,
-      // A row revoked with NO reason still counts as a family revocation (a future
-      // revokedAt-only writer must not silently stop killing the family): SQL's
-      // NOT IN would drop NULLs, so say so explicitly.
-      OR: [{ revokedReason: null }, { revokedReason: { notIn: [ACCESS_REVOKED_REASON] } }],
-      revokedAt: { not: null },
-    },
+    where: { familyId, ...FAMILY_REVOKED_WHERE },
   });
   return hit !== null;
 }

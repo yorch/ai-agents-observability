@@ -2,6 +2,7 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { Badge, Card, CardEmpty, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { frictionBadge } from '@/lib/effectiveness';
 import { fmtUsd } from '@/lib/fmt';
+import { MIN_CLUSTER_SESSIONS, MIN_CLUSTER_USERS } from '@/lib/knowledge-queries';
 import { getPromptIntents, type PromptIntentRow } from '@/lib/prompt-queries';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
@@ -11,8 +12,6 @@ export const dynamic = 'force-dynamic';
 // E3: Prompt pattern mining — clusters user prompts by intent and shows
 // success/cost per cluster. Same trust model as /org/knowledge: aggregate,
 // visibility-scoped, small-n suppressed, no conversation content shown.
-const MIN_SESSIONS = 3;
-const MIN_USERS = 2;
 
 export default async function OrgPromptsPage({
   searchParams,
@@ -24,12 +23,7 @@ export default async function OrgPromptsPage({
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
   const since = daysAgo(range);
-  const { intents, totalSessions } = await getPromptIntents(since);
-
-  const visible = intents.filter((i) => i.sessionCount >= MIN_SESSIONS && i.userCount >= MIN_USERS);
-  const suppressed = intents.filter(
-    (i) => i.sessionCount > 0 && (i.sessionCount < MIN_SESSIONS || i.userCount < MIN_USERS),
-  ).length;
+  const { intents: visible, suppressed, totalSessions } = await getPromptIntents(since);
 
   return (
     <div className="space-y-6">
@@ -55,8 +49,8 @@ export default async function OrgPromptsPage({
           >
             {visible.length === 0 ? (
               <CardEmpty>
-                No intent cleared the small-n threshold ({MIN_SESSIONS}+ sessions across {MIN_USERS}
-                + developers) in this period.
+                No intent cleared the small-n threshold ({MIN_CLUSTER_SESSIONS}+ sessions across{' '}
+                {MIN_CLUSTER_USERS}+ developers) in this period.
               </CardEmpty>
             ) : (
               <div className="space-y-2.5">
@@ -98,7 +92,8 @@ export default async function OrgPromptsPage({
             <span className="font-mono"> implement</span> and
             <span className="font-mono"> test</span>), so cost figures overlap and do not partition
             org spend. Counts are aggregate and visibility-scoped to org-metadata sharers; intents
-            touched by fewer than {MIN_SESSIONS} sessions or {MIN_USERS} developers are suppressed
+            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_CLUSTER_USERS} developers
+            are suppressed
             {suppressed > 0 ? ` (${suppressed} hidden this window)` : ''}. No conversation content
             is shown — drill-down into any individual transcript still goes through the audited
             search and session paths.

@@ -325,33 +325,68 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     await approve(r, 'me_share_session');
     const res = await apply(r, 'me_share_session', args, p.confirm_token);
     expect(code(res)).toBe('not_found');
-    expect(res.errorBody?.error.message).toBe('The target was not found.');
+    expect(res.errorBody?.error.message).toMatch(/^No active account uses that email address\./);
     expect(res.raw).not.toContain('canary-echo-91c3');
   });
 
-  it('never resolves to an investigation grant an administrator approved', async () => {
+  it('refuses to share with yourself before any approval is requested', async () => {
+    const r = await ready();
+    r.h.db.one('user', (u) => u.id === USER_A).email = 'me@example.com';
+    seedSession(r.h, SESSION_A, USER_A);
+    const res = await callTool(r, 'me_share_session', {
+      confirm: false,
+      days: 7,
+      recipient_email: 'ME@example.com',
+      session_id: SESSION_A,
+    });
+    expect(code(res)).toBe('forbidden');
+    expect(r.h.db.rows('oAuthConfirmation')).toHaveLength(0);
+  });
+
+  it('a preview does not reveal whether an address has an account', async () => {
+    const r = await ready();
+    r.h.addUser(USER_B);
+    r.h.db.one('user', (u) => u.id === USER_B).email = 'bob@example.com';
+    seedSession(r.h, SESSION_A, USER_A);
+    for (const recipient_email of ['bob@example.com', 'nobody@example.com']) {
+      const p = await preview(r, 'me_share_session', {
+        days: 7,
+        recipient_email,
+        session_id: SESSION_A,
+      });
+      expect(p.approval_required).toBe(true);
+      expect(p.diff).toHaveLength(2);
+    }
+  });
+
+  it('cannot end access an admin approved on the own session', async () => {
     const r = await ready();
     r.h.addUser(USER_B);
     seedSession(r.h, SESSION_A, USER_A);
-    const id = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     r.h.db.rows('accessGrant').push({
       expiresAt: new Date('2027-01-01'),
       grantedAt: new Date('2025-12-31'),
       grantedByUserId: USER_B,
       granteeUserId: USER_B,
-      id,
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       revokedAt: null,
       targetSessionId: SESSION_A,
     });
-    for (const target of [{ grant_id: id }, { grantee_user_id: USER_B }]) {
-      const res = await callTool(r, 'me_revoke_session_share', {
-        confirm: false,
-        session_id: SESSION_A,
-        ...target,
-      });
-      expect(code(res)).toBe('not_found');
-    }
+    const res = await callTool(r, 'me_revoke_session_share', {
+      confirm: false,
+      grant_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      session_id: SESSION_A,
+    });
+    expect(code(res)).toBe('forbidden');
+    // Addressed by person, only the owner's own shares are candidates.
+    const byPerson = await callTool(r, 'me_revoke_session_share', {
+      confirm: false,
+      grantee_user_id: USER_B,
+      session_id: SESSION_A,
+    });
+    expect(code(byPerson)).toBe('not_found');
     expect(r.h.db.one('accessGrant').revokedAt).toBeNull();
+    expect(r.h.db.rows('oAuthConfirmation')).toHaveLength(0);
   });
 
   it('revokes by grantee user id; refuses another user session and ambiguous input', async () => {
@@ -370,6 +405,7 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     const args = { grantee_user_id: USER_B, session_id: SESSION_A };
     const p = await preview(r, 'me_revoke_session_share', args);
     expect(p.tier).toBe(2);
+    expect(p.diff[0]).toMatchObject({ after: null, field: 'recipient' });
     await approve(r, 'me_revoke_session_share');
     const done = await apply(r, 'me_revoke_session_share', args, p.confirm_token);
     expect(done.isError).toBe(false);
@@ -401,14 +437,22 @@ describe('me_revoke_cli_token (tier 2)', () => {
   it('revokes an own hook token after approval and audits HOOK_TOKEN_REVOKED', async () => {
     const r = await ready();
     r.h.addUser(USER_B);
-    r.h.db
-      .rows('authToken')
-      .push(
-        { id: MINE, kind: 'HOOK', revokedAt: null, userId: USER_A },
-        { id: THEIRS, kind: 'HOOK', revokedAt: null, userId: USER_B },
-      );
+    r.h.db.rows('authToken').push(
+      {
+        createdAt: new Date('2025-11-01'),
+        id: MINE,
+        kind: 'HOOK',
+        revokedAt: null,
+        userId: USER_A,
+      },
+      { id: THEIRS, kind: 'HOOK', revokedAt: null, userId: USER_B },
+    );
     const p = await preview(r, 'me_revoke_cli_token', { token_id: MINE });
     expect(p.approval_required).toBe(true);
+    expect(p.diff[0]).toMatchObject({
+      before: { value: '2025-11-01T00:00:00.000Z' },
+      field: 'token_created_at',
+    });
     await approve(r, 'me_revoke_cli_token');
     const done = await apply(r, 'me_revoke_cli_token', { token_id: MINE }, p.confirm_token);
     expect(done.isError).toBe(false);
@@ -524,7 +568,11 @@ describe('me_link_session_pull_request / me_unlink_session_pull_request (tier 1)
       session_id: SESSION_A,
     });
     expect(p).toMatchObject({ approval_required: false, tier: 1 });
-    expect(p.diff).toEqual([{ after: true, before: false, field: 'pull_request_linked' }]);
+    const pr = { untrusted: true, value: 'Acme/App#7' };
+    expect(p.diff).toEqual([
+      { after: pr, before: pr, field: 'pull_request' },
+      { after: true, before: false, field: 'pull_request_linked' },
+    ]);
   });
 
   it('refuses to unlink an automatic link', async () => {

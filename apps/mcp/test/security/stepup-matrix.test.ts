@@ -153,6 +153,21 @@ async function start(c: Case, over: { who?: PersonKey } = {}) {
   return api;
 }
 
+/** Different values of the same type; the tool's own schema decides which one is valid. */
+function variants(v: unknown): unknown[] {
+  if (typeof v === 'boolean') {
+    return [!v];
+  }
+  if (typeof v === 'number') {
+    return [v === 1 ? 2 : v - 1 >= 1 ? v - 1 : v + 1];
+  }
+  if (typeof v === 'string') {
+    // free text; an id with another last digit; an email; another configurable job
+    return [`${v}-x`, v.replace(/.$/, (c) => (c === '9' ? '8' : '9')), `x${v}`, 'link-turn-events'];
+  }
+  return Array.isArray(v) && v.length > 0 ? variants(v[0]).map((x) => [...v, x]) : [];
+}
+
 /** Change one scalar argument so the call is still schema-valid but not the previewed one. */
 function tamper(c: Case): Record<string, unknown> {
   const args = structuredClone(c.args);
@@ -160,20 +175,14 @@ function tamper(c: Case): Record<string, unknown> {
     if (k === 'confirm' || k === 'confirm_token') {
       continue;
     }
-    if (typeof v === 'boolean') {
-      args[k] = !v;
-    } else if (typeof v === 'number') {
-      args[k] = v === 1 ? 2 : v - 1 >= 1 ? v - 1 : v + 1;
-    } else if (typeof v === 'string' && !['team', 'confirm_phrase', 'kind'].includes(k)) {
-      args[k] = `${v}-x`;
-    } else if (Array.isArray(v) && v.length > 0) {
-      args[k] = [...v, typeof v[0] === 'string' ? `${v[0]}-x` : v[0]];
-    } else {
+    if (['team', 'confirm_phrase', 'kind'].includes(k)) {
       continue;
     }
-    const parsed = c.tool.input.safeParse(args);
-    if (parsed.success) {
-      return args;
+    for (const other of variants(v)) {
+      args[k] = other;
+      if (c.tool.input.safeParse(args).success) {
+        return args;
+      }
     }
     args[k] = v;
   }

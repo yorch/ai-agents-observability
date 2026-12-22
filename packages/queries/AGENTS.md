@@ -26,6 +26,9 @@ the seed.
 - **Query modules** (`src/*-queries.ts`, `src/page-queries/`): sessions, search, me,
   org, team, reporting, PRs, routing, model policy, quality, security, knowledge,
   prompts, ROI, insights, trends, and cohort/scatter/oversight views.
+- **Small-group suppression.** An org or team aggregate that could describe one person is
+  held back in the query (`MIN_COHORT_*`, `MIN_CLUSTER_*`, `MIN_BUCKET_SCORED`), never only
+  in a component: `apps/mcp` returns the same rows to a client.
 - **Audit reads** (`src/audit-queries.ts`): `countDistinctToolCalls` counts distinct tool
   CALLS (by request id) an actor made in a window, from `audit_log` joined to
   `audit_log_context`. It backs the durable `org_search_transcripts` daily cap. These tables

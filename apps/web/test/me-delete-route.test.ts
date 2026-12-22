@@ -9,12 +9,17 @@ vi.mock('@/lib/api-logging', () => ({
   withRouteLogging: (_name: string, handler: unknown) => handler,
 }));
 vi.mock('@/lib/auth', () => ({ currentUser: async () => ({ id: 'u1' }) }));
+vi.mock('@/lib/config', () => ({ getConfig: () => ({ appBaseUrl: 'http://localhost' }) }));
 vi.mock('@/lib/web-action-ctx', () => ({ webActionCtx: async () => ({}) }));
 
 async function post(): Promise<Response> {
   const { POST } = await import('../src/app/api/me/delete/route');
   return (POST as unknown as (req: Request) => Promise<Response>)(
-    new Request('http://localhost/api/me/delete', { body: '{}', method: 'POST' }),
+    new Request('http://localhost/api/me/delete', {
+      body: '{}',
+      headers: { origin: 'http://localhost' },
+      method: 'POST',
+    }),
   );
 }
 
