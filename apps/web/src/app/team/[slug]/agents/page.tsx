@@ -1,13 +1,18 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { AgentsTable } from '@/components/team-org/AgentsTable';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import { EmptyState, Stat } from '@/components/ui';
 import { getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getTeamSubagentStats, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Subagents');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +29,7 @@ export default async function TeamAgentsPage({
   const { teamId, teamName } = await requireTeamLead(slug);
 
   const since = daysAgo(range);
-  const { visibleIds } = await resolveTeamVisibility(teamId);
+  const { totalCount, visibleIds } = await resolveTeamVisibility(teamId);
   const [agents, coverage] = await Promise.all([
     getTeamSubagentStats(visibleIds, since),
     getAttributionCoverage(visibleIds, since),
@@ -39,13 +44,14 @@ export default async function TeamAgentsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Sub-agent usage · trailing ${range} days`}
+        description="The subagents that agents start for parts of their work"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Agents"
       />
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label={`Agent spawns (${range}d)`} value={totalSpawns.toLocaleString()} />
+        <Stat label="Subagent starts" value={totalSpawns.toLocaleString()} />
         <Stat label="Agent types" value={distinctTypes.toString()} />
         {/* P14-004. Two lenses on the same dollars, never a total — hence two
             tiles with distinct labels rather than one "cost" figure. */}
@@ -64,7 +70,7 @@ export default async function TeamAgentsPage({
       <CostAttributionNote coverage={coverage} />
 
       {agents.length === 0 ? (
-        <EmptyState>No sub-agent activity recorded in the last {range} days.</EmptyState>
+        <EmptyState>No subagent activity recorded in the last {range} days.</EmptyState>
       ) : (
         <AgentsTable agents={agents} totalSpawns={totalSpawns} />
       )}

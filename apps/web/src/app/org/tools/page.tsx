@@ -3,7 +3,17 @@ import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { ArrowRightIcon } from '@/components/icons';
 import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, CardEmpty, Cell, ChartHover, Row, SeriesBadge, Stat, Table } from '@/components/ui';
+import {
+  BarChart,
+  Card,
+  CardEmpty,
+  Cell,
+  ChartHover,
+  Row,
+  SeriesBadge,
+  Stat,
+  Table,
+} from '@/components/ui';
 import { cx } from '@/components/ui/cx';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { ciPassRate } from '@/lib/ci-pass-rate';
@@ -34,6 +44,8 @@ import {
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 import { toolCategoryLabel } from '@/lib/tool-category-labels';
+
+export const metadata = { title: 'Tools · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgToolsPage({
@@ -93,17 +105,22 @@ export default async function OrgToolsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Tools & skills · trailing ${range} days · across the org`}
+        description="What agents do: the tools and skills they call"
         range={range}
         title="Tools"
       />
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label="Tool calls" value={totalCalls.toLocaleString()} sub={`last ${range}d`} />
-        <Stat label="Unique tools" value={uniqueTools.toLocaleString()} />
+        <Stat label="Tool calls" value={totalCalls.toLocaleString()} sub="in this period" />
+        <Stat
+          label="Unique tools"
+          value={uniqueTools.toLocaleString()}
+          sub="called at least once"
+        />
         <Stat
           label="Denial rate"
+          sub="tool calls that were refused"
           value={totalCalls > 0 ? `${(overallDenyRate * 100).toFixed(1)}%` : '—'}
           accent={overallDenyRate > 0.05 ? 'warn' : undefined}
         />
@@ -112,14 +129,14 @@ export default async function OrgToolsPage({
 
       {/* Daily volume trend */}
       {dailyVolume.length > 0 && (
-        <Card title={`Daily tool call volume (${range}d)`}>
+        <Card title="Daily tool calls">
           <DailyVolumeBars volume={dailyVolume} />
           <HiddenNote noun="day" rows={dailyVolume} />
         </Card>
       )}
 
       {/* Top tools table */}
-      <Card title={`Top 20 tools (${range}d)`} contentClassName="space-y-3">
+      <Card title="Top 20 tools" contentClassName="space-y-3">
         <HiddenNote noun="tool" rows={tools} />
         {tools.length === 0 ? (
           tools.hidden ? null : (
@@ -137,7 +154,7 @@ export default async function OrgToolsPage({
         {/* Category breakdown */}
         <Card
           title="By category"
-          caption="Top-level calls only; sub-agent spawns excluded; uncategorised calls counted as Other"
+          caption="Without the calls that start a subagent. Calls with no category count as Other."
           contentClassName="space-y-3"
         >
           <HiddenNote noun="category" rows={categories} />
@@ -220,74 +237,23 @@ export default async function OrgToolsPage({
 }
 
 function DailyVolumeBars({ volume }: { volume: DailyToolVolumeRow[] }) {
-  const max = Math.max(...volume.map((v) => v.callCount), 1);
   const anyDenied = volume.some((v) => v.denyCount > 0);
-  // Thin the date labels the way BarChart does so neighbours never collide.
-  const labelEvery = Math.ceil(volume.length / 10);
   return (
     <>
-      {/*
-        `denyCount` used to exist only in `title` AND as a warn-coloured region —
-        unreachable by keyboard, and colour as the sole visual encoding. It is now
-        rendered as text whenever it is non-zero, so the fact of a denial does not
-        depend on distinguishing two hues.
-
-        The `Legend` primitive is deliberately NOT used here. It paints its
-        swatches from the SERIES palette (`seriesBg(index)`), and these bars are
-        `accent-muted` with a `warn` sub-bar — `warn` being correct, since a
-        denial is a state rather than a chart series, which is exactly what the
-        status tokens are reserved for. Passing this through `Legend` would show
-        two series colours that appear nowhere in the chart, which is worse than
-        no legend. This one maps the real tokens instead.
-      */}
-      <ChartHover>
-        <div className="overflow-x-auto pt-6">
-          <div className="flex h-28 min-w-[480px] items-end gap-0.5">
-            {volume.map((v, i) => {
-              const height = Math.max(4, (v.callCount / max) * 112);
-              const denyHeight = v.callCount > 0 ? (v.denyCount / v.callCount) * height : 0;
-              const label = fmtDayShort(new Date(v.day));
-              return (
-                <div
-                  key={v.day.toISOString()}
-                  className="flex min-w-0 flex-1 flex-col items-center gap-1"
-                >
-                  <span className="text-[10px] text-text-3">{v.callCount}</span>
-                  <div
-                    role="img"
-                    // biome-ignore lint/a11y/noNoninteractiveTabindex: chart marks need keyboard tooltip parity
-                    tabIndex={0}
-                    aria-label={`${label}: ${v.callCount} calls, ${v.denyCount} denied`}
-                    data-tip={`${label}|${v.callCount} calls · ${v.denyCount} denied`}
-                    className="w-full rounded-t bg-accent-muted relative min-h-1 outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent"
-                    style={{ height: `${height}px` }}
-                  >
-                    {denyHeight > 0 && (
-                      <div
-                        className="absolute right-0 bottom-0 left-0 rounded-t bg-warn"
-                        style={{ height: `${denyHeight}px` }}
-                      />
-                    )}
-                  </div>
-                  {/* Text, not colour, is what says a denial happened. */}
-                  <span className="h-3 text-[10px] leading-3 text-warn">
-                    {v.denyCount > 0 ? v.denyCount : ''}
-                  </span>
-                  <span className="h-3 w-full whitespace-nowrap text-center text-[10px] text-text-3">
-                    {i % labelEvery === 0 ? label : ''}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </ChartHover>
-      {anyDenied && (
-        <p className="mt-2 flex items-center gap-1.5 text-xs text-text-2">
-          <span className="h-2 w-2 shrink-0 rounded-sm bg-warn" />
-          Number under a bar: denied calls (also in the chart data table)
-        </p>
-      )}
+      <BarChart
+        data={volume.map((v) => ({
+          label: fmtDayShort(new Date(v.day)),
+          tip: `${v.callCount.toLocaleString()} ${v.callCount === 1 ? 'call' : 'calls'}, ${v.denyCount.toLocaleString()} denied`,
+          values: anyDenied ? [v.callCount - v.denyCount, v.denyCount] : [v.callCount],
+        }))}
+        format={(v) => v.toLocaleString()}
+        integer
+        series={anyDenied ? ['Allowed calls', 'Denied calls'] : ['Tool calls']}
+        // A denial is a state, not a chart series, so it takes the status hue.
+        seriesClass={['bg-accent-muted', 'bg-warn']}
+        xTitle="Day (UTC)"
+        yTitle="Tool calls"
+      />
       <details className="mt-4 text-sm text-text-2">
         <summary className="cursor-pointer text-text-3">View chart data</summary>
         <Table
@@ -318,11 +284,11 @@ function ToolsTable({ tools }: { tools: ToolStatRow[] }) {
       columns={[
         { label: 'Tool' },
         { label: 'Category' },
-        { align: 'right', label: 'Calls' },
+        { align: 'right', label: 'Tool calls' },
         { align: 'right', label: 'Denied' },
         { align: 'right', label: 'Deny %' },
         { align: 'right', label: 'Avg duration' },
-        { align: 'right', label: 'Users' },
+        { align: 'right', label: 'Developers' },
         // P14-004: two lenses on the same dollars, labelled apart so neither
         // reads as this tool's total spend — which their sum is not.
         { align: 'right', label: 'Turn share' },
@@ -468,7 +434,7 @@ function SkillsTable({ adoption, skills }: { adoption: SkillAdoptionRow[]; skill
         { label: 'Name' },
         { label: 'Type' },
         { align: 'right', label: 'Invocations' },
-        { align: 'right', label: 'Users' },
+        { align: 'right', label: 'Developers' },
         // The pre-P14-004 proxy, kept next to the real numbers rather than
         // replaced: it is the mean cost of whole sessions that used this skill,
         // credited entirely to it. Retiring it is someone's decision to take.
@@ -703,7 +669,9 @@ function SkillRoiTable({ rows }: { rows: SkillRoiRow[] }) {
           })}
         </div>
       </ChartHover>
-      <p className="text-xs text-text-3">pass = success ÷ (success + failure); pending excluded</p>
+      <p className="text-xs text-text-3">
+        Pass rate: sessions whose CI passed, of those where it passed or failed.
+      </p>
       <details className="text-sm text-text-2">
         <summary className="cursor-pointer text-text-3">View CI outcomes</summary>
         <Table

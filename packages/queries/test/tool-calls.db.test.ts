@@ -193,6 +193,13 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     ]);
   });
 
+  it('the session timeline marks the call that failed, and only that one', async () => {
+    const events = await sessions.getSessionEvents(USER, CLAUDE);
+    expect(events.filter((e) => e.toolFailed)).toMatchObject([
+      { eventType: 'PostToolUse', mcpServer: SERVER },
+    ]);
+  });
+
   it('skills: me, team and org agree, and a typed command counts once', async () => {
     const mine = await insights.getSkillUsage(USER, since);
     expect(mine.find((r) => r.skillName === SKILL)).toMatchObject({ useCount: 1 });

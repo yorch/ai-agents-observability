@@ -1,3 +1,4 @@
+import { cx, Method } from '@/components/ui';
 import type { AttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtPct } from '@/lib/fmt';
 
@@ -30,42 +31,47 @@ export function CostAttributionNote({
   coverage: AttributionCoverage;
 }) {
   return (
-    <div className={className}>
-      <p className="text-xs text-text-3">
-        <span className="text-text-2">Turn share</span> divides each assistant turn&rsquo;s cost
-        evenly across the tool calls that turn issued.{' '}
-        <span className="text-text-2">Downstream</span> is the input-side cost that a tool&rsquo;s
-        output added to the next turn, apportioned by output size — an approximation, since bytes
-        only stand in for tokens. The two read the <em>same</em> dollars from different ends, so
-        they are not meant to be added together.
-      </p>
-      <p className="mt-1 text-xs text-text-3">
+    <div className={cx('space-y-2', className)}>
+      <p className="text-xs text-text-2">
+        Turn share and Downstream are two views of the same cost. Do not add them together.{' '}
         <CoverageSentence coverage={coverage} />
       </p>
+      <Method summary="How turn share and downstream are calculated">
+        <p>
+          <span className="text-text">Turn share</span> divides the cost of each assistant turn
+          evenly across the tool calls that turn made.
+        </p>
+        <p>
+          <span className="text-text">Downstream</span> is what a tool&rsquo;s output added to the
+          input of the next turn. It is split by output size, so it is an approximation: bytes stand
+          in for tokens.
+        </p>
+      </Method>
     </div>
   );
 }
 
 function CoverageSentence({ coverage }: { coverage: AttributionCoverage }) {
   if (coverage.totalSessions === 0 || coverage.ratio === null) {
-    return <>No sessions in this window, so there is nothing to attribute.</>;
+    return <>No sessions in this period.</>;
   }
   if (coverage.linkedSessions === 0) {
     return (
       <>
-        No session in this window reports per-turn linkage yet, so every attributed figure reads
-        &ldquo;—&rdquo;. That is a gap in capture, not a cost of zero.
+        No agent reported which turn made which call in this period, so every figure reads
+        &ldquo;—&rdquo;. That means not measured, not zero.
       </>
     );
   }
   return (
     <>
-      Attribution covers{' '}
-      <span className="font-mono text-text-2">
-        {coverage.linkedSessions.toLocaleString()}/{coverage.totalSessions.toLocaleString()}
+      They cover{' '}
+      <span className="font-mono">
+        {coverage.linkedSessions.toLocaleString()} of {coverage.totalSessions.toLocaleString()}
       </span>{' '}
-      sessions ({fmtPct(coverage.ratio)}) — the ones whose agent reported per-turn linkage. Anything
-      outside that reads &ldquo;—&rdquo; rather than a cost of zero.
+      sessions ({fmtPct(coverage.ratio)}).{' '}
+      {coverage.linkedSessions < coverage.totalSessions &&
+        ' The rest read \u201c\u2014\u201d: not measured, not zero.'}
     </>
   );
 }

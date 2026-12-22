@@ -119,9 +119,9 @@ export function AreaLine({
         </div>
       </ChartHover>
       <div className="mt-2 ml-10 flex justify-between gap-3 text-[10px] text-text-3">
-        <span>{startLabel}</span>
+        <span className="shrink-0 whitespace-nowrap">{startLabel}</span>
         <span className="text-center">{midLabel}</span>
-        <span className="text-right">{endLabel}</span>
+        <span className="shrink-0 whitespace-nowrap text-right">{endLabel}</span>
       </div>
     </>
   );

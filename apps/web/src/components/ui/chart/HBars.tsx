@@ -18,7 +18,9 @@ export function HBars({ rows, tinted = false }: { rows: HBarDatum[]; tinted?: bo
   if (rows.length === 0) {
     return <p className="py-6 text-center text-sm text-text-3">Nothing recorded yet.</p>;
   }
-  const max = Math.max(...rows.map((r) => r.value), 1);
+  // `|| 1` only guards the division: a floor of 1 drew a model that is 94% of a
+  // $0.10 total as an almost empty bar.
+  const max = Math.max(...rows.map((r) => r.value)) || 1;
   // Tinting only carries meaning while every row can have its own hue. Past
   // six the palette would repeat, which reads as "these two are the same" — so
   // fall back to a single accent, where the bar length is the only encoding.
@@ -27,14 +29,15 @@ export function HBars({ rows, tinted = false }: { rows: HBarDatum[]; tinted?: bo
   return (
     <ul className="space-y-2.5">
       {rows.map((row, i) => (
-        <li key={row.label} className="grid grid-cols-[minmax(0,7rem)_1fr_auto] items-center gap-3">
-          <span className="truncate text-xs text-text-2" title={row.label}>
-            {row.label}
-          </span>
+        <li
+          key={row.label}
+          className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-3"
+        >
+          <span className="text-xs text-text-2 [overflow-wrap:anywhere]">{row.label}</span>
           <span className="block h-2 overflow-hidden rounded-full bg-surface-2">
             <span
               className={`block h-full rounded-r-full ${tint ? seriesBg(row.index ?? i) : 'bg-accent'}`}
-              style={{ width: `${Math.max(1.5, (row.value / max) * 100)}%` }}
+              style={{ width: `${row.value > 0 ? Math.max(1.5, (row.value / max) * 100) : 0}%` }}
             />
           </span>
           <span className="text-right font-mono text-xs text-text">{row.display}</span>

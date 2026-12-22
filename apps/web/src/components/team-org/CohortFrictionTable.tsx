@@ -10,19 +10,19 @@ import { fmtFriction } from '@/lib/fmt';
 // already visibility-scoped to org-metadata sharers and leaves out small cohorts.
 export function CohortFrictionTable({ rows }: { rows: CohortFrictionRow[] }) {
   return (
-    <Card title="Cohort friction divergence" contentClassName="space-y-3">
+    <Card title="Friction by start month" contentClassName="space-y-3">
       <p className="text-xs text-text-2">
-        Median friction by first-seen-month cohort. Diverging newer cohorts may signal an onboarding
-        or enablement gap. Aggregate, ≥3 devs per cohort.
+        Median friction of the developers who started in the same month. If newer groups stay higher
+        than older ones, onboarding may need help. A group needs at least 3 developers.
       </p>
 
       {rows.length === 0 ? (
-        <CardEmpty>Not enough data per cohort to compare.</CardEmpty>
+        <CardEmpty>No month has enough developers to compare.</CardEmpty>
       ) : (
         <Table
           columns={[
-            { label: 'Cohort' },
-            { align: 'right', label: 'Devs' },
+            { label: 'Started in' },
+            { align: 'right', label: 'Developers' },
             { align: 'right', label: 'Median friction' },
             { label: 'Scale 0–1' },
           ]}

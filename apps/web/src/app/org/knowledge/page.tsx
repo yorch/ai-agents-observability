@@ -1,5 +1,5 @@
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, CardEmpty, EmptyState } from '@/components/ui';
+import { Card, CardEmpty, EmptyState, Method } from '@/components/ui';
 import {
   getKnowledgeTopics,
   type KnowledgeTopicRow,
@@ -8,6 +8,8 @@ import {
 import { requireOrgViewer } from '@/lib/roles';
 import { MIN_GROUP_USERS } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Knowledge · Org' };
 
 export const dynamic = 'force-dynamic';
 
@@ -36,7 +38,7 @@ export default async function OrgKnowledgePage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`What developers asked agents about · trailing ${range} days · aggregate topic counts, no individual content`}
+        description="What people ask agents about, by topic. Counts only, no content"
         range={range}
         title="Knowledge"
       />
@@ -52,7 +54,7 @@ export default async function OrgKnowledgePage({
           <Card contentClassName="space-y-4">
             <div>
               <h2 className="font-display text-sm font-semibold text-text">
-                Topics by session reach
+                Topics by share of sessions
               </h2>
               <p className="mt-0.5 text-xs text-text-3">
                 Share of the {totalSessions.toLocaleString()} indexed sessions whose prompts touched
@@ -62,8 +64,8 @@ export default async function OrgKnowledgePage({
             </div>
             {visible.length === 0 ? (
               <CardEmpty>
-                No topic cleared the small-n threshold ({MIN_CLUSTER_SESSIONS}+ sessions across{' '}
-                {MIN_GROUP_USERS}+ developers) in this period.
+                No topic has {MIN_CLUSTER_SESSIONS} sessions from {MIN_GROUP_USERS} developers in
+                this period.
               </CardEmpty>
             ) : (
               <div className="space-y-2.5">
@@ -74,15 +76,18 @@ export default async function OrgKnowledgePage({
             )}
           </Card>
 
-          <p className="text-xs text-text-3">
-            Topics are matched by a fixed keyword taxonomy over user prompts — directional, not
-            exact. Counts are aggregate and visibility-scoped to org-metadata sharers; topics
-            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_GROUP_USERS} developers
-            are suppressed
-            {suppressed > 0 ? ` (${suppressed} hidden this window)` : ''}. No conversation content
-            is shown — drill-down into any individual transcript still goes through the audited
-            search and session paths.
-          </p>
+          <Method>
+            <p>
+              Prompts are matched to topics by a fixed list of keywords, so the result shows a
+              direction, not an exact count.
+            </p>
+            <p>
+              Only developers who share activity with the org are counted. A row needs{' '}
+              {MIN_CLUSTER_SESSIONS} sessions from {MIN_GROUP_USERS} developers
+              {suppressed > 0 ? `; ${suppressed} with fewer are left out here` : ''}. No prompt text
+              is shown.
+            </p>
+          </Method>
         </>
       )}
     </div>
@@ -96,7 +101,7 @@ function TopicBar({ topic, total }: { topic: KnowledgeTopicRow; total: number })
       <div className="flex items-baseline justify-between text-sm">
         <span className="text-text">{topic.label}</span>
         <span className="text-xs text-text-2">
-          {topic.sessionCount.toLocaleString()} sessions · {topic.userCount} devs ·{' '}
+          {topic.sessionCount.toLocaleString()} sessions · {topic.userCount} developers ·{' '}
           {(share * 100).toFixed(0)}%
         </span>
       </div>

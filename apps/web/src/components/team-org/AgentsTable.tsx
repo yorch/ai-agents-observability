@@ -24,7 +24,7 @@ export function AgentsTable({
           { label: 'Agent type' },
           { align: 'right', label: 'Spawns' },
           { align: 'right', label: 'Share' },
-          { align: 'right', label: 'Users' },
+          { align: 'right', label: 'Developers' },
           { align: 'right', label: 'Avg duration' },
           // Two lenses on the same dollars (P14-004) — labelled apart so
           // neither reads as this agent's total, which their sum is not.

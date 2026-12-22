@@ -11,6 +11,7 @@ import { ContributingSessions } from '../src/components/me/ContributingSessions'
 import { SessionsTable } from '../src/components/me/SessionsTable';
 import { SessionVisuals } from '../src/components/me/SessionVisuals';
 import { ShareForm, shareNote } from '../src/components/me/ShareSessionButton';
+import { Timeline } from '../src/components/me/Timeline';
 import { TeamSessionsTable } from '../src/components/team/TeamSessionsTable';
 import { ScopedTrendCharts } from '../src/components/team-org/ScopedTrendCharts';
 import { submitKeepingFields } from '../src/components/ui/ActionForm';
@@ -19,6 +20,7 @@ import { enumLabel } from '../src/lib/session-labels';
 const render = (el: ReactElement) => renderToStaticMarkup(el);
 
 const session = {
+  agentType: 'OPENCODE',
   costUsd: 1,
   durationSeconds: 60,
   eventCount: 40,
@@ -54,6 +56,31 @@ describe.each(Object.entries(tables))('%s friction', (_name, table) => {
     const html = render(table({ ...session, frictionScore: 0.42 }));
     expect(html).toContain('friction, 0.42');
     expect(html).not.toContain('42%');
+  });
+});
+
+describe.each(Object.entries(tables))('%s agent', (_name, table) => {
+  it('names the agent that ran the session', () => {
+    expect(render(table(session))).toContain('>opencode<');
+  });
+});
+
+describe('Timeline', () => {
+  const call = { eventType: 'PostToolUse', toolName: 'Bash', ts: session.startedAt };
+  const timeline = (over: object) =>
+    render(
+      createElement(Timeline, {
+        events: [{ ...call, ...over }] as never,
+        session: { ...session, clearCount: 0, compactionCount: 0, endedAt: null } as never,
+      }),
+    );
+
+  it('marks a failed call, and tells it from a denied one', () => {
+    expect(timeline({ toolFailed: true })).toMatch(/bg-crit-soft[\s\S]*failed/);
+    expect(timeline({ toolFailed: false, toolWasDenied: true })).toMatch(
+      /bg-crit-soft[\s\S]*denied/,
+    );
+    expect(timeline({ toolFailed: null })).not.toContain('bg-crit-soft');
   });
 });
 
@@ -122,17 +149,18 @@ describe('ScopedTrendCharts', () => {
         points: [point('2026-03-01', 2), point('2026-03-04', 1)] as never,
       }),
     );
-    const cells = [...html.matchAll(/aria-label="(\d{4}-\d\d-\d\d: \d+ sessions)"/g)].map(
+    const cells = [...html.matchAll(/data-tip="(\w{3}, \w{3} \d+, 2026\|\d+ sessions?)"/g)].map(
       (m) => m[1],
     );
     expect(cells).toEqual([
-      '2026-03-01: 2 sessions',
-      '2026-03-02: 0 sessions',
-      '2026-03-03: 0 sessions',
-      '2026-03-04: 1 sessions',
-      '2026-03-05: 0 sessions',
+      // Weekday rows, so the Sunday of the first week comes last.
+      'Mon, Mar 2, 2026|0 sessions',
+      'Tue, Mar 3, 2026|0 sessions',
+      'Wed, Mar 4, 2026|1 session',
+      'Thu, Mar 5, 2026|0 sessions',
+      'Sun, Mar 1, 2026|2 sessions',
     ]);
-    expect(html).toContain('role="group" aria-label="Activity calendar, 5 days"');
+    expect(html).toContain('Sessions per day from Mar 1, 2026 to Mar 5, 2026');
   });
 
   it('labels session counts with whole numbers', () => {

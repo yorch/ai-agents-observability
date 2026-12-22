@@ -42,6 +42,8 @@ import {
 import { getModelPolicies } from '@/lib/model-policy';
 import { buildRecommendations, type Recommendation } from '@/lib/recommendations';
 
+export const metadata = { title: 'Insights · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 function pct(num: number, den: number): string {
@@ -135,7 +137,7 @@ export default async function InsightsPage({
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-text">Insights</h1>
           <p className="mt-1 text-sm text-text-2">
-            Sessions · friction · shapes · MCP servers · tools · skills
+            Where your cost and friction come from · last {days} days · your sessions
           </p>
         </div>
         <DateRangePicker options={LONG_RANGES} range={days} />
@@ -231,8 +233,8 @@ function RecommendationsSection({ recs }: { recs: Recommendation[] }) {
 function SessionSummaryCards({ summary: s }: { summary: SessionSummaryRow }) {
   const cards = [
     { label: 'Sessions', value: s.sessionCount.toLocaleString() },
-    { label: 'Total cost', value: fmtUsd(s.totalCostUsd) },
-    { label: 'Avg cost / session', value: s.sessionCount > 0 ? fmtUsd(s.avgCostUsd) : '—' },
+    { label: 'Cost', value: fmtUsd(s.totalCostUsd) },
+    { label: 'Cost / session', value: s.sessionCount > 0 ? fmtUsd(s.avgCostUsd) : '—' },
     { label: 'Input tokens', value: fmtTokens(s.totalInputTokens) },
     { label: 'Output tokens', value: fmtTokens(s.totalOutputTokens) },
   ];
@@ -470,7 +472,7 @@ function SkillsSection({
                 <div className="space-y-1">
                   <span className="font-mono text-xs text-text">{r.skillName}</span>
                   {r.skillPath && (
-                    <span className="block text-xs text-text-3 truncate max-w-[160px]">
+                    <span className="block max-w-[220px] text-xs text-text-3 [overflow-wrap:anywhere]">
                       {r.skillPath}
                     </span>
                   )}
@@ -603,7 +605,9 @@ function SubagentsSection({
       <div className="space-y-2">
         {rows.map((r) => (
           <div key={r.subagentType} className="flex items-center justify-between gap-3 text-sm">
-            <span className="min-w-0 truncate font-mono text-xs text-text">{r.subagentType}</span>
+            <span className="min-w-0 font-mono text-xs text-text [overflow-wrap:anywhere]">
+              {r.subagentType}
+            </span>
             <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-text-2">
               <span>{r.useCount}×</span>
               <span>{pct(r.useCount, total)}</span>

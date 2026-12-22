@@ -37,7 +37,7 @@ export function TeamPrRollupTable({ rows }: { rows: TeamPrRollupRow[] }) {
                 #{row.prNumber}
               </a>
             </Cell>
-            <Cell className="text-text-2 truncate max-w-xs">{row.title || '(untitled)'}</Cell>
+            <Cell className="text-text-2 min-w-48 max-w-xs">{row.title || '(untitled)'}</Cell>
             <Cell className="text-text-2 text-xs">{row.authorGithubLogin}</Cell>
             <Cell className="text-text-2 text-xs">{fmtDate(row.mergedAt)}</Cell>
             <Cell>

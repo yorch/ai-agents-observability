@@ -16,6 +16,8 @@ import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
 import { pageParams } from '@/lib/route-params';
 
+export const metadata = { title: 'Granted sessions · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 /** The sessions a live person-wide grant opens, for its holder only. */

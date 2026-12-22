@@ -7,6 +7,7 @@ import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
+import { paramPart, teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { teamHref } from '@/lib/team-path';
@@ -18,6 +19,14 @@ import {
   resolveTeamVisibility,
 } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; kind: string; name: string }>;
+}) {
+  return teamTitle(params, `/${await paramPart(params, 'name')}`, 'Skills');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -83,7 +92,7 @@ export default async function TeamSkillDetailPage({
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {[
           { label: 'Invocations', value: (stat?.callCount ?? 0).toLocaleString() },
-          { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
+          { label: 'Developers', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
             value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
@@ -144,7 +153,7 @@ export default async function TeamSkillDetailPage({
       {topUsers.length > 0 && (
         <Card>
           <h3 className="mb-3 font-mono text-[10px] uppercase tracking-widest text-text-3">
-            Top users
+            Top developers
           </h3>
           <Table
             columns={[

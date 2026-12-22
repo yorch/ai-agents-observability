@@ -1,7 +1,7 @@
 import { Card, CardEmpty } from '@/components/ui';
-import { FRICTION_VERSION } from '@/lib/effectiveness';
 import type { EffectivenessDistribution } from '@/lib/effectiveness-queries';
 import { fmtFriction } from '@/lib/fmt';
+import { FrictionMethod } from './FrictionMethod';
 
 // Suppress aggregate friction below this many scored sessions, to prevent
 // re-identifying individuals in small teams (P7-004). Not configurable.
@@ -20,9 +20,12 @@ export function FrictionDistributionChart({
 
   if (!friction || scoredSessions < MIN_AGG_SCORED) {
     return (
-      <Card title={title} hint={`v${FRICTION_VERSION}`}>
+      <Card
+        title={title}
+        caption="How often sessions got stuck. The band holds the middle half of the sessions; the line is the median."
+      >
         <CardEmpty>
-          Not enough data — needs at least {MIN_AGG_SCORED} scored sessions in this period.
+          Not enough data. This needs at least {MIN_AGG_SCORED} scored sessions in the period.
         </CardEmpty>
       </Card>
     );
@@ -33,7 +36,10 @@ export function FrictionDistributionChart({
   const mid = clamp(friction.p50) * 100;
 
   return (
-    <Card title={title} hint={`v${FRICTION_VERSION}`}>
+    <Card
+      title={title}
+      caption="How often sessions got stuck. The band holds the middle half of the sessions; the line is the median."
+    >
       <div className="relative h-3 w-full rounded-full bg-surface-2">
         {/* p25–p75 interquartile span */}
         <div
@@ -41,20 +47,17 @@ export function FrictionDistributionChart({
           style={{ left: `${left}%`, width: `${Math.max(right - left, 0)}%` }}
         />
         {/* p50 marker */}
-        <div
-          className="absolute top-[-2px] h-[16px] w-0.5 bg-accent"
-          style={{ left: `${mid}%` }}
-          title={`median ${fmtFriction(friction.p50)}`}
-        />
+        <div className="absolute top-[-2px] h-[16px] w-0.5 bg-accent" style={{ left: `${mid}%` }} />
       </div>
       <div className="mt-3 flex justify-between text-xs text-text-2">
-        <span>p25 {fmtFriction(friction.p25)}</span>
+        <span>25% below {fmtFriction(friction.p25)}</span>
         <span className="text-text">median {fmtFriction(friction.p50)}</span>
-        <span>p75 {fmtFriction(friction.p75)}</span>
+        <span>75% below {fmtFriction(friction.p75)}</span>
       </div>
       <p className="mt-2 text-[10px] text-text-3">
-        {scoredSessions} scored sessions · 0 (low) – 1 (high)
+        {scoredSessions.toLocaleString()} scored sessions · scale from 0 (smooth) to 1 (stuck)
       </p>
+      <FrictionMethod />
     </Card>
   );
 }

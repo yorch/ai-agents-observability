@@ -3,6 +3,7 @@ import { ButtonLink, Card, Cell, Row, Table } from '@/components/ui';
 import { fmtUsd } from '@/lib/fmt';
 import { type ReportDigest as Digest, formatReportDelta } from '@/lib/reporting';
 import type { CostDurationPoint } from '@/lib/scatter-queries';
+import { toolLabel } from '@/lib/tool-category-labels';
 import type { ActivityHeatmapCell, ConcurrencyPoint, ScopedTrendPoint } from '@/lib/trend-queries';
 
 function value(value: number, unit: Digest['metrics'][number]['unit']): string {
@@ -48,7 +49,7 @@ export function ReportDigest({
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 print:hidden">
         <ButtonLink href={`${apiHref}&format=md`} size="sm" variant="secondary">
           Download Markdown
         </ButtonLink>
@@ -64,13 +65,13 @@ export function ReportDigest({
       </div>
       <Card
         title="Period summary"
-        caption={`Trailing ${report.period.days}-day period · compared with the preceding ${report.period.days} days`}
+        caption={`Last ${report.period.days} days, compared with the ${report.period.days} days before.`}
       >
         <Table
           columns={[
             { label: 'Metric' },
             { align: 'right', label: 'This period' },
-            { align: 'right', label: 'Prior' },
+            { align: 'right', label: 'Previous' },
             { align: 'right', label: 'Change' },
           ]}
         >
@@ -86,7 +87,7 @@ export function ReportDigest({
       </Card>
       <Card
         title="Readout highlights"
-        caption="Signals worth carrying into the next planning conversation"
+        caption="The biggest change, and how much one model dominates the cost."
       >
         {largestChange?.delta ? (
           <div className="grid grid-cols-1 gap-4 text-sm md:grid-cols-2">
@@ -100,8 +101,8 @@ export function ReportDigest({
               <p className="text-xs uppercase tracking-wider text-text-3">Model concentration</p>
               <p className="mt-1 text-text">
                 {leadModel && topModelCost > 0
-                  ? `${leadModel.model} accounts for ${(leadShare * 100).toFixed(0)}% of the top-model spend.`
-                  : 'No model spend is recorded in this period.'}
+                  ? `${leadModel.model} accounts for ${(leadShare * 100).toFixed(0)}% of the cost of the top models.`
+                  : 'No model cost is recorded in this period.'}
               </p>
             </div>
           </div>
@@ -139,10 +140,10 @@ export function ReportDigest({
           </Table>
         </Card>
         <Card title="Top tools">
-          <Table columns={[{ label: 'Tool' }, { align: 'right', label: 'Calls' }]}>
+          <Table columns={[{ label: 'Tool' }, { align: 'right', label: 'Tool calls' }]}>
             {report.topTools.map((tool) => (
               <Row key={tool.name}>
-                <Cell>{tool.name}</Cell>
+                <Cell>{toolLabel(tool.name)}</Cell>
                 <Cell num>{tool.calls.toLocaleString()}</Cell>
               </Row>
             ))}

@@ -1,9 +1,11 @@
 import Link from 'next/link';
 import { ArrowLeftIcon, CheckIcon } from '@/components/icons';
-import { Card, Cell, Row, Table } from '@/components/ui';
+import { Card, Cell, Row, ScrollX, Table } from '@/components/ui';
 import { Segmented, SegmentedLink } from '@/components/ui/Segmented';
 import { getConfig } from '@/lib/config';
 import { INSTALL_AGENTS } from '@/lib/install-agents';
+
+export const metadata = { title: 'Install' };
 
 const DELIVERY_MODES = [
   {
@@ -85,7 +87,7 @@ export default async function InstallPage({
           Pick the binary for your platform from the{' '}
           <a
             href={`${REPO_URL}/releases/latest`}
-            className="text-accent hover:underline"
+            className="text-accent underline underline-offset-2 hover:no-underline"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -171,7 +173,7 @@ aiot login`}
           agent harnesses it finds on your machine, and names the ones it did not find.
         </p>
 
-        <div className="overflow-x-auto">
+        <ScrollX label="Agents">
           <Segmented label="Agent">
             {INSTALL_AGENTS.map((a) => (
               <SegmentedLink
@@ -183,7 +185,7 @@ aiot login`}
               </SegmentedLink>
             ))}
           </Segmented>
-        </div>
+        </ScrollX>
 
         <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-surface-2 px-4 py-3 text-sm font-mono text-text overflow-x-auto">
           {selected.flag === 'claude-code'
@@ -215,7 +217,7 @@ aiot login`}
           Details:{' '}
           <a
             href={`${REPO_URL}/blob/main/docs/getting-started.md#choose-how-delivery-runs`}
-            className="text-accent hover:underline"
+            className="text-accent underline underline-offset-2 hover:no-underline"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -234,7 +236,7 @@ aiot login`}
           . More detail is in the{' '}
           <a
             href={`${REPO_URL}/blob/main/docs/getting-started.md`}
-            className="text-accent hover:underline"
+            className="text-accent underline underline-offset-2 hover:no-underline"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -279,8 +281,8 @@ aiot import --agent ${selected.flag} --since 2026-01-01`}
         <p className="text-sm text-text-2">
           Run <code className="font-mono text-xs">aiot status</code> to check everything is healthy.
           Then start a session in your agent. After it ends, refresh your{' '}
-          <Link href="/me" className="text-accent hover:underline">
-            My Agents
+          <Link href="/me" className="text-accent underline underline-offset-2 hover:no-underline">
+            My agents
           </Link>{' '}
           page — you should see the session appear within a few seconds (in on-demand mode, once the
           drainer started by the session&apos;s last hook has run).
@@ -305,7 +307,10 @@ aiot import --agent ${selected.flag} --since 2026-01-01`}
         </div>
         <p className="text-xs text-text-3">
           You can also manage privacy settings from the{' '}
-          <Link href="/me/settings/privacy" className="text-accent hover:underline">
+          <Link
+            href="/me/settings/privacy"
+            className="text-accent underline underline-offset-2 hover:no-underline"
+          >
             Privacy
           </Link>{' '}
           page.

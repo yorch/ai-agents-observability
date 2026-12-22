@@ -2,6 +2,8 @@ import { redirect } from 'next/navigation';
 
 import { requireGrantRequester } from '@/lib/roles';
 
+export const metadata = { title: 'Request access · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 // The request form lives at /me/grants/new so investigators (who cannot enter

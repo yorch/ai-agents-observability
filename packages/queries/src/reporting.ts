@@ -162,7 +162,7 @@ export function reportMarkdown(report: ReportDigest): string {
       '#### Daily trends',
       '',
       table([
-        ['Day', 'Sessions', 'Spend'],
+        ['Day', 'Sessions', 'Cost'],
         ['---', '---:', '---:'],
         ...report.analytics.trends.map((row) => [
           row.day,
@@ -206,7 +206,7 @@ export function reportMarkdown(report: ReportDigest): string {
       '#### Weekday/hour heatmap',
       '',
       table([
-        ['Day of week', 'Hour', 'Sessions', 'Spend'],
+        ['Day of week', 'Hour', 'Sessions', 'Cost'],
         ['---:', '---:', '---:', '---:'],
         ...report.analytics.heatmap.map((row) => [
           String(row.dayOfWeek),
@@ -226,21 +226,39 @@ export function reportMarkdown(report: ReportDigest): string {
 /** CSV formula injection must be handled in every export surface. */
 export function csvCell(value: string | number): string {
   let cell = String(value);
-  if (/^[=+\-@\t\r]/.test(cell)) {
+  // A plain signed number is data, not a formula: quoting "-2.1" would turn it into text.
+  if (/^[=+\-@\t\r]/.test(cell) && !/^-?\d+(\.\d+)?$/.test(cell)) {
     cell = `'${cell}`;
   }
   return /[",\n\r']/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
 }
 
+/**
+ * The change of a metric as two plain numbers. The readable form ("+$4.03 (+77%)") starts with a
+ * sign, so the formula guard printed it with a leading apostrophe, and no spreadsheet could sum it.
+ */
+function changeCells(metric: ReportMetric): [string, string] {
+  // A hidden prior period must not be recoverable from the change.
+  if (metric.prior === null) {
+    return ['', ''];
+  }
+  const { absolute, relative } = reportDelta(metric.current, metric.prior);
+  const digits = metric.unit === 'usd' ? 2 : metric.unit === 'count' ? 0 : 1;
+  return [
+    String(Number(absolute.toFixed(digits))),
+    relative === null ? '' : String(Number((relative * 100).toFixed(1))),
+  ];
+}
+
 export function reportCsv(report: ReportDigest): string {
   const rows = [
-    ['section', 'label', 'current', 'prior', 'change'],
+    ['section', 'label', 'current', 'prior', 'change', 'change_percent'],
     ...report.metrics.map((metric) => [
       'summary',
       metric.label,
       formatValue(metric.current, metric.unit),
       formatPrior(metric),
-      formatReportDelta(metric),
+      ...changeCells(metric),
     ]),
     ...report.topModels.map((row) => [
       'model',
@@ -248,13 +266,15 @@ export function reportCsv(report: ReportDigest): string {
       String(row.sessions),
       `$${row.costUsd.toFixed(2)}`,
       '',
+      '',
     ]),
-    ...report.topTools.map((row) => ['tool', row.name, String(row.calls), '', '']),
+    ...report.topTools.map((row) => ['tool', row.name, String(row.calls), '', '', '']),
     ...(report.analytics?.trends ?? []).map((row) => [
       'trend',
       row.day,
       String(row.sessionCount),
       `$${row.costUsd.toFixed(2)}`,
+      '',
       '',
     ]),
     ...(report.analytics?.scatter ?? []).map((row) => [
@@ -263,12 +283,14 @@ export function reportCsv(report: ReportDigest): string {
       String(row.sessionCount),
       `$${row.costUsd.toFixed(2)}`,
       '',
+      '',
     ]),
     ...(report.analytics?.concurrency ?? []).map((row) => [
       'concurrency',
       row.day,
       String(row.peakConcurrent),
       `${(row.parallelShare * 100).toFixed(1)}%`,
+      '',
       '',
     ]),
     ...(report.analytics?.heatmap ?? []).map((row) => [
@@ -277,8 +299,9 @@ export function reportCsv(report: ReportDigest): string {
       String(row.sessionCount),
       `$${row.costUsd.toFixed(2)}`,
       '',
+      '',
     ]),
-    ...report.notes.map((note) => ['note', note, '', '', '']),
+    ...report.notes.map((note) => ['note', note, '', '', '', '']),
   ];
   return `${rows.map((row) => row.map(csvCell).join(',')).join('\n')}\n`;
 }

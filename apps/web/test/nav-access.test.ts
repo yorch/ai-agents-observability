@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { navGroupsFor } from '../src/components/shell/nav-model';
-import { railTeams } from '../src/components/shell/rail-teams';
+import { flatten } from '../src/components/shell/CommandPalette';
+import { meNav, navGroupsFor } from '../src/components/shell/nav-model';
+import { homeTeam, railTeams } from '../src/components/shell/rail-teams';
 
 const team = (name: string) => ({ githubSlug: name.toLowerCase(), name });
 const hrefs = (groups: ReturnType<typeof navGroupsFor>) =>
@@ -31,6 +32,25 @@ describe('railTeams', () => {
       [team('Alpha'), team('Zeta')],
     );
     expect(teams.map((t) => t.name)).toEqual(['Zeta', 'Alpha']);
+  });
+});
+
+describe('homeTeam', () => {
+  const teams = [team('Gamma'), team('Zeta')];
+
+  it('reopens the last team, and only one the viewer can still open', () => {
+    expect(homeTeam(teams, 'zeta')).toBe('zeta');
+    expect(homeTeam(teams, 'left-this-one')).toBe('gamma');
+    expect(homeTeam(teams, null)).toBe('gamma');
+    expect(homeTeam([], 'zeta')).toBeNull();
+  });
+});
+
+describe('the command palette', () => {
+  it('finds the settings tabs, which have no rail row', () => {
+    const found = flatten(meNav(), 'Me').map((c) => c.href);
+    expect(found).toContain('/me/settings/tokens');
+    expect(found).toContain('/me/settings/audit');
   });
 });
 

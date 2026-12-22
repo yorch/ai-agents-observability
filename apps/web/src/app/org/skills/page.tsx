@@ -27,6 +27,8 @@ import {
 } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Skills · Org' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function OrgSkillsPage({
@@ -66,7 +68,7 @@ export default async function OrgSkillsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Skills · trailing ${range} days`}
+        description="Which skills and slash commands people use, and what follows"
         range={range}
         title="Skills"
       />
@@ -74,7 +76,7 @@ export default async function OrgSkillsPage({
       <div className="grid gap-4 sm:grid-cols-3">
         <Stat label="Unique skills" value={skills.length.toString()} />
         <Stat label="Total invocations" value={totalInvocations.toLocaleString()} />
-        <Stat label="Active adopters" value={uniqueAdopters.toString()} />
+        <Stat label="Developers" value={uniqueAdopters.toString()} />
       </div>
 
       <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
@@ -88,7 +90,7 @@ export default async function OrgSkillsPage({
               { label: 'Name' },
               { label: 'Type' },
               { align: 'right', label: 'Invocations', mono: true },
-              { align: 'right', label: 'Users', mono: true },
+              { align: 'right', label: 'Developers', mono: true },
               // The pre-P14-004 proxy, kept beside the real numbers rather than
               // replaced — retiring it is someone's decision to take.
               { align: 'right', label: 'Avg session $', mono: true },
@@ -134,7 +136,7 @@ export default async function OrgSkillsPage({
       )}
 
       <SubjectQualityPanel
-        caption={`How sessions that invoked each skill compare with matched sessions that did not, over the trailing ${range} days.`}
+        caption={`How sessions that invoked each skill compare with matched sessions that did not, over the last ${range} days.`}
         rows={quality}
         series={qualitySeries}
         subjectNoun="Skill"
@@ -146,11 +148,11 @@ export default async function OrgSkillsPage({
       <DeprecationCandidates candidates={deprecation} windowDays={range} />
 
       {funnel.length > 0 && (
-        <Card title="Adoption — new vs returning users">
+        <Card title="Adoption — new and returning developers">
           <Table
             columns={[
               { label: 'Skill' },
-              { align: 'right', label: 'Active users', mono: true },
+              { align: 'right', label: 'Active developers', mono: true },
               { align: 'right', label: 'New', mono: true },
               { align: 'right', label: 'Returning', mono: true },
             ]}

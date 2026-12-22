@@ -56,7 +56,7 @@ export function ModelMixChart({ models }: { models: ModelEntry[] }) {
               <Cell>
                 <span className="flex items-center gap-2">
                   <span className={`h-2 w-2 shrink-0 rounded-sm ${seriesBg(i)}`} />
-                  <span className="truncate text-text-2">{m.model}</span>
+                  <span className="text-text-2 [overflow-wrap:anywhere]">{m.model}</span>
                 </span>
               </Cell>
               <Cell num>{m.turns.toLocaleString()}</Cell>

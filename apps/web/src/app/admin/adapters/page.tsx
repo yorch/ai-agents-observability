@@ -4,6 +4,8 @@ import { Badge, Card, CardEmpty, Cell, PageHeader, Row, Table } from '@/componen
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 
+export const metadata = { title: 'Adapters · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 // Agents with a shipped capture adapter get a first-class row even at zero

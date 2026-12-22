@@ -5,6 +5,8 @@ import { fmtDate } from '@/lib/fmt';
 import { requireOrgAdmin } from '@/lib/roles';
 import { getUnpricedModels, UNPRICED_WINDOW_DAYS } from '@/lib/unpriced-queries';
 
+export const metadata = { title: 'Price tables · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 // Derived from the agent registry (P12-001) so a new adapter's table shows up

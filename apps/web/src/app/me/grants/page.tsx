@@ -22,6 +22,8 @@ import { grantReason } from '@/lib/grant-text';
 import '@/lib/queries-config';
 import { canRequestGrants, isOrgAdmin } from '@/lib/roles';
 
+export const metadata = { title: 'Sharing and access · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 const STATUS_TONE: Record<GrantStatus, BadgeTone> = {

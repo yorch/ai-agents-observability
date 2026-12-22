@@ -1,4 +1,4 @@
-import { BarChart, Card, CardEmpty, Cell, HBars, Row, Table } from '@/components/ui';
+import { axisMoney, BarChart, Card, CardEmpty, Cell, HBars, Row, Table } from '@/components/ui';
 import { fmtPct, fmtUsdSession } from '@/lib/fmt';
 import type { SessionVisualPoint } from '@/lib/sessions-queries';
 
@@ -56,12 +56,17 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
   // Only the endings that occur, so a session without denials has no empty legend entry.
   const toolSeries = [
     {
+      className: 'bg-series-1',
       count: (p: SessionVisualPoint) => p.toolCalls - p.toolErrors - p.toolDenies - p.toolUnknown,
       label: 'Successful',
     },
-    { count: (p: SessionVisualPoint) => p.toolErrors, label: 'Errors' },
-    { count: (p: SessionVisualPoint) => p.toolDenies, label: 'Denied' },
-    { count: (p: SessionVisualPoint) => p.toolUnknown, label: 'Result not reported' },
+    { className: 'bg-crit', count: (p: SessionVisualPoint) => p.toolErrors, label: 'Errors' },
+    { className: 'bg-warn', count: (p: SessionVisualPoint) => p.toolDenies, label: 'Denied' },
+    {
+      className: 'bg-text-3',
+      count: (p: SessionVisualPoint) => p.toolUnknown,
+      label: 'Result not reported',
+    },
   ].filter((s) => points.some((p) => s.count(p) > 0));
   const hasSubagents = points.some((point) => point.subagentCalls > 0);
 
@@ -73,9 +78,9 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
         </h2>
         <p className="mt-1 text-sm text-text-2">
           From {points.length.toLocaleString()} per-turn record{points.length === 1 ? '' : 's'} of
-          telemetry, so these can differ from the session counters below. Input tokens indicate
-          context load; a model context-window limit is not reported by every agent, so pressure is
-          shown without an invented percentage.
+          telemetry, so these can differ from the session counters below. More input tokens means a
+          fuller context window. Not every agent reports the window's size, so no percentage is
+          shown.
         </p>
       </div>
 
@@ -86,8 +91,11 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
         >
           <BarChart
             data={points.map((point) => ({ label: point.label, values: [point.costUsd] }))}
+            axisFormat={axisMoney}
             format={fmtUsdSession}
             series={['Cost']}
+            xTitle="Turn"
+            yTitle="Cost (USD)"
           />
           <Table
             columns={[
@@ -160,6 +168,9 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
               }))}
               format={(value) => value.toLocaleString()}
               series={toolSeries.map((s) => s.label)}
+              seriesClass={toolSeries.map((s) => s.className)}
+              xTitle="Turn"
+              yTitle="Tool calls"
             />
           </Card>
         )}
@@ -192,13 +203,15 @@ export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] 
               }))}
               format={(value) => value.toLocaleString()}
               series={['Subagent events']}
+              xTitle="Turn"
+              yTitle="Subagent events"
             />
           </Card>
         )}
       </div>
       <p className="text-xs text-text-3">
-        Total observed cost: {fmtUsdSession(cumulative)}. Missing token fields are shown as zero by
-        the ingestion contract.
+        Total observed cost: {fmtUsdSession(cumulative)}. A token count the agent did not report is
+        shown as 0.
       </p>
     </section>
   );

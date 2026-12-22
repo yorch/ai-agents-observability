@@ -7,11 +7,13 @@ import { ShapeDistributionChart } from '@/components/me/ShapeDistributionChart';
 import { SummaryCards } from '@/components/me/SummaryCards';
 import { TopTools } from '@/components/me/TopTools';
 import { DateRangePicker, LONG_RANGES } from '@/components/team-org/DateRangePicker';
-import { ButtonLink, EmptyState, SkeletonCard } from '@/components/ui';
+import { ButtonLink, EmptyState, SectionHeader, SkeletonCard } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getUserEffectiveness } from '@/lib/effectiveness-queries';
 import { getModelMix, getRecentSessions, getTopTools, getUsageSummary } from '@/lib/me-queries';
 import { getUserOversight } from '@/lib/oversight-queries';
+
+export const metadata = { title: 'My agents' };
 
 export const dynamic = 'force-dynamic';
 
@@ -39,18 +41,14 @@ async function ToolsAndModels({
 }
 
 async function EffectivenessSection({
-  days,
   effectiveness: effectivenessPromise,
 }: {
-  days: number;
   effectiveness: ReturnType<typeof getUserEffectiveness>;
 }) {
   const effectiveness = await effectivenessPromise;
   return (
     <div>
-      <p className="mb-3 text-xs text-text-3 uppercase tracking-widest">
-        Effectiveness · trailing {days} days
-      </p>
+      <SectionHeader>How smoothly your sessions ran</SectionHeader>
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         <FrictionTrendChart
           points={effectiveness.trend}
@@ -127,12 +125,17 @@ export default async function MePage({
 
   return (
     <div className="space-y-8">
-      <div className="flex items-start justify-between">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-text">
-            My Agents
+            My agents
           </h1>
-          <p className="mt-1 text-sm text-text-2">{user.displayName ?? user.githubLogin}</p>
+          <p className="mt-1 text-sm text-text-2">
+            Last {days} days · your sessions
+            {user.displayName || user.githubLogin
+              ? ` · ${user.displayName || user.githubLogin}`
+              : ''}
+          </p>
         </div>
         <DateRangePicker options={LONG_RANGES} range={days} />
       </div>
@@ -145,7 +148,7 @@ export default async function MePage({
         </EmptyState>
       ) : (
         <>
-          <SummaryCards thisWeek={thisPeriod} lastWeek={lastPeriod} />
+          <SummaryCards days={days} thisWeek={thisPeriod} lastWeek={lastPeriod} />
           <Suspense fallback={<SectionSkeleton />}>
             <OversightSection oversight={oversightP} />
           </Suspense>
@@ -153,7 +156,7 @@ export default async function MePage({
             <ToolsAndModels tools={toolsP} models={modelsP} />
           </Suspense>
           <Suspense fallback={<SectionSkeleton split />}>
-            <EffectivenessSection days={days} effectiveness={effectivenessP} />
+            <EffectivenessSection effectiveness={effectivenessP} />
           </Suspense>
           <Suspense fallback={<SectionSkeleton />}>
             <RecentSessionsSection sessions={sessionsP} />

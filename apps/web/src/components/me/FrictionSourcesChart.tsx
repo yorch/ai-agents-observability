@@ -33,13 +33,13 @@ export function FrictionSourcesChart({
   return (
     <Card
       title="Friction sources"
-      caption={`What drives your average friction, across ${scoredSessionCount} scored session${scoredSessionCount === 1 ? '' : 's'}.`}
+      caption={`What your friction comes from, over ${scoredSessionCount} scored session${scoredSessionCount === 1 ? '' : 's'}.`}
     >
       {scoredSessionCount === 0 ? (
         <CardEmpty>No scored sessions in this period.</CardEmpty>
       ) : total === 0 ? (
         <p className="inline-flex items-center gap-1.5 text-sm text-text-2">
-          No measurable friction — your sessions ran clean.
+          No friction: nothing failed, was refused or was interrupted.
           <SparkleIcon className="text-good" />
         </p>
       ) : (
@@ -62,7 +62,7 @@ export function FrictionSourcesChart({
                 <span className="flex items-center gap-2 text-text">
                   <span className={`inline-block h-2 w-2 rounded-full ${d.color}`} />
                   {d.label}
-                  <span className="text-text-3">— {d.desc}</span>
+                  <span className="text-text-3">{d.desc}</span>
                 </span>
                 <span className="text-text-2">{Math.round((sources[d.key] / total) * 100)}%</span>
               </li>

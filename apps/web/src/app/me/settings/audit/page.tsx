@@ -10,6 +10,8 @@ import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Audit log · Settings' };
+
 export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 25;

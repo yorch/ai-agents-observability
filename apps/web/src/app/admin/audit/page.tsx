@@ -23,6 +23,8 @@ import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { intParam, textParam, uuidParam } from '@/lib/route-params';
 
+export const metadata = { title: 'Audit log · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 25;

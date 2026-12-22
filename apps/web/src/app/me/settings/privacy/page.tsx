@@ -7,6 +7,8 @@ import { fmtDateTime } from '@/lib/fmt';
 import '@/lib/queries-config';
 import { getVisibilityPolicy } from '@/lib/visibility';
 
+export const metadata = { title: 'Privacy · Settings' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function SettingsPrivacyPage() {

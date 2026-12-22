@@ -6,6 +6,8 @@ import { getUserCostDuration } from '@/lib/scatter-queries';
 import { daysAgo } from '@/lib/time';
 import { getUserActivityHeatmap, getUserConcurrency, getUserTrends } from '@/lib/trend-queries';
 
+export const metadata = { title: 'Report · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 // One trailing window, read by the digest, the charts and the download alike.

@@ -1,12 +1,14 @@
 import { TriangleDownIcon, TriangleUpIcon } from '@/components/icons';
 import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
+import { Card, Cell, EmptyState, Method, Row, Table } from '@/components/ui';
 import { fmtFriction, fmtUsdSession } from '@/lib/fmt';
 import { getTeamBenchmarks, orgViewIsHidden } from '@/lib/org-queries';
 import { canViewIndividuals, isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Benchmarks · Org' };
 export const dynamic = 'force-dynamic';
 
 function delta(value: number, median: number, lowerIsBetter = false): 'above' | 'below' | 'at' {
@@ -77,24 +79,24 @@ export default async function OrgBenchmarksPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Team benchmarks · cross-team efficiency comparison · trailing ${weeks} week${weeks !== 1 ? 's' : ''} · teams with ≥5 sessions`}
+        description="Teams next to each other and to the org median. Only teams with 5 or more sessions"
         range={range}
         title="Benchmarks"
       />
 
       {/* Org median reference */}
-      <Card title="Org medians (baseline)">
+      <Card title="Org medians">
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <MedianCard
-            label="Cost / session"
+            label="Cost per session"
             value={medians.avgCostPerSession > 0 ? fmtUsdSession(medians.avgCostPerSession) : '—'}
           />
           <MedianCard
-            label="Friction p50"
+            label="Median friction"
             value={medians.frictionP50 != null ? fmtFriction(medians.frictionP50) : '—'}
           />
           <MedianCard
-            label="Sessions / user / wk"
+            label="Sessions per developer per week"
             value={medians.sessionsPerUserPerWeek.toFixed(1)}
           />
           <MedianCard
@@ -107,11 +109,9 @@ export default async function OrgBenchmarksPage({
           />
         </div>
         <p className="inline-flex flex-wrap items-center gap-1 text-xs text-text-3 mt-3">
-          Direction markers (<TriangleUpIcon size={9} className="text-good" /> /
-          <TriangleDownIcon size={9} className="text-crit" />) in the table below indicate whether
-          each team is above or below these org medians.
-          <TriangleUpIcon size={9} className="text-good" /> = better than median (lower cost, lower
-          friction, higher activity, higher success).
+          In the table, <TriangleUpIcon size={9} className="text-good" /> means better than the org
+          median and <TriangleDownIcon size={9} className="text-crit" /> worse. Better is a lower
+          cost, less friction, more sessions or more tool calls that succeed.
         </p>
       </Card>
 
@@ -120,8 +120,7 @@ export default async function OrgBenchmarksPage({
       {teams.length === 0 ? (
         teams.hidden ? null : (
           <EmptyState>
-            No team benchmarks recorded yet. Teams need ≥5 sessions from org-sharing users in the
-            last {weeks} weeks to appear here.
+            No team has 5 sessions yet from developers who share with the org in this period.
           </EmptyState>
         )
       ) : (
@@ -130,10 +129,10 @@ export default async function OrgBenchmarksPage({
             columns={[
               { label: 'Team' },
               { align: 'right', label: 'Sessions' },
-              { align: 'right', label: 'Users' },
-              { align: 'right', label: 'Sess/user/wk' },
-              { align: 'right', label: 'Cost/session' },
-              { align: 'right', label: 'Friction p50' },
+              { align: 'right', label: 'Developers' },
+              { align: 'right', label: 'Sessions / dev / week' },
+              { align: 'right', label: 'Cost / session' },
+              { align: 'right', label: 'Median friction' },
               { align: 'right', label: 'Tool success' },
             ]}
           >
@@ -200,32 +199,21 @@ export default async function OrgBenchmarksPage({
         </Card>
       )}
 
-      <Card className="text-xs text-text-3" contentClassName="space-y-2">
-        <p className="font-semibold text-text-2">Metric definitions</p>
-        <ul className="space-y-1 list-disc list-inside">
+      <Method summary="How these numbers are calculated">
+        <ul className="list-disc space-y-1 pl-5">
+          <li>Sessions per developer per week: the average over the team, in this period.</li>
+          <li>Cost per session: the average cost of a session.</li>
           <li>
-            <strong className="text-text-2">Sessions/user/wk</strong> — average sessions per team
-            member per week. Higher = more active use.
+            Median friction: half of the sessions scored lower. 0 is smooth, 1 is stuck. Needs at
+            least 2 scored sessions.
           </li>
-          <li>
-            <strong className="text-text-2">Cost/session</strong> — mean LLM cost per session. Lower
-            = more efficient prompting or lighter workloads.
-          </li>
-          <li>
-            <strong className="text-text-2">Friction p50</strong> — median friction score (0–1):
-            composite of deny rate, error rate, interrupt rate. Lower = smoother sessions. Null =
-            fewer than 2 scored sessions.
-          </li>
-          <li>
-            <strong className="text-text-2">Tool success rate</strong> — 1 − (tool errors / tool
-            calls). Higher = fewer tool failures.
-          </li>
+          <li>Tool success: tool calls that did not fail, of those with a known result.</li>
         </ul>
-        <p className="pt-1">
-          Only teams with ≥5 sessions from org-sharing users in the last {weeks} weeks are shown.
-          Benchmarks compare within the org, not against external baselines.
+        <p>
+          A person who is in two teams counts in both. Teams are compared within the org, never with
+          outside numbers.
         </p>
-      </Card>
+      </Method>
     </div>
   );
 }

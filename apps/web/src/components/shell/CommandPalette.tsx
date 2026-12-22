@@ -11,9 +11,16 @@ import { ADMIN_NAV, meNav, type NavGroup, orgNav, type Scope, scopeOf, teamNav }
 
 type Command = { group: string; href: string; label: string };
 
-function flatten(groups: NavGroup[], scope: string): Command[] {
+export function flatten(groups: NavGroup[], scope: string): Command[] {
   return groups.flatMap((g) =>
-    g.items.map((i) => ({ group: `${scope} · ${g.label}`, href: i.href, label: i.label })),
+    g.items.flatMap((i) => [
+      { group: `${scope} · ${g.label}`, href: i.href, label: i.label },
+      ...(i.children ?? []).map((c) => ({
+        group: `${scope} · ${i.label}`,
+        href: c.href,
+        label: c.label,
+      })),
+    ]),
   );
 }
 

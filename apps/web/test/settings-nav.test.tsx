@@ -13,7 +13,8 @@ vi.mock('next/link', () => ({
   },
 }));
 
-import { SETTINGS_NAV_ITEMS, SettingsNav } from '../src/components/me/SettingsNav';
+import { SettingsNav } from '../src/components/me/SettingsNav';
+import { SETTINGS_NAV_ITEMS } from '../src/components/shell/nav-model';
 
 const APP = join(import.meta.dirname, '../src/app');
 

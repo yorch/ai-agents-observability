@@ -9,6 +9,7 @@ import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
 import '@/lib/queries-config';
+import { sessionRef, titleFrom } from '@/lib/page-title';
 import { canViewIndividuals, resolveOrgSessionAccess } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
@@ -25,6 +26,10 @@ import {
   getSessionSkills,
   getSessionToolBreakdown,
 } from '@/lib/sessions-queries';
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  return titleFrom(`Session ${await sessionRef(params)}`, 'Org');
+}
 
 export const dynamic = 'force-dynamic';
 

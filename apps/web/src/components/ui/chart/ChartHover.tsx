@@ -74,6 +74,7 @@ export function ChartHover({ children }: { children: ReactNode }) {
     <div
       ref={host}
       className="relative"
+      data-chart=""
       onPointerMove={onMove}
       onPointerLeave={onLeave}
       onFocus={onFocus}

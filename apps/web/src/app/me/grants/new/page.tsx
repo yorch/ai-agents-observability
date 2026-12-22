@@ -11,6 +11,8 @@ import {
 } from '@/components/ui';
 import { requireGrantRequester } from '@/lib/roles';
 
+export const metadata = { title: 'Request access · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function RequestGrantPage() {

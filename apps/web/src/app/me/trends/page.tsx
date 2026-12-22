@@ -1,8 +1,10 @@
+import { RangeProblem } from '@/components/RangeProblem';
 import { ReportRangeControls } from '@/components/team-org/ReportRangeControls';
 import { ScopedTrendCharts } from '@/components/team-org/ScopedTrendCharts';
 import { EmptyState, PageHeader } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { parseReportRange } from '@/lib/reporting-range';
+import { textParam } from '@/lib/route-params';
 import { getUserCostDuration } from '@/lib/scatter-queries';
 import {
   getUserActivityHeatmap,
@@ -11,11 +13,15 @@ import {
   listTrendRepos,
 } from '@/lib/trend-queries';
 
+export const metadata = { title: 'Trends · My agents' };
+
 export const dynamic = 'force-dynamic';
 export default async function MeTrendsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ range?: string; from?: string; to?: string; tz?: string; repo?: string }>;
+  searchParams: Promise<
+    Record<'from' | 'range' | 'repo' | 'to' | 'tz', string | string[] | undefined>
+  >;
 }) {
   const user = await currentUser();
   if (!user) {
@@ -23,17 +29,17 @@ export default async function MeTrendsPage({
   }
   const params = await searchParams;
   const window = parseReportRange(params);
-  // A custom from/to window is not a preset — see the note on /org/trends.
-  const custom = Boolean(params.from || params.to);
-  const range = custom
+  // A custom window is not a preset, so no chip may claim to be selected.
+  const range = window.custom
     ? null
     : (([7, 30, 90].includes(window.days) ? window.days : 30) as 7 | 30 | 90);
   const since = window.start;
+  const repo = textParam(params.repo) || undefined;
   const [points, scatter, concurrency, heatmap, repos] = await Promise.all([
-    getUserTrends(user.id, since, { repo: params.repo, until: window.end }),
-    getUserCostDuration(user.id, since, { repo: params.repo, until: window.end }),
-    getUserConcurrency(user.id, since, { repo: params.repo, until: window.end }),
-    getUserActivityHeatmap(user.id, since, window.end, window.timezone, params.repo),
+    getUserTrends(user.id, since, { repo, until: window.end }),
+    getUserCostDuration(user.id, since, { repo, until: window.end }),
+    getUserConcurrency(user.id, since, { repo, until: window.end }),
+    getUserActivityHeatmap(user.id, since, window.end, window.timezone, repo),
     listTrendRepos([user.id]),
   ]);
   return (
@@ -41,29 +47,23 @@ export default async function MeTrendsPage({
       <PageHeader
         breadcrumb="Me"
         title="My trends"
-        description={
-          <>
-            Daily activity and model mix ·{' '}
-            {custom
-              ? `${window.from} → ${window.to} (${window.days} days)`
-              : `trailing ${range} days`}
-          </>
-        }
+        description={`Sessions, cost and models per day · ${window.label} · your sessions`}
         action={
           <ReportRangeControls
             basePath="/me/trends"
             range={range}
-            from={params.from}
-            to={params.to}
+            from={window.custom ? window.from : undefined}
+            to={window.custom ? window.to : undefined}
             timezone={window.timezone}
-            repo={params.repo}
+            repo={repo}
             repos={repos}
           />
         }
       />
+      <RangeProblem problem={window.problem} shown={`the ${window.label}`} />
       {points.length === 0 ? (
         <EmptyState title="No activity in this period">
-          Install an adapter and run a session to start seeing trends.
+          No session of yours started in this period. Try a longer one.
         </EmptyState>
       ) : (
         <ScopedTrendCharts

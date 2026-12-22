@@ -1,7 +1,9 @@
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
-import { fmtUsd } from '@/lib/fmt';
+import { fmtDayShort, fmtUsd } from '@/lib/fmt';
 import type { ScopedTrendPoint } from '@/lib/trend-queries';
 import { completeWeeks } from '@/lib/weekly-digest';
+
+const day = (iso: string) => fmtDayShort(new Date(iso));
 
 /** Weekly digest uses complete Monday–Sunday UTC weeks, avoiding partial-week noise. */
 export function WeeklyDigestTable({
@@ -21,18 +23,18 @@ export function WeeklyDigestTable({
           columns={[
             { label: 'Week' },
             { align: 'right', label: 'Sessions' },
-            { align: 'right', label: 'Spend' },
+            { align: 'right', label: 'Cost' },
             { label: 'Peak day' },
           ]}
         >
           {rows.map((week) => (
             <Row key={week.start}>
               <Cell>
-                {week.start} – {week.end}
+                {day(week.start)} – {day(week.end)}
               </Cell>
               <Cell num>{week.sessions.toLocaleString()}</Cell>
               <Cell num>{fmtUsd(week.costUsd)}</Cell>
-              <Cell>{week.peak}</Cell>
+              <Cell>{day(week.peak)}</Cell>
             </Row>
           ))}
         </Table>

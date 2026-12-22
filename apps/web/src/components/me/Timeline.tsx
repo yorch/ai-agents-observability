@@ -34,6 +34,8 @@ function reviewDecisionLabel(decision: string): ReactNode {
 function describeEvent(ev: SessionEvent): {
   color: string;
   label: ReactNode;
+  /** A denied or failed tool call: the row takes the crit tone. */
+  problem?: boolean;
   sublabel?: string | undefined;
 } {
   if (ev.eventType === 'SessionStart') {
@@ -60,19 +62,22 @@ function describeEvent(ev: SessionEvent): {
   if (ev.eventType === 'PreToolUse' || ev.eventType === 'PostToolUse') {
     const tool = ev.toolName ?? ev.mcpTool ?? '?';
     const denied = ev.toolWasDenied;
+    const failed = !denied && ev.toolFailed;
     const label = (
       <span className="inline-flex items-center gap-1.5">
         {ev.eventType === 'PreToolUse' ? <ArrowRightIcon size={12} /> : <ArrowLeftIcon size={12} />}
         {tool}
       </span>
     );
-    const color = denied
-      ? 'bg-crit'
-      : ev.eventType === 'PostToolUse'
-        ? 'bg-accent-muted'
-        : 'bg-accent';
-    const sublabel = denied ? 'denied' : ev.mcpServer ? `via ${ev.mcpServer}` : undefined;
-    return { color, label, sublabel };
+    const color =
+      denied || failed
+        ? 'bg-crit'
+        : ev.eventType === 'PostToolUse'
+          ? 'bg-accent-muted'
+          : 'bg-accent';
+    const via = ev.mcpServer ? `via ${ev.mcpServer}` : undefined;
+    const sublabel = denied ? 'denied' : failed ? ['failed', via].filter(Boolean).join(' · ') : via;
+    return { color, label, problem: Boolean(denied || failed), sublabel };
   }
   if (ev.eventType === 'UserPromptSubmit') {
     return {
@@ -129,7 +134,7 @@ export function Timeline({
         <Stat label="Tool errors" value={session.toolErrorCount} />
         <Stat label="User messages" value={session.userMessageCount} />
         <Stat label="Permission prompts" value={session.permissionPromptCount} />
-        <Stat label="Permission denies" value={session.permissionDenyCount} />
+        <Stat label="Denied tool calls" value={session.permissionDenyCount} />
         <Stat
           label="Context resets"
           value={
@@ -183,21 +188,20 @@ export function Timeline({
             <div className="absolute left-2.5 top-0 bottom-0 w-px bg-border" />
             <div className="space-y-1">
               {events.map((ev, i) => {
-                const { color, label, sublabel } = describeEvent(ev);
-                const isDenied = ev.toolWasDenied;
+                const { color, label, problem = false, sublabel } = describeEvent(ev);
                 return (
                   <div key={i} className="flex gap-3 pl-8 relative items-start py-0.5">
                     <div
                       className={cx(
                         'absolute left-0 top-2 h-5 w-5 rounded-full border flex items-center justify-center',
-                        isDenied ? 'bg-crit-soft border-crit-line' : 'bg-surface border-border',
+                        problem ? 'bg-crit-soft border-crit-line' : 'bg-surface border-border',
                       )}
                     >
                       <div className={cx('h-2 w-2 rounded-full', color)} />
                     </div>
                     <div className="min-w-0">
                       <span
-                        className={cx('text-sm font-mono', isDenied ? 'text-crit' : 'text-text-2')}
+                        className={cx('text-sm font-mono', problem ? 'text-crit' : 'text-text-2')}
                       >
                         {label}
                       </span>

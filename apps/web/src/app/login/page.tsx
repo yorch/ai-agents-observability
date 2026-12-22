@@ -12,6 +12,8 @@ import { OAuthErrorNotice } from './oauth-error-notice';
 import { PasswordForm } from './password-form';
 import { ResumeSession } from './resume-session';
 
+export const metadata = { title: 'Sign in' };
+
 export const dynamic = 'force-dynamic';
 
 type Props = {

@@ -53,14 +53,37 @@ export function axisTicks(max: number, count = 4): number[] {
   return Array.from({ length: count + 1 }, (_, i) => (max / count) * i);
 }
 
-/** Compact money for axis labels: 0 · $250 · $1.2k · $18k. */
+/**
+ * Money for axis labels: 0 · $0.0025 · $2.50 · $250 · $1.25k. Never rounds two
+ * gridlines to the same text; "$0 $0 $0" is not an axis.
+ */
 export function axisMoney(v: number): string {
   if (v === 0) {
     return '0';
   }
   if (v >= 1000) {
-    const k = v / 1000;
-    return `$${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+    return `$${Number((v / 1000).toPrecision(3))}k`;
   }
-  return `$${Math.round(v)}`;
+  const n = Number(v.toPrecision(3));
+  const decimals = String(n).split('.')[1]?.length ?? 0;
+  return `$${decimals === 0 ? n : n.toFixed(Math.max(2, decimals))}`;
+}
+
+/** Percent for axis labels (input 0-100): one decimal only where the step needs it. */
+export function axisPercent(v: number): string {
+  return `${Number(v.toPrecision(3))}%`;
+}
+
+/** Width of one 10px mono character, and the clear space kept between two labels. */
+const LABEL_CHAR_PX = 6.1;
+const LABEL_GAP_PX = 6;
+
+/**
+ * Print every nth category label so that neighbours cannot touch in a plot
+ * `plotPx` wide. A label is centred under its bar, except the first and last,
+ * which are anchored inward: that pair needs one and a half label widths.
+ */
+export function labelStep(count: number, longestLabel: number, plotPx: number): number {
+  const slot = longestLabel * LABEL_CHAR_PX * 1.5 + LABEL_GAP_PX;
+  return Math.max(1, Math.ceil(count / Math.max(1, Math.floor(plotPx / slot))));
 }

@@ -19,6 +19,8 @@ import {
   getSubjectScoreSeries,
 } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'MCP · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgMcpPage({
@@ -116,16 +118,21 @@ export default async function OrgMcpPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`MCP integrations · trailing ${range} days · server health, latency, and attributed LLM cost`}
+        description="The MCP servers agents call: health, speed and cost"
         range={range}
         title="MCP"
       />
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label={`MCP calls (${range}d)`} value={totalCalls.toLocaleString()} />
-        <Stat label="Active servers" value={servers.length.toString()} />
+        <Stat label="MCP calls" value={totalCalls.toLocaleString()} sub="in this period" />
         <Stat
-          label="Error / deny rate"
+          label="Active servers"
+          value={servers.length.toString()}
+          sub="with at least one call"
+        />
+        <Stat
+          label="Failed or denied"
+          sub="of calls with a known result"
           value={
             overallErrorRate !== null
               ? `${(overallErrorRate * 100).toFixed(1)}%`
@@ -138,8 +145,8 @@ export default async function OrgMcpPage({
         {/* P14-004. Two lenses on the same dollars — the tile shows the
             issuing-turn share, and the caption below names the other. */}
         <Stat
-          label="Turn-share LLM cost"
-          sub="Issuing turn's cost, split across its tool calls"
+          label="Turn-share cost"
+          sub="the calls' part of their turns' cost"
           value={fmtUsdOrDash(sumAttributed(details.map((d) => d.attributedCostUsd)))}
         />
       </div>
@@ -149,7 +156,7 @@ export default async function OrgMcpPage({
       <HiddenNote noun="server" rows={failureSplit} />
 
       <SubjectQualityPanel
-        caption={`How sessions that used each server compare with matched sessions that did not, over the trailing ${range} days.`}
+        caption={`How sessions that used each server compare with matched sessions that did not, over the last ${range} days.`}
         rows={quality}
         series={qualitySeries}
         subjectNoun="MCP server"

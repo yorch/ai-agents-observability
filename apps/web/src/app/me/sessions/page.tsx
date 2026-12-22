@@ -6,14 +6,27 @@ import {
 } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import { SessionsTable } from '@/components/me/SessionsTable';
-import { Button, ButtonLink, EmptyState, Field, FilterPanel, Input, Select } from '@/components/ui';
+import { RangeProblem } from '@/components/RangeProblem';
+import {
+  Button,
+  ButtonLink,
+  EmptyState,
+  Field,
+  FilterPanel,
+  Input,
+  PageHeader,
+  Select,
+} from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
+import { dayRangeProblem } from '@/lib/reporting-range';
 import { agentParam, textParam } from '@/lib/route-params';
 import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
 import { type FrictionBand, listDistinctRepos, listSessions } from '@/lib/sessions-queries';
+
+export const metadata = { title: 'Sessions · My agents' };
 
 export const dynamic = 'force-dynamic';
 
@@ -40,17 +53,13 @@ function parseBand(s: string | undefined): FrictionBand | undefined {
   return s === 'low' || s === 'medium' || s === 'high' ? s : undefined;
 }
 
-type SearchParams = {
-  agent?: string;
-  band?: string;
-  from?: string;
-  mode?: string;
-  page?: string;
-  repo?: string;
-  shape?: string;
-  status?: string;
-  to?: string;
-};
+/** A repeated param (`?status=A&status=B`) arrives as an array. */
+type SearchParams = Partial<
+  Record<
+    'agent' | 'band' | 'from' | 'mode' | 'page' | 'repo' | 'shape' | 'status' | 'to',
+    string | string[]
+  >
+>;
 
 export default async function SessionsPage({
   searchParams,
@@ -63,17 +72,21 @@ export default async function SessionsPage({
   }
 
   const params = await searchParams;
-  const page = parsePageParam(params.page);
+  const page = parsePageParam(textParam(params.page));
   const repo = textParam(params.repo) || undefined;
-  const status = params.status || undefined;
+  const statusRaw = textParam(params.status);
+  const status = SESSION_STATUSES.find((s) => s === statusRaw);
   const shape = textParam(params.shape) || undefined;
   const agent = agentParam(params.agent);
-  const mode = (PERMISSION_MODES as readonly string[]).includes(params.mode ?? '')
-    ? params.mode
-    : undefined;
-  const frictionBand = parseBand(params.band);
-  const dateFrom = parseDayBound(params.from, 'start');
-  const dateTo = parseDayBound(params.to, 'end');
+  const modeRaw = textParam(params.mode);
+  const mode = PERMISSION_MODES.find((m) => m === modeRaw);
+  const frictionBand = parseBand(textParam(params.band));
+  // Unusable dates are dropped and named above the list, not applied as an empty window.
+  const rangeProblem = dayRangeProblem(params.from, params.to);
+  const from = rangeProblem ? undefined : textParam(params.from) || undefined;
+  const to = rangeProblem ? undefined : textParam(params.to) || undefined;
+  const dateFrom = parseDayBound(from, 'start');
+  const dateTo = parseDayBound(to, 'end');
 
   const sessionOpts = {
     page,
@@ -100,12 +113,12 @@ export default async function SessionsPage({
   const filters = {
     agent,
     band: frictionBand,
-    from: params.from,
+    from,
     mode,
     repo,
     shape,
     status,
-    to: params.to,
+    to,
   };
 
   // The pager must carry the active filters, or moving to page 2 clears them.
@@ -157,7 +170,12 @@ export default async function SessionsPage({
 
   return (
     <div className="space-y-6">
-      <h1 className="font-display text-2xl font-semibold tracking-tight text-text">Sessions</h1>
+      <PageHeader
+        breadcrumb="Me"
+        description={`${total.toLocaleString()} ${total === 1 ? 'session' : 'sessions'} · ${from || to ? 'in the dates below' : 'all time'} · your sessions`}
+        title="Sessions"
+      />
+      <RangeProblem problem={rangeProblem} shown="all dates" />
 
       {/* These filters wrap badly in a row; the same grid the org search uses
           keeps the labels readable and the controls on one baseline. */}
@@ -230,21 +248,11 @@ export default async function SessionsPage({
           )}
 
           <Field label="From" htmlFor="from-filter">
-            <Input
-              id="from-filter"
-              type="date"
-              name="from"
-              defaultValue={params.from?.slice(0, 10) ?? ''}
-            />
+            <Input id="from-filter" type="date" name="from" defaultValue={from ?? ''} />
           </Field>
 
           <Field label="To" htmlFor="to-filter">
-            <Input
-              id="to-filter"
-              type="date"
-              name="to"
-              defaultValue={params.to?.slice(0, 10) ?? ''}
-            />
+            <Input id="to-filter" type="date" name="to" defaultValue={to ?? ''} />
           </Field>
         </div>
 

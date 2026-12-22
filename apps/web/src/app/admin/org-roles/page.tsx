@@ -7,6 +7,8 @@ import { requireOrgAdmin } from '@/lib/roles';
 import { PersonDetail } from '../PersonDetail';
 import { setOrgRole } from './actions';
 
+export const metadata = { title: 'Org roles · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 const ROLES: OrgRole[] = [

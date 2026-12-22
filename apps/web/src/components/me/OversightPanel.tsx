@@ -1,4 +1,4 @@
-import { Card, ShareBar, Stat } from '@/components/ui';
+import { Card, SectionHeader, ShareBar, Stat } from '@/components/ui';
 import { fmtDurationOrDash, fmtPct } from '@/lib/fmt';
 import type { OversightSummary } from '@/lib/oversight-queries';
 
@@ -25,6 +25,7 @@ const MODE_LABEL: Record<string, string> = {
   dont_ask: "don't ask",
   normal: 'default',
   plan: 'plan',
+  unreported: 'not reported',
 };
 
 export function OversightPanel({
@@ -39,17 +40,25 @@ export function OversightPanel({
     return null;
   }
 
+  // Agents without permission modes report none. Left out, they are a blank
+  // stretch of bar and counts that do not add up to the total.
+  const reported = data.modeMix.reduce((sum, m) => sum + m.count, 0);
+  const mix = [
+    ...data.modeMix,
+    ...(reported < data.totalSessions
+      ? [{ count: data.totalSessions - reported, mode: 'unreported' }]
+      : []),
+  ];
+
   return (
     <div className="space-y-3">
-      {scope === 'me' && (
-        <p className="text-xs text-text-3 uppercase tracking-widest">Oversight &amp; autonomy</p>
-      )}
+      {scope === 'me' && <SectionHeader>Oversight and autonomy</SectionHeader>}
 
       {data.rubberStamp && (
         <div className="rounded-lg border border-crit-line bg-crit-soft p-3 text-sm text-crit">
-          <span className="font-semibold">Heads up — oversight looks reflexive.</span> Most sessions
-          ran with no per-action gate, denials are near zero, and responses to prompts are very
-          fast.{' '}
+          <span className="font-semibold">Prompts may be approved unread.</span> Most sessions ran
+          without a check before each action, almost nothing was denied, and prompts were answered
+          very fast.{' '}
           {scope === 'me'
             ? 'Worth a second look at a recent autonomous session before trusting the next one.'
             : 'Worth a second look at a recent autonomous session in this scope.'}
@@ -57,17 +66,14 @@ export function OversightPanel({
       )}
 
       {/* Autonomy mode mix */}
-      <Card>
-        <div className="flex items-baseline justify-between">
-          <p className="text-sm font-medium text-text">Autonomy mix</p>
-          <p className="text-xs text-text-3">
-            {fmtPct(data.lowOversightShare)} ungated · {data.totalSessions} sessions
-          </p>
-        </div>
-        <div className="mt-3">
+      <Card
+        title="Autonomy mix"
+        caption={`How much the agent could do without asking. ${fmtPct(data.lowOversightShare)} of ${data.totalSessions.toLocaleString()} ${data.totalSessions === 1 ? 'session' : 'sessions'} ran without a check before each action.`}
+      >
+        <div>
           <ShareBar
             total={data.totalSessions}
-            segments={data.modeMix.map((m) => ({
+            segments={mix.map((m) => ({
               className: MODE_COLOR[m.mode] ?? 'bg-series-none',
               key: m.mode,
               label: `${MODE_LABEL[m.mode] ?? m.mode}: ${m.count}`,
@@ -76,7 +82,7 @@ export function OversightPanel({
           />
         </div>
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
-          {data.modeMix.map((m) => (
+          {mix.map((m) => (
             <span key={m.mode} className="flex items-center gap-1.5 text-xs text-text-2">
               <span className={`h-2 w-2 rounded-full ${MODE_COLOR[m.mode] ?? 'bg-series-none'}`} />
               {MODE_LABEL[m.mode] ?? m.mode} ({m.count})
@@ -88,21 +94,30 @@ export function OversightPanel({
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat
           label="Denial rate"
-          value={fmtPct(data.denyRate)}
-          sub={`${data.permissionDenyCount}/${data.toolCallCount} tool calls`}
+          value={fmtPct(data.denyRate, 1)}
+          sub={`${data.permissionDenyCount.toLocaleString()} of ${data.toolCallCount.toLocaleString()} tool calls refused`}
         />
         <Stat
-          label="Avg response"
+          label="Time to answer"
           value={fmtDurationOrDash(data.avgResponseMs)}
-          sub={`${data.responseSampleCount} prompts`}
+          sub={`average over ${data.responseSampleCount.toLocaleString()} permission ${data.responseSampleCount === 1 ? 'prompt' : 'prompts'}`}
         />
-        <Stat label="Permission prompts" value={data.permissionPromptCount.toLocaleString()} />
+        <Stat
+          label="Permission prompts"
+          value={data.permissionPromptCount.toLocaleString()}
+          sub="times an agent asked first"
+        />
         <Stat
           label="Interrupts"
           value={data.interruptCount.toLocaleString()}
-          sub={scope === 'me' ? 'by you' : scope === 'team' ? 'by team members' : 'by developers'}
+          sub={`times ${scope === 'me' ? 'you' : scope === 'team' ? 'a member' : 'a developer'} stopped an agent`}
         />
       </div>
+      <p className="text-xs text-text-2">
+        What to look for: many denials of the same tool mean its permission rule or the instructions
+        need work. Almost none, with answers in a second or two, can mean prompts are approved
+        unread.
+      </p>
     </div>
   );
 }

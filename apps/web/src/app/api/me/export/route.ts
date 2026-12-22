@@ -10,25 +10,29 @@ import { iterateSessions, type SessionRow } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
 
-const COLUMNS: Record<string, (s: SessionRow) => string | number> = {
-  cost_usd: (s) => s.costUsd,
-  duration_seconds: (s) => s.durationSeconds ?? '',
-  ended_at: (s) => s.endedAt?.toISOString() ?? '',
-  event_count: (s) => s.eventCount,
-  friction_score: (s) => s.frictionScore ?? '',
-  repo: (s) => s.repoName ?? '',
-  session_id: (s) => s.sessionId,
-  shape_label: (s) => s.shapeLabel ?? '',
-  started_at: (s) => s.startedAt.toISOString(),
-  status: (s) => s.status,
-};
+// A list, not an object: the formatter sorts object keys, and the order is the file format. New
+// columns go last, so that a script reading by position keeps working.
+const COLUMNS: [string, (s: SessionRow) => string | number][] = [
+  ['cost_usd', (s) => s.costUsd],
+  ['duration_seconds', (s) => s.durationSeconds ?? ''],
+  ['ended_at', (s) => s.endedAt?.toISOString() ?? ''],
+  ['event_count', (s) => s.eventCount],
+  ['friction_score', (s) => s.frictionScore ?? ''],
+  ['repo', (s) => s.repoName ?? ''],
+  ['session_id', (s) => s.sessionId],
+  ['shape_label', (s) => s.shapeLabel ?? ''],
+  ['started_at', (s) => s.startedAt.toISOString()],
+  ['status', (s) => s.status],
+  ['agent', (s) => s.agentType],
+];
 
 /** The CSV one batch of sessions at a time, so a long history is never held in memory. */
 async function* csvChunks(batches: AsyncIterable<SessionRow[]>): AsyncGenerator<string> {
-  yield `${Object.keys(COLUMNS).join(',')}\n`;
-  const cells = Object.values(COLUMNS);
+  yield `${COLUMNS.map(([name]) => name).join(',')}\n`;
   for await (const sessions of batches) {
-    yield sessions.map((s) => `${cells.map((cell) => csvCell(cell(s))).join(',')}\n`).join('');
+    yield sessions
+      .map((s) => `${COLUMNS.map(([, cell]) => csvCell(cell(s))).join(',')}\n`)
+      .join('');
   }
 }
 

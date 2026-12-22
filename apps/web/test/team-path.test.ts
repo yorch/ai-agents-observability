@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  switchTeamHref,
   teamApiHref,
   teamHref,
   teamSlugFromParam,
@@ -29,6 +30,32 @@ describe('team slugs in URLs', () => {
     expect(teamSlugFromParam('acme%2Fplatform')).toBe('acme/platform');
     expect(teamSlugFromParam('%E0%A4%A')).toBe('%E0%A4%A');
     expect(teamSlugFromPathname('/me/sessions')).toBeNull();
+  });
+});
+
+describe('switching team', () => {
+  it('keeps the section and the period', () => {
+    expect(switchTeamHref('acme/web', '/team/acme~platform/tools', '?range=90')).toBe(
+      '/team/acme~web/tools?range=90',
+    );
+    expect(switchTeamHref('acme/web', '/team/acme~platform', '')).toBe('/team/acme~web');
+    expect(
+      switchTeamHref(
+        'acme/web',
+        '/team/acme~platform/trends',
+        '?from=2026-12-01&to=2026-12-09&tz=Asia%2FTokyo&repo=acme%2Fapi&page=3',
+      ),
+    ).toBe('/team/acme~web/trends?from=2026-12-01&to=2026-12-09&tz=Asia%2FTokyo');
+  });
+
+  it('goes back to the list from a page about one row of the old team', () => {
+    expect(switchTeamHref('b', '/team/a/sessions/80b1f28c', '')).toBe('/team/b/sessions');
+    expect(switchTeamHref('b', '/team/a/member/ana/sessions/1/transcript', '')).toBe(
+      '/team/b/roster',
+    );
+    expect(switchTeamHref('b', '/team/a/skills/slash/review', '?range=7')).toBe(
+      '/team/b/skills?range=7',
+    );
   });
 });
 

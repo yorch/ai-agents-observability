@@ -13,7 +13,7 @@ const BASE =
 const VARIANT: Record<ButtonVariant, string> = {
   // The accent carries `text-bg`: near-black ink on lime in dark, near-white on
   // olive in light. Both directions are legible.
-  danger: 'border-crit-line bg-crit-soft text-crit hover:opacity-90',
+  danger: 'border-crit-line bg-surface text-crit hover:bg-crit-soft',
   primary: 'border-transparent bg-accent text-bg hover:opacity-90',
   secondary: 'border-border text-text-2 hover:bg-surface-2 hover:text-text',
 };

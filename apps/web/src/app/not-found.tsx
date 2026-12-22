@@ -2,6 +2,8 @@ import Link from 'next/link';
 import { ArrowLeftIcon } from '@/components/icons';
 import { buttonClasses } from '@/components/ui';
 
+export const metadata = { title: 'Page not found' };
+
 /**
  * Root 404 — catches every notFound() without a closer boundary, which
  * previously fell through to Next's unthemed default page.

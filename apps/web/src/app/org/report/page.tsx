@@ -6,6 +6,8 @@ import { getOrgReport, getOrgReportAnalytics } from '@/lib/reporting-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Report · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // The digest is a *trailing* comparison — "this period against the preceding
@@ -51,7 +53,7 @@ export default async function OrgReportPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description="Aggregate activity, ready for a leadership readout."
+        description="A summary to share. Totals only, no names"
         range={range}
         title="Report"
       />

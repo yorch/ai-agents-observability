@@ -47,7 +47,7 @@ export async function getMyReport(userId: string, days: number): Promise<ReportD
   return {
     ...base({ label: 'My', type: 'me' }, days),
     metrics: [
-      { current: current.totalCostUsd, label: 'Spend', prior: prior.totalCostUsd, unit: 'usd' },
+      { current: current.totalCostUsd, label: 'Cost', prior: prior.totalCostUsd, unit: 'usd' },
       {
         current: current.sessionCount,
         label: 'Sessions',
@@ -82,7 +82,7 @@ export async function getTeamReport(input: {
     metrics: [
       {
         current: current.totalCostUsd,
-        label: 'Spend',
+        label: 'Cost',
         prior: prior.totalCostUsd,
         unit: 'usd',
       },
@@ -143,7 +143,7 @@ export async function getOrgReport(
     metrics: [
       {
         current: current.totalCostUsd,
-        label: 'Spend',
+        label: 'Cost',
         prior: prior?.totalCostUsd ?? null,
         unit: 'usd',
       },
@@ -161,7 +161,7 @@ export async function getOrgReport(
       },
       {
         current: current.activeUsers,
-        label: 'Active users',
+        label: 'Active developers',
         prior: prior?.activeUsers ?? null,
         unit: 'count',
       },

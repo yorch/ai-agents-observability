@@ -1,10 +1,15 @@
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import { Card, SectionHeader, Stat } from '@/components/ui';
 import { fmtPct } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getTeamSessionFrequencyDistribution, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Adoption');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -36,18 +41,23 @@ export default async function TeamAdoptionPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Adoption · trailing ${range} days`}
+        description="Who on the team uses AI coding agents, and how often"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Adoption"
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
         <Stat
-          label="Total members"
+          label="Members"
           value={totalCount.toString()}
-          {...(notShared > 0 ? { sub: `${notShared} not shared` } : {})}
+          sub={notShared > 0 ? `${notShared} not shared` : 'on the team'}
         />
-        <Stat label={`Active (${range}d)`} value={activeCount.toString()} />
+        <Stat
+          label="Active members"
+          value={activeCount.toString()}
+          sub="with at least one session they share"
+        />
         <Stat
           label="Adoption rate"
           value={visibleIds.length > 0 ? `${Math.round(adoptionRate * 100)}%` : '—'}
@@ -56,7 +66,7 @@ export default async function TeamAdoptionPage({
       </div>
 
       <Card>
-        <SectionHeader>Session frequency distribution</SectionHeader>
+        <SectionHeader>Session frequency</SectionHeader>
         <div className="space-y-3">
           {distribution.map((b) => (
             <div key={b.bucket}>
@@ -77,8 +87,9 @@ export default async function TeamAdoptionPage({
           ))}
         </div>
         <p className="mt-4 text-xs text-text-3">
-          Based on {visibleIds.length} of {totalCount} members who share metadata. Buckets: Inactive
-          = 0 sessions, Light = 1–4, Moderate = 5–19, Active = 20–49, Power = 50+.
+          Sessions per member in the period: Inactive 0, Light 1–4, Moderate 5–19, Active 20–49,
+          Power 50 or more. Only the {visibleIds.length} of {totalCount} members who share are
+          counted.
         </p>
       </Card>
     </div>

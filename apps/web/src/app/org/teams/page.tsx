@@ -9,6 +9,8 @@ import { Card, PageHeader } from '@/components/ui';
 import '@/lib/queries-config';
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
+
+export const metadata = { title: 'Teams · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgTeamsPage() {
@@ -28,7 +30,7 @@ export default async function OrgTeamsPage() {
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`${teams.length} teams in this organisation`}
+        description={`${teams.length} ${teams.length === 1 ? 'team' : 'teams'} in this organization`}
         title="Teams"
       />
 
@@ -40,7 +42,7 @@ export default async function OrgTeamsPage() {
             const summary = (
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate font-medium text-text">{team.name}</p>
+                  <p className="font-medium text-text [overflow-wrap:anywhere]">{team.name}</p>
                   <p className="mt-0.5 text-xs text-text-3">@{team.githubSlug}</p>
                 </div>
                 <span className="shrink-0 rounded bg-surface-2 px-2 py-0.5 text-xs font-mono text-text-2">
