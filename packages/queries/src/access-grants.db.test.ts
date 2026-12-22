@@ -5,6 +5,7 @@ import { createClient, type PrismaClient } from '@ai-agents-observability/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { configureQueries } from './db';
 import { describeAccessGrants, listAccessGrants } from './page-queries/admin';
+import { listActiveSessionShares } from './page-queries/me';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const RUN = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
@@ -59,6 +60,31 @@ describe.skipIf(!RUN)('admin access-grant reads (real Postgres)', () => {
     }
     expect(parties.get(single.id)?.session?.startedAt).toEqual(new Date('2026-03-01'));
     expect(parties.get(dead.id)).toMatchObject({ owner: null, session: null });
+  });
+
+  it('shows the owner every live grant that opens a session, on it or on all of theirs', async () => {
+    const soon = new Date(Date.now() + 3_600_000);
+    const later = new Date(Date.now() + 7_200_000);
+    const live = { grantedAt: new Date(), grantedByUserId: requester };
+    const make = (data: Record<string, unknown>) =>
+      db.accessGrant.create({ data: { ...base(), ...live, ...data } as never });
+    const all = { scope: 'USER_SESSIONS', targetUserId: owner };
+    const single = await make({
+      expiresAt: later,
+      scope: 'SINGLE_SESSION',
+      targetSessionId: sessionId,
+    });
+    const userWide = await make({ ...all, expiresAt: soon });
+    // None of these opens the session now.
+    await make({ ...all, expiresAt: new Date(Date.now() - 1000) });
+    await make({ ...all, expiresAt: soon, revokedAt: new Date() });
+    await make({ ...all, expiresAt: soon, grantedAt: null });
+    await make({ ...all, expiresAt: soon, targetUserId: requester });
+
+    expect(await listActiveSessionShares(sessionId, owner)).toMatchObject([
+      { expiresAt: soon, id: userWide.id, scope: 'USER_SESSIONS' },
+      { expiresAt: later, id: single.id, scope: 'SINGLE_SESSION' },
+    ]);
   });
 
   it('lists every pending request, past the 100 that decided ones are cut to', async () => {

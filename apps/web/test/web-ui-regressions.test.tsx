@@ -9,6 +9,7 @@ vi.mock('next/link', () => ({
 
 import { ContributingSessions } from '../src/components/me/ContributingSessions';
 import { SessionsTable } from '../src/components/me/SessionsTable';
+import { ShareForm, shareNote } from '../src/components/me/ShareSessionButton';
 import { TeamSessionsTable } from '../src/components/team/TeamSessionsTable';
 import { ScopedTrendCharts } from '../src/components/team-org/ScopedTrendCharts';
 import { submitKeepingFields } from '../src/components/ui/ActionForm';
@@ -139,6 +140,34 @@ describe('submitKeepingFields', () => {
     );
     expect(preventDefault).toHaveBeenCalledOnce();
     expect(dispatch.mock.calls[0]?.[0]).toEqual({ form: 'form', submitter: 'button' });
+  });
+});
+
+describe('ShareSessionButton', () => {
+  it('submits the share form itself, so a rejected share keeps what was typed', () => {
+    vi.stubGlobal('FormData', class {});
+    const onShare = vi.fn();
+    const preventDefault = vi.fn();
+    const form = ShareForm({ isPending: false, onShare, sessionId: 'abc' });
+    form.props.onSubmit({ currentTarget: 'form', nativeEvent: {}, preventDefault });
+    vi.unstubAllGlobals();
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(onShare).toHaveBeenCalledOnce();
+  });
+
+  it('says how long a grant lasts, and which ones an administrator approved', () => {
+    const share = {
+      expiresAt: new Date(Date.now() + 5.5 * 3_600_000),
+      grantee: 'ann@example.com',
+      id: 'g',
+      ownShare: true,
+      userWide: false,
+    };
+    expect(shareNote(share)).toBe('5h left');
+    expect(shareNote({ ...share, ownShare: false })).toBe('5h left · approved by an administrator');
+    expect(shareNote({ ...share, ownShare: false, userWide: true })).toBe(
+      '5h left · all your sessions · approved by an administrator',
+    );
   });
 });
 

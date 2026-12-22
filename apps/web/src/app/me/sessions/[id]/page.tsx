@@ -76,7 +76,7 @@ export default async function SessionDetailPage({
     tab === 'timeline'
       ? getSessionVisuals(user.id, id)
       : Promise.resolve([] as SessionVisualPoint[]),
-    listActiveSessionShares(id),
+    listActiveSessionShares(id, user.id),
   ]);
   if (!session) {
     notFound();
@@ -123,7 +123,8 @@ export default async function SessionDetailPage({
       expiresAt: s.expiresAt,
       grantee: s.grantee.email ?? (s.grantee.githubLogin ? `@${s.grantee.githubLogin}` : null),
       id: s.id,
-      ownShare: s.grantedByUserId === user.id,
+      ownShare: s.scope === 'SINGLE_SESSION' && s.grantedByUserId === user.id,
+      userWide: s.scope === 'USER_SESSIONS',
     }));
 
   return (

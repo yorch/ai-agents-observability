@@ -240,7 +240,7 @@ export const meGetSessionTool = defineTool(meGetSession, async (ctx, input) => {
     }));
   }
   if (want.has('shares')) {
-    const shares = await listActiveSessionShares(input.session_id);
+    const shares = await listActiveSessionShares(input.session_id, ctx.principal.userId);
     out.shares = shares.map((g) => ({
       expires_at: iso(g.expiresAt),
       grant_id: g.id,

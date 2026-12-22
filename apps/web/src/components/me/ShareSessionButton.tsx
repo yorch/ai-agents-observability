@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useTransition } from 'react';
 import type { ShareResult } from '@/app/me/sessions/[id]/actions';
 import { revokeShare, shareSession } from '@/app/me/sessions/[id]/actions';
 import { ArrowRightIcon } from '@/components/icons';
+import { submitKeepingFields } from '@/components/ui/ActionForm';
 import { Button } from '@/components/ui/Button';
 import { confirmSubmit } from '@/components/ui/ConfirmButton';
 import { Input, Select } from '@/components/ui/Field';
@@ -16,6 +17,8 @@ type ActiveShare = {
   id: string;
   /** False for an investigation grant an administrator approved: shown, but not revocable. */
   ownShare: boolean;
+  /** The grant covers every session of the owner, not only this one. */
+  userWide: boolean;
 };
 
 function formatExpiry(expiresAt: Date): string {
@@ -28,6 +31,55 @@ function formatExpiry(expiresAt: Date): string {
     return `${hours}h left`;
   }
   return `${Math.floor(hours / 24)}d left`;
+}
+
+/** The line under a grantee: when access ends and, for a grant the owner cannot end, why it is there. */
+export function shareNote(share: ActiveShare): string {
+  const parts = [formatExpiry(share.expiresAt)];
+  if (share.userWide) {
+    parts.push('all your sessions');
+  }
+  if (!share.ownShare) {
+    parts.push('approved by an administrator');
+  }
+  return parts.join(' · ');
+}
+
+/** The new-share form. A rejected share keeps what was typed, so a typo can be corrected. */
+export function ShareForm({
+  isPending,
+  onShare,
+  sessionId,
+}: {
+  isPending: boolean;
+  onShare: (formData: FormData) => void;
+  sessionId: string;
+}) {
+  return (
+    // `action` stays so a submit made before hydration is replayed, not a GET.
+    <form action={onShare} onSubmit={(e) => submitKeepingFields(e, onShare)} className="space-y-2">
+      <input type="hidden" name="sessionId" value={sessionId} />
+      <Input
+        size="sm"
+        className="w-full"
+        type="email"
+        name="email"
+        required
+        aria-label="Recipient email"
+        placeholder="colleague@example.com"
+      />
+      <div className="flex items-center gap-2">
+        <Select size="sm" className="flex-1" name="days" defaultValue="7" aria-label="Expiry">
+          <option value="1">Expires in 1 day</option>
+          <option value="7">Expires in 7 days</option>
+          <option value="30">Expires in 30 days</option>
+        </Select>
+        <Button size="sm" type="submit" disabled={isPending}>
+          {isPending ? '…' : 'Share'}
+        </Button>
+      </div>
+    </form>
+  );
 }
 
 export function ShareSessionButton({
@@ -140,10 +192,7 @@ export function ShareSessionButton({
                 <div key={share.id} className="flex items-center justify-between gap-2 py-0.5">
                   <div className="min-w-0">
                     <p className="truncate text-xs text-text">{share.grantee ?? '—'}</p>
-                    <p className="text-[10px] text-text-3">
-                      {formatExpiry(share.expiresAt)}
-                      {!share.ownShare && ' · approved by an administrator'}
-                    </p>
+                    <p className="text-[10px] text-text-3">{shareNote(share)}</p>
                   </div>
                   {share.ownShare && (
                     <form action={handleRevoke}>
@@ -225,34 +274,7 @@ export function ShareSessionButton({
                   {error}
                 </p>
               )}
-              <form action={handleShare} className="space-y-2">
-                <input type="hidden" name="sessionId" value={sessionId} />
-                <Input
-                  size="sm"
-                  className="w-full"
-                  type="email"
-                  name="email"
-                  required
-                  aria-label="Recipient email"
-                  placeholder="colleague@example.com"
-                />
-                <div className="flex items-center gap-2">
-                  <Select
-                    size="sm"
-                    className="flex-1"
-                    name="days"
-                    defaultValue="7"
-                    aria-label="Expiry"
-                  >
-                    <option value="1">Expires in 1 day</option>
-                    <option value="7">Expires in 7 days</option>
-                    <option value="30">Expires in 30 days</option>
-                  </Select>
-                  <Button size="sm" type="submit" disabled={isPending}>
-                    {isPending ? '…' : 'Share'}
-                  </Button>
-                </div>
-              </form>
+              <ShareForm isPending={isPending} onShare={handleShare} sessionId={sessionId} />
             </div>
           )}
         </div>
