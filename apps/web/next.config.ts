@@ -34,6 +34,10 @@ const nextConfig: NextConfig = {
   agentRules: false,
   experimental: { useTypeScriptCli: true },
   headers,
+  // The app never uses next/image. Without this, /_next/image is still served
+  // and decodes images with sharp: an unauthenticated native-code surface that
+  // has had RCE advisories.
+  images: { unoptimized: true },
   output: 'standalone',
   // Prisma's generated client is gitignored and created at build time.
   // Next.js's file tracer doesn't reliably pick up generated code, so we

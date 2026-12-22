@@ -31,6 +31,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
   const CODEX = id(12);
   const HIDDEN_SESSION = id(13);
   const OLD = id(14);
+  const SUBAGENTS = id(15);
   const TEAM = id(21);
   const REPO = id(31);
   const SERVER = `srv-${tag}`;
@@ -244,6 +245,34 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     expect(categories.reduce((n, r) => n + r.callCount, 0)).toBe(6);
     const orgTools = await org.getToolStats(since, 10_000);
     expect(orgTools.find((r) => r.toolName === CODEX_TOOL)).toMatchObject({ callCount: 1 });
+  });
+
+  it('session visuals keep turn-less usage apart by model, and mark the subagents', async () => {
+    const turn = (n: number | null, model: string, cost: number, agentId: string | null) =>
+      prisma.$executeRaw`
+        INSERT INTO events (event_id, session_id, user_id, ts, agent_type, event_type,
+          turn_number, model, input_tokens, cost_usd, metadata)
+        VALUES (gen_random_uuid(), ${SUBAGENTS}::uuid, ${USER}::uuid, ${at(1)}, 'CLAUDE_CODE',
+          'Stop', ${n}, ${model}, 10, ${cost},
+          CASE WHEN ${agentId}::text IS NULL THEN '{}'::jsonb
+               ELSE jsonb_build_object('agent_id', ${agentId}::text) END)`;
+    await turn(1, 'opus', 5, null);
+    await turn(null, 'haiku', 1, 'a1');
+    await turn(null, 'haiku', 1, 'a2');
+    await turn(null, 'sonnet', 3, 'a3');
+    await prisma.$executeRaw`
+      INSERT INTO events (event_id, session_id, user_id, ts, agent_type, event_type, tool_name,
+        tool_use_id, metadata)
+      VALUES (gen_random_uuid(), ${SUBAGENTS}::uuid, ${USER}::uuid, ${at(1)}, 'CLAUDE_CODE',
+        'PostToolUse', 'Read', 'r1', '{"agent_id":"a1"}')`;
+    const points = await sessions.getSessionVisuals(USER, SUBAGENTS);
+    const read = points.map((p) => [p.turn, p.subagent, p.model, p.costUsd, p.toolCalls]);
+    expect(read).toEqual([
+      [0, false, null, 0, 1],
+      [1, false, 'opus', 5, 0],
+      [0, true, 'haiku', 2, 0],
+      [0, true, 'sonnet', 3, 0],
+    ]);
   });
 
   it('a password-login user appears in the skill top users', async () => {

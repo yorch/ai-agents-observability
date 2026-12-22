@@ -41,6 +41,8 @@ bun run docker:app:logs | grep 'auth\|token\|identity'
 
 3. **Callback URL mismatch?** — Set `APP_BASE_URL` to the browser-facing HTTPS origin (for example, `https://agentometry.brnby.com`) and configure the GitHub OAuth App callback as that origin plus `/api/auth/callback`. Do not use a Docker bind address such as `0.0.0.0:3000`. Update both when the deployment URL changes.
 
+   **Sign-in or sign-out answers 403 "Cross-site request refused"?** — Look for `auth.origin_mismatch` in the web logs. Over plain HTTP, behind a proxy that rewrites `Host`, web cannot tell its own pages from another site's. Set `APP_BASE_URL` to the origin named in that log line, or make the proxy pass the original `Host` or `X-Forwarded-Host`.
+
 4. **Clock skew?** — JWT `exp` validation fails if the server clock is >5 min off. Check `date` on the host.
 
 5. **Device-code flow (hook CLI)?** — The hook login command talks to the web app, defaulting to `http://localhost:3000`. Set `AIOT_API` to the correct web URL and check `~/.aiot/identity.json` after login.

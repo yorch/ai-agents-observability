@@ -44,10 +44,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.18.6
 
@@ -57,7 +57,9 @@ jobs:
       - name: Render chart (defaults)
         run: helm template ai-agents-observability "${CHART_DIR}" > /dev/null
 
-      - name: Render chart (external backends, ingress on)
+      # The environment each service gets, with external backends and existing
+      # secrets too, is checked by scripts/deploy-env.test.ts in ci.yml.
+      - name: Render chart (external backends, every ingress on)
         run: |
           helm template ai-agents-observability "${CHART_DIR}" \
             --set timescaledb.enabled=false \
@@ -65,8 +67,13 @@ jobs:
             --set objectStore.enabled=false \
             --set externalS3.endpoint=https://s3.example.com \
             --set ingress.enabled=true \
+            --set ingestIngress.enabled=true \
             --set githubAppIngress.enabled=true \
-            > /dev/null
+            --set secrets.githubAppId=1 \
+            --set secrets.githubAppPrivateKey=a2V5 \
+            --set secrets.githubAppWebhookSecret=secret \
+            > "${RUNNER_TEMP}/external.yaml"
+          test "$(grep -c '^kind: Ingress$' "${RUNNER_TEMP}/external.yaml")" -eq 3
 
       - name: Render chart (bundled object store explicit)
         run: |
@@ -82,6 +89,14 @@ jobs:
             exit 1
           fi
           grep -q 'migrate-from-minio' "${RUNNER_TEMP}/minio.err"
+
+      - name: Enabling the GitHub App without its credentials must fail
+        run: |
+          if helm template ai-agents-observability "${CHART_DIR}" --set githubApp.enabled=true > /dev/null 2> "${RUNNER_TEMP}/app.err"; then
+            echo "expected the render to fail without the GitHub App secrets" >&2
+            exit 1
+          fi
+          grep -q 'githubApp' "${RUNNER_TEMP}/app.err"
 
       - name: Disabling the bundled store without external S3 must fail
         run: |
@@ -101,12 +116,12 @@ jobs:
       packages: write
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
 
       - name: Set up Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.18.6
 
@@ -119,7 +134,7 @@ jobs:
       # actions/attest read the Docker config, so without this login the
       # signature push to GHCR fails with UNAUTHORIZED.
       - name: Log in to GitHub Container Registry (docker config)
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -130,9 +145,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
-          # Chart version and appVersion are stamped from the release tag, so the
-          # in-tree values (0.1.0) never ship. appVersion is the default image tag
-          # and must match a tag docker.yml publishes (X.Y.Z).
+          # Chart version and appVersion are stamped from the release tag.
+          # appVersion is the default image tag and must match a tag docker.yml
+          # publishes (X.Y.Z). scripts/release-version.ts keeps the in-tree
+          # values at the same release for installs from a clone.
           helm lint "${CHART_DIR}"
           helm package "${CHART_DIR}" \
             --version "${VERSION}" \
@@ -158,7 +174,7 @@ jobs:
           echo "ref=ghcr.io/${REPO}/charts/ai-agents-observability" >> "${GITHUB_OUTPUT}"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
       - name: Sign chart (keyless via OIDC)
         env:
@@ -167,7 +183,7 @@ jobs:
         run: cosign sign --yes "${REF}@${DIGEST}"
 
       - name: Generate build provenance attestation
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.push.outputs.ref }}
           subject-digest: ${{ steps.push.outputs.digest }}

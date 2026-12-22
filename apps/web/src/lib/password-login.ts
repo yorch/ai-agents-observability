@@ -77,11 +77,7 @@ export async function passwordLogin(
   const attempt = beginLoginAttempt(clientIp(request.headers), email);
   if ('retryAfter' in attempt) {
     return {
-      response: retryLater(
-        'Too many failed login attempts. Try again later.',
-        429,
-        attempt.retryAfter,
-      ),
+      response: retryLater('Too many login attempts. Try again later.', 429, attempt.retryAfter),
     };
   }
   try {
@@ -89,6 +85,8 @@ export async function passwordLogin(
   } catch (err) {
     attempt.abandoned();
     throw err;
+  } finally {
+    attempt.finished();
   }
 }
 

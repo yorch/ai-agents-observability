@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { type CodexUsage, parseRolloutRecords, usageDelta } from './codex-rollout';
+import { type CodexUsage, codexExitStatus, parseRolloutRecords, usageDelta } from './codex-rollout';
 
 describe('parseRolloutRecords', () => {
   it('pairs a flat function_call with its output and counts bytes', () => {
@@ -32,6 +32,27 @@ describe('parseRolloutRecords', () => {
       { call_id: 'c9', output: 'command rejected by user', type: 'function_call_output' },
     ]);
     expect(toolCalls[0]?.wasDenied).toBe(true);
+  });
+
+  it.each([
+    ['exec command rejected by user', true],
+    ['patch rejected by user', true],
+    ['`rm -rf /` rejected: blocked by policy', true],
+    ['user rejected MCP tool call', true],
+    // The command ran: its exit status says so, whatever it printed.
+    ['Exit code: 1\nWall time: 0 seconds\nOutput:\ncat: x: Permission denied', false],
+    ['Exit code: 0\nWall time: 0 seconds\nOutput:\nrejected by user', false],
+    ['{"output":"rejected by user","metadata":{"exit_code":0}}', false],
+    // No status, but the words are the command's own.
+    ['cat: /etc/shadow: Permission denied', false],
+    ['3 connections were rejected by user agents', false],
+    ['method not allowed', false],
+  ])('denied is what Codex says, not what a command printed: %s', (output, denied) => {
+    const { toolCalls } = parseRolloutRecords([
+      { arguments: '{}', call_id: 'c', name: 'shell', type: 'function_call' },
+      { call_id: 'c', output, type: 'function_call_output' },
+    ]);
+    expect(toolCalls[0]?.wasDenied).toBe(denied);
   });
 
   it('reads cumulative usage + model from a token_count event (info.total_token_usage)', () => {
@@ -105,5 +126,39 @@ describe('usageDelta', () => {
 
   it('returns null when there is no current usage', () => {
     expect(usageDelta(u(1, 1), null)).toBeNull();
+  });
+});
+
+describe('codexExitStatus', () => {
+  it('reads every shape Codex reports a status in', () => {
+    expect(codexExitStatus('Exit code: 2\nWall time: 0.1 seconds\nOutput:\nboom')).toBe(2);
+    expect(
+      codexExitStatus('Chunk ID: a\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n'),
+    ).toBe(0);
+    expect(codexExitStatus('{"output":"x","metadata":{"exit_code":127}}')).toBe(127);
+    expect(codexExitStatus({ content: [], isError: true })).toBe(1);
+  });
+
+  it('is null when there is none, and never reads the command’s own output', () => {
+    expect(codexExitStatus('make: *** Error 2')).toBeNull();
+    expect(
+      codexExitStatus(
+        'Wall time: 1 seconds\nProcess running with session ID 7\nOutput:\nProcess exited with code 3',
+      ),
+    ).toBeNull();
+    expect(codexExitStatus('{"exit_code": oops')).toBeNull();
+    expect(codexExitStatus(null)).toBeNull();
+  });
+
+  it('lands on the parsed tool call', () => {
+    const { toolCalls } = parseRolloutRecords([
+      { arguments: '{}', call_id: 'c1', name: 'shell', type: 'function_call' },
+      {
+        call_id: 'c1',
+        output: 'Exit code: 1\nWall time: 0 seconds\nOutput:\n',
+        type: 'function_call_output',
+      },
+    ]);
+    expect(toolCalls[0]?.exitStatus).toBe(1);
   });
 });

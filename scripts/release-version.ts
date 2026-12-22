@@ -44,6 +44,39 @@ export function assertReleaseVersion(version: string): void {
   }
 }
 
+/**
+ * Files outside package.json that name the release. Each one is something an
+ * operator deploys from, so a stale version there installs an old release
+ * against the current compose file or chart.
+ */
+export const pinnedFiles: { path: string; pattern: RegExp }[] = [
+  // APP_IMAGE_WEB=ghcr.io/yorch/ai-agents-observability/web:v3.3.0
+  {
+    path: '.env.production.example',
+    pattern: /^(APP_IMAGE_[A-Z]+=ghcr\.io\/yorch\/ai-agents-observability\/[a-z-]+:v)(\S+)()$/gm,
+  },
+  // Chart version, and appVersion (the chart's default image tag).
+  {
+    path: 'deploy/helm/ai-agents-observability/Chart.yaml',
+    pattern: /^((?:version|appVersion): "?)([^"\s]+)("?)$/gm,
+  },
+];
+
+/** Rewrite every version `pattern` captures; throws when it matches nothing. */
+export function updatePinnedVersions(text: string, pattern: RegExp, version: string): string {
+  if (pinnedVersions(text, pattern).length === 0) {
+    throw new Error(`No release version found for ${pattern}`);
+  }
+  return text.replace(
+    pattern,
+    (_match, prefix: string, _old: string, suffix: string) => `${prefix}${version}${suffix}`,
+  );
+}
+
+export function pinnedVersions(text: string, pattern: RegExp): string[] {
+  return [...text.matchAll(pattern)].map((match) => match[2] as string);
+}
+
 async function readManifest(path: string): Promise<Record<string, unknown>> {
   return Bun.file(resolve(root, path)).json();
 }
@@ -111,6 +144,11 @@ async function setVersions(version: string): Promise<void> {
     updateLockfileWorkspaceVersions(lockText, workspacePaths(manifestPaths), version),
   );
   console.log(`bun.lock workspaces: ${version}`);
+  for (const { path, pattern } of pinnedFiles) {
+    const file = resolve(root, path);
+    await Bun.write(file, updatePinnedVersions(readFileSync(file, 'utf8'), pattern, version));
+    console.log(`${path}: ${version}`);
+  }
 }
 
 async function checkVersions(version: string): Promise<void> {
@@ -130,17 +168,27 @@ async function checkVersions(version: string): Promise<void> {
     }
   }
 
+  for (const { path, pattern } of pinnedFiles) {
+    const found = pinnedVersions(readFileSync(resolve(root, path), 'utf8'), pattern);
+    if (found.length === 0 || found.some((v) => v !== version)) {
+      mismatches.push(`${path}: ${found.join(', ') || 'no version found'}`);
+    }
+  }
+
   if (mismatches.length > 0) {
     throw new Error(`Expected every package version to be ${version}:\n${mismatches.join('\n')}`);
   }
 
-  console.log(`All ${manifestPaths.length} package manifests and bun.lock are version ${version}.`);
+  console.log(
+    `All ${manifestPaths.length} package manifests, bun.lock and ${pinnedFiles.map((f) => f.path).join(', ')} are version ${version}.`,
+  );
 }
 
 if (import.meta.main) {
   const [command, version] = Bun.argv.slice(2);
   if (command === 'list') {
-    console.log(releaseManifestPaths().join('\n'));
+    // What release.yml stages for the release commit (plus bun.lock and CHANGELOG.md).
+    console.log([...releaseManifestPaths(), ...pinnedFiles.map((f) => f.path)].join('\n'));
   } else {
     if ((command !== 'set' && command !== 'check') || !version) {
       throw new Error('Usage: bun scripts/release-version.ts list | <set|check> X.Y.Z');

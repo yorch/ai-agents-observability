@@ -510,3 +510,80 @@ describe('entryToEvents — metadata and version', () => {
     expect('claude_code_version_import' in meta).toBe(false);
   });
 });
+
+describe('entryToEvents — one API message on several lines', () => {
+  const line = (uuid: string, block: Record<string, unknown>): ClaudeEntry =>
+    ({
+      message: {
+        content: [block],
+        id: 'msg_1',
+        model: 'claude-opus-4-5-20251101',
+        role: 'assistant',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+      sessionId: SESSION_ID,
+      timestamp: TS,
+      type: 'assistant',
+      uuid,
+    }) as ClaudeEntry;
+
+  it('emits one Stop, updated by the later lines, and links every tool to it', () => {
+    const ctx = makeCtx();
+    const events = ['a', 'b'].flatMap((id) =>
+      entryToEvents(
+        line(id, { id: `toolu_${id}`, input: {}, name: 'Bash', type: 'tool_use' }),
+        ctx,
+      ),
+    );
+    const stops = events.filter((e) => e.event_type === 'Stop');
+    expect(stops).toHaveLength(1);
+    expect(stops[0]?.event_id).toBe(deterministicEventId('a:stop'));
+    expect(stops[0]?.llm?.output_tokens).toBe(5);
+    expect(stops[0]?.metadata.tool_use_ids).toEqual(['toolu_a', 'toolu_b']);
+    const tools = events.filter((e) => e.event_type === 'PreToolUse');
+    expect(tools.map((e) => [e.parent_event_id, e.turn_number])).toEqual([
+      [stops[0]?.event_id, 1],
+      [stops[0]?.event_id, 1],
+    ]);
+  });
+});
+
+describe('entryToEvents — tool outcome', () => {
+  const result = (block: Record<string, unknown>) =>
+    entryToEvents(
+      {
+        message: { content: [{ tool_use_id: 't', type: 'tool_result', ...block }], role: 'user' },
+        timestamp: TS,
+        type: 'user',
+        uuid: ENTRY_UUID,
+      } as ClaudeEntry,
+      makeCtx(),
+    )[0]?.tool?.exit_status;
+
+  it('reads a failed call from is_error, with the shell exit code when there is one', () => {
+    expect(result({ content: 'ok' })).toBe(0);
+    expect(result({ content: 'Exit code 127\nnot found', is_error: true })).toBe(127);
+    expect(result({ content: [{ text: 'Exit code 2', type: 'text' }], is_error: true })).toBe(2);
+    expect(result({ content: 'File does not exist', is_error: true })).toBe(1);
+  });
+});
+
+describe('entryToEvents — Agent, the current name of the Task tool', () => {
+  it('is a task call with its subagent type', () => {
+    const [, tool] = entryToEvents(
+      {
+        message: {
+          content: [
+            { id: 't', input: { subagent_type: 'Explore' }, name: 'Agent', type: 'tool_use' },
+          ],
+          role: 'assistant',
+        },
+        timestamp: TS,
+        type: 'assistant',
+        uuid: ENTRY_UUID,
+      } as ClaudeEntry,
+      makeCtx(),
+    );
+    expect(tool?.tool).toMatchObject({ category: 'task', subagent_type: 'Explore' });
+  });
+});

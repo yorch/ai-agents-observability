@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react';
 import type { ShareResult } from '@/app/me/sessions/[id]/actions';
-import { revokeShare, shareSession } from '@/app/me/sessions/[id]/actions';
+import { lookupShareRecipient, revokeShare, shareSession } from '@/app/me/sessions/[id]/actions';
 import { ArrowRightIcon } from '@/components/icons';
 import { submitKeepingFields } from '@/components/ui/ActionForm';
 import { Button } from '@/components/ui/Button';
@@ -10,6 +10,7 @@ import { confirmSubmit } from '@/components/ui/ConfirmButton';
 import { Input, Select } from '@/components/ui/Field';
 import { useActionResult } from '@/lib/use-action-result';
 import { useFocusTrap } from '@/lib/use-focus-trap';
+import { shareConfirmMessage } from './share-confirm';
 
 type ActiveShare = {
   expiresAt: Date;
@@ -124,6 +125,15 @@ export function ShareSessionButton({
   function handleShare(formData: FormData) {
     setError(null);
     startTransition(async () => {
+      const recipient = await lookupShareRecipient(formData);
+      if ('error' in recipient) {
+        setError(recipient.error);
+        return;
+      }
+      if (!window.confirm(shareConfirmMessage(formData, recipient))) {
+        return;
+      }
+      formData.set('recipientId', recipient.recipientId);
       const result: ShareResult = await shareSession(formData);
       if ('error' in result) {
         setError(result.error);

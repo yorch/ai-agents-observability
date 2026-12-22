@@ -20,7 +20,12 @@ per-agent + versioned, ETag'd), `admin.ts` (`POST /admin/jobs/:name/run`).
 `/health` and `/metrics` are public and do no DB work. `/readyz` is public but
 probes Postgres and S3 on every call — it is for internal orchestrators (Docker
 healthcheck, load balancer), not for untrusted clients, and is not exposed
-through the production Traefik allowlist.
+through the production Traefik allowlist. The hook also reads its `checks.postgres`.
+
+**An outage is a 503, never a 500.** The hook deletes a payload after ten 500s, so
+`app.onError` answers 503 with `Retry-After` when Postgres or S3 could not be reached or
+could not serve (`src/lib/unavailable.ts`). A route that catches such an error itself must
+do the same.
 
 ## Redaction is not optional
 
@@ -61,6 +66,10 @@ costs the whole request, not one event.
 **A session ends at its latest `Stop` or `SessionEnd`**, and `Stop` fires every turn, so
 `ended_at` moves. `status` follows: work after the end (a prompt or a tool call, not a
 Notification) makes it ACTIVE again.
+
+**`primary_model` is the main agent's first model.** Claude Code's subagent turns carry
+`metadata.agent_id` and arrive before the parent's, so a subagent's model only stands in until
+the main agent names its own.
 
 ## Transcripts are re-shipped, and must re-store
 
@@ -210,6 +219,7 @@ recorded in `job_runs`. Registered: `sync-teams`, `sync-jira`, `sweep-abandoned`
 `compute-cost-attribution`,
 `evaluate-alerts`, `send-report-digest`, `refresh-caggs`, `sweep-stale-hosts`,
 `backfill-redaction`, `backfill-session-ends`, `reconcile-cost`, `reprice-events` / `reprice-events-apply`,
+`repair-claude-usage` / `repair-claude-usage-apply`,
 `judge-sessions`, plus the two operator-triggered rescore entries
 `rescore-effectiveness` and `rescore-trajectory`. (`alert-transition`, `anthropic-billing-source` and
 `github-billing-source` are collaborators, not scheduled entries.)
@@ -228,7 +238,9 @@ that removing either guard alone still blocks a third party's transcript.
 
 **A configurable job is due when it has not run since its last scheduled time**, not when
 the clock shows that minute, so a restart delays a run instead of losing the day. Jobs due
-in the same tick run one after the other in schedule order. `startScheduler()` returns a
+in the same tick run one after the other in schedule order. The fixed-interval jobs (`fixed()`
+in the scheduler) are due by their last recorded start too, so frequent restarts cannot
+starve them. `startScheduler()` returns a
 handle whose `stop()` waits for running jobs; runs killed anyway are closed as `error` at
 the next boot.
 
@@ -295,7 +307,7 @@ those every 60s. `ALL_KNOWN_JOBS` adds the fixed-timer and operator-drain jobs t
 `POST /admin/jobs/:name/run` accepts (`sync-teams`, `sync-jira`, `sweep-abandoned`,
 `sweep-auth-tokens`, `sweep-scratch`, `sweep-stale-hosts`, `run-deletions`,
 `backfill-redaction`, `backfill-session-ends`, `reprice-events`,
-`reprice-events-apply`). Everything else `triggerJob()` can dispatch is **deliberately
+`reprice-events-apply`, `repair-claude-usage`, `repair-claude-usage-apply`). Everything else `triggerJob()` can dispatch is **deliberately
 unreachable over HTTP** — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` and `reconcile-cost` are dispatchable only from in-process code
 (an operator script, or `reconcile-cost`'s own daily timer when
@@ -405,3 +417,11 @@ historical cost by default is not a mistake worth making available. Each name
 takes its own advisory lock (`withJobRun` derives it from the job name), so two
 applies cannot overlap — but a report started mid-apply will describe a partly
 repriced table. Read the report, then apply; not the other way round.
+
+**`repair-claude-usage` is split the same way** and corrects the token counts themselves:
+Claude Code history stored when the hook billed each transcript line. `lib/claude-usage-repair.ts`
+is the pure plan, the job is the plumbing, one transaction per session. It acts only on rows whose
+id it can derive from the archived transcript, and only on sessions holding surplus rows. It
+writes straight to compressed chunks (scoped by `session_id`, a segmentby column) and recompresses
+at the end with `recompressChunks`, because decompressing whole chunks per session would redo
+them for every session. Operators: [`docs/runbooks/repair-claude-usage.md`](../../docs/runbooks/repair-claude-usage.md).

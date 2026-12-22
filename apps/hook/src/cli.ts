@@ -47,7 +47,7 @@ Commands:
   import        Import historical sessions of an agent
                 agents: ${IMPORT_AGENTS.join(', ')}
                 flags: --agent <name> (default claude-code), --since <YYYY-MM-DD>,
-                       --session <id>, --no-transcripts, --dry-run
+                       --session <id>, --no-transcripts, --include-live, --dry-run
   install       Wire hooks into detected agents and, in resident mode, write launchd/systemd service files
                 flags: --start (load/enable the services, default), --no-start, --force (allow uncompiled),
                        --yes (wire all detected agents without prompting),
@@ -59,8 +59,9 @@ Commands:
   uninstall     Remove aiot hook config and any service files (does not remove local data)
 
   hook <kind>   Run a hook entrypoint (reads JSON from stdin)
-                kinds: session-start, session-end, pre-tool-use, post-tool-use, stop,
-                       user-prompt-submit, pre-compact, subagent-stop, notification
+                kinds: session-start, session-end, pre-tool-use, post-tool-use,
+                       post-tool-use-failure, stop, user-prompt-submit, pre-compact,
+                       subagent-stop, notification
   drain         One delivery pass (events, then transcripts), then exit. Spawned by hooks in
                 on-demand mode; --wait runs it in the foreground and exits non-zero if data remains
   flusher       Drain the SQLite queue and POST batches to /v1/events (long-running; resident mode)

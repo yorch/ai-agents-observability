@@ -431,7 +431,10 @@ export type SessionSubagentRow = {
   useCount: number;
 };
 
-/** One privacy-safe, per-turn aggregate used by the session visual surface. */
+/**
+ * One privacy-safe, per-turn aggregate used by the session visual surface. Usage without a
+ * turn number has one row per model, on turn 0.
+ */
 export type SessionVisualPoint = {
   cacheCreationTokens: number;
   cacheReadTokens: number;
@@ -439,6 +442,8 @@ export type SessionVisualPoint = {
   inputTokens: number;
   model: string | null;
   outputTokens: number;
+  /** Usage of the session's subagents, whose turns have no number in the session. */
+  subagent: boolean;
   subagentCalls: number;
   toolCalls: number;
   toolErrors: number;
@@ -462,6 +467,7 @@ export async function getSessionVisuals(
       input_tokens: bigint;
       model: string | null;
       output_tokens: bigint;
+      subagent: boolean;
       subagent_calls: bigint;
       tool_calls: bigint;
       tool_errors: bigint;
@@ -480,8 +486,10 @@ export async function getSessionVisuals(
       )} c
       GROUP BY 1
     ),
-    turns AS (
+    usage AS (
     SELECT COALESCE(turn_number, 0) AS turn,
+           (turn_number IS NULL AND model IS NOT NULL
+            AND metadata->>'agent_id' IS NOT NULL) AS subagent,
            MIN(model) FILTER (WHERE model IS NOT NULL) AS model,
            COALESCE(SUM(input_tokens), 0) AS input_tokens,
            COALESCE(SUM(output_tokens), 0) AS output_tokens,
@@ -493,15 +501,20 @@ export async function getSessionVisuals(
     FROM events
     WHERE session_id = ${sessionId}::uuid
       AND user_id = ${userId}::uuid
-    GROUP BY COALESCE(turn_number, 0)
+    GROUP BY 1, 2, CASE WHEN turn_number IS NULL THEN model END
+    ),
+    turns AS (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY turn ORDER BY subagent, model NULLS FIRST) AS n
+      FROM usage
     )
     SELECT t.*,
            COALESCE(calls.tool_calls, 0)     AS tool_calls,
            COALESCE(calls.tool_errors, 0)    AS tool_errors,
            COALESCE(calls.subagent_calls, 0) AS subagent_calls
     FROM turns t
-    LEFT JOIN calls ON calls.turn = t.turn
-    ORDER BY t.turn ASC
+    -- Turn 0 can have several rows; its calls go on the first.
+    LEFT JOIN calls ON calls.turn = t.turn AND t.n = 1
+    ORDER BY t.subagent, t.turn, t.n
   `);
 
   return rows.map((r) => ({
@@ -511,6 +524,7 @@ export async function getSessionVisuals(
     inputTokens: Number(r.input_tokens),
     model: r.model,
     outputTokens: Number(r.output_tokens),
+    subagent: r.subagent,
     subagentCalls: Number(r.subagent_calls),
     toolCalls: Number(r.tool_calls),
     toolErrors: Number(r.tool_errors),

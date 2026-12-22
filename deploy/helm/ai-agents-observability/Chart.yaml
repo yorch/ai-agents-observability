@@ -2,9 +2,10 @@ apiVersion: v2
 name: ai-agents-observability
 description: Self-hosted observability platform for AI coding agents
 type: application
-version: 0.1.0
-# appVersion is synced with the repo version. Update on release.
-appVersion: "0.1.0"
+# Both are set by scripts/release-version.ts on release. appVersion is the default
+# image tag, so it must name a published release.
+version: 3.3.0
+appVersion: "3.3.0"
 home: https://github.com/yorch/ai-agents-observability
 keywords:
   - observability

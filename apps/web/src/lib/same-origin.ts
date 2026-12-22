@@ -1,5 +1,7 @@
 import { jsonError } from './api-logging';
 import { getConfig } from './config';
+import { logger } from './logger';
+import { getRequestId } from './request-context';
 
 function originHost(origin: string): string | null {
   try {
@@ -40,11 +42,33 @@ export function isSameOriginRequest(headers: Pick<Headers, 'get'>): boolean {
 }
 
 /**
+ * Without `Sec-Fetch-Site` (plain HTTP), a proxy that rewrites `Host` makes our own pages look
+ * cross-site, and nobody can sign in. Say how to fix that, since the browser only sees a 403.
+ */
+function logOriginMismatch(headers: Pick<Headers, 'get'>): void {
+  const origin = headers.get('origin');
+  if (headers.get('sec-fetch-site') !== null || !origin) {
+    return;
+  }
+  logger.warn(
+    {
+      appBaseUrl: getConfig().appBaseUrl ?? null,
+      hint: `If ${origin} is where users open this app, set APP_BASE_URL to it, or have the reverse proxy pass the original Host or X-Forwarded-Host.`,
+      host: headers.get('host'),
+      origin,
+      reqId: getRequestId(),
+    },
+    'auth.origin_mismatch',
+  );
+}
+
+/**
  * The refusal for a cross-site POST, or null when the request may proceed. `json: true` also
  * requires a JSON content type, which a cross-site HTML form cannot send.
  */
 export function refuseCrossSite(request: Request, opts: { json?: boolean } = {}): Response | null {
   if (!isSameOriginRequest(request.headers)) {
+    logOriginMismatch(request.headers);
     return jsonError('Cross-site request refused', 403);
   }
   if (opts.json && !request.headers.get('content-type')?.startsWith('application/json')) {

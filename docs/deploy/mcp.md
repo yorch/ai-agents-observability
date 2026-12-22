@@ -171,7 +171,7 @@ mcp:
   enabled: true
   publicUrl: https://mcp.example.com          # required
   webPublicUrl: https://observability.example.com   # required
-  trustedProxyCount: 1                        # default 1
+  trustedProxyCount: 1                        # required: proxies in front of mcp
 secrets:
   mcpJwtPrivateKey: "…"                       # PEM
   mcpJwtPublicKey: "…"                        # PEM
@@ -179,11 +179,12 @@ secrets:
   mcpRetiredPublicKeys: ""                    # optional JSON array
 ```
 
-The template fails to render if `publicUrl` or `webPublicUrl` is unset, or if
+The template fails to render if `publicUrl`, `webPublicUrl` or `trustedProxyCount` is unset, or if
 `replicaCount` is set above `1`. It renders:
 
 - `replicas: 1` with `strategy: Recreate`, so a rolling update never runs two pods;
-- liveness and readiness probes on `/health`.
+- a liveness probe on `/health` and a readiness probe on `/readyz`;
+- `MCP_PUBLIC_URL` and `APP_BASE_URL` for `web`, unless `web.env` sets them.
 
 The chart creates a `Service` named `<fullname>-mcp` for the container. Route it through
 your ingress for the paths listed above.
@@ -261,10 +262,11 @@ revokes every token and consent), run inside the `mcp` container. The production
 ships the bundled script next to the server, `dist/disable-client.js`:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec mcp bun dist/disable-client.js <client_id>
+docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml \
+  exec mcp bun dist/disable-client.js <client_id>
 ```
 
-(Add `-f docker-compose.traefik.yml` if you use the overlay. From a source checkout it is
+(In Kubernetes: `kubectl exec deploy/<fullname>-mcp -- bun dist/disable-client.js <client_id>`. From a source checkout it is
 `bun apps/mcp/scripts/disable-client.ts <client_id>`.) It exits 0 after disabling, 1 for an
 unknown client and 2 for a malformed id. Find the id in the `client_id` field of the
 `mcp.oauth.*` logs or in `oauth_clients`.
@@ -284,13 +286,15 @@ the host port binds to `${MCP_BIND}` (default `127.0.0.1`), so without the Traef
 the service is not reachable from other hosts; set `MCP_BIND` only when you front it
 yourself.
 
-Also set the web app's `APP_BASE_URL` and `MCP_PUBLIC_URL` (see above), or its consent and
-approval pages will fail.
+Compose and Helm also give the web app `MCP_PUBLIC_URL`. With Compose, set its `APP_BASE_URL`
+to the same value as `WEB_PUBLIC_URL`; elsewhere set both, or the consent and approval pages
+will fail.
 
 ## Pool, timeouts and limits
 
 - Pool: `MCP_DB_POOL_MAX` (default 10). Keep the sum across services within Postgres'
-  `max_connections`.
+  `max_connections`: ingest uses up to 20 plus one per running job, and web and github-app
+  up to 10 each, per replica.
 - Reads time out after `MCP_DB_STATEMENT_TIMEOUT_MS` (default 15 s). Write transactions
   have a 10-second limit and a 5-second wait for a connection.
 - Idle MCP sessions are dropped after 30 minutes.

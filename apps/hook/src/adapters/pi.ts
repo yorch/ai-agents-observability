@@ -50,8 +50,6 @@ function renderSnippet(bin: string): string {
     bin,
     header: '// ~/.pi/agent/extensions/aiot-telemetry.ts  (or .pi/extensions/aiot-telemetry.ts)',
     paramName: 'pi',
-    sessionFileExpr: 'ctx?.sessionManager?.path ?? undefined',
-    sessionIdExpr: 'ctx?.sessionManager?.sessionId ?? event?.sessionId',
   });
 }
 

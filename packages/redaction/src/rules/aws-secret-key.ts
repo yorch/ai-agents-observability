@@ -1,4 +1,4 @@
-import { shannonEntropy } from '../entropy';
+import { isFilePath, shannonEntropy } from '../entropy';
 import type { RedactionRule } from './types';
 
 // Matches 40-char base64 strings that are not part of a longer base64 sequence.
@@ -10,7 +10,7 @@ export const awsSecretKeyRule: RedactionRule = {
   apply(text) {
     let triggered = false;
     const result = text.replace(RE, (match) => {
-      if (shannonEntropy(match) >= ENTROPY_THRESHOLD) {
+      if (shannonEntropy(match) >= ENTROPY_THRESHOLD && !isFilePath(match)) {
         triggered = true;
         return '[REDACTED:aws-secret-key]';
       }

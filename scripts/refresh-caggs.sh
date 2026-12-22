@@ -19,7 +19,7 @@
 #
 # Usage:
 #   bash scripts/refresh-caggs.sh                 # dev stack (docker-compose.infra.yml)
-#   COMPOSE_FILE=docker-compose.prod.yml bash scripts/refresh-caggs.sh
+#   ENV_FILE=.env.production bash scripts/refresh-caggs.sh   # production stack
 #   PG_CONTAINER=ai-agents-observability-postgres-1 bash scripts/refresh-caggs.sh
 
 set -euo pipefail
@@ -33,14 +33,14 @@ CAGGS=(daily_cost_by_user daily_cost_by_model daily_tool_usage)
 END="$(date -u +%Y-%m-%dT00:00:00Z)"
 
 # Two ways to reach the database: a named container (set PG_CONTAINER, which is
-# what you want on a deployed host) or compose service resolution (the default,
-# for a local stack).
+# what you want for a renamed or remote project) or compose service resolution.
+# Postgres is defined in docker-compose.infra.yml for every stack; the env file
+# only has to be the one the stack was started with.
 if [[ -n "${PG_CONTAINER:-}" ]]; then
   psql_exec() { docker exec -i "$PG_CONTAINER" sh -c "$1"; }
 else
-  COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.infra.yml}"
   cd "$(git rev-parse --show-toplevel)"
-  psql_exec() { docker compose -f "$COMPOSE_FILE" exec -T postgres sh -c "$1"; }
+  psql_exec() { docker compose ${ENV_FILE:+--env-file "$ENV_FILE"} -f docker-compose.infra.yml exec -T postgres sh -c "$1"; }
 fi
 
 echo "Refreshing continuous aggregates through ${END}"

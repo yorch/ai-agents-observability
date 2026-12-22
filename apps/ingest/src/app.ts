@@ -7,6 +7,7 @@ import type { Config } from './config';
 import { registry } from './lib/metrics';
 import { buildPriceTableRegistry } from './lib/price-tables';
 import { sseRequestFromConfig } from './lib/s3';
+import { isUnavailable } from './lib/unavailable';
 import { authRequired } from './middleware/auth';
 import { loggerMiddleware } from './middleware/logger';
 import { rateLimitMiddleware } from './middleware/rate-limit';
@@ -29,6 +30,9 @@ export type AppDeps = {
 };
 
 const priceTables = buildPriceTableRegistry();
+
+/** What a 503 tells the client to wait. A Postgres restart takes about this long. */
+const RETRY_AFTER_S = 10;
 
 export function createApp(config: Config, deps: AppDeps): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
@@ -102,8 +106,15 @@ export function createApp(config: Config, deps: AppDeps): Hono<AppEnv> {
   // Without this, Hono returns an opaque 500 with no structured log — and ingest
   // clients retry, so the normal failure mode would be silent. Log + 500 so the
   // client backs off and we can see the cause.
+  //
+  // An outage of Postgres or S3 is a 503 instead: the hook deletes what got ten 500s.
   app.onError((err, c) => {
     const reqId = c.get('requestId');
+    if (isUnavailable(err)) {
+      deps.logger.error({ err, reqId }, 'ingest.dependency_unavailable');
+      c.header('Retry-After', String(RETRY_AFTER_S));
+      return c.json({ error: 'Service unavailable', request_id: reqId }, 503);
+    }
     deps.logger.error({ err, reqId }, 'ingest.unhandled_error');
     return c.json({ error: 'Internal server error', request_id: reqId }, 500);
   });

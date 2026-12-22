@@ -37,7 +37,10 @@ if (!email) {
 
 if (!password) {
   process.stdout.write('Password: ');
-  const n = Bun.spawnSync(['bash', '-c', 'read -rs PW && printf "%s" "$PW"'], { stdout: 'pipe' });
+  const n = Bun.spawnSync(['bash', '-c', 'read -rs PW && printf "%s" "$PW"'], {
+    stdin: 'inherit',
+    stdout: 'pipe',
+  });
   password = n.stdout.toString();
   if (!password) {
     console.error('\nPassword is required');

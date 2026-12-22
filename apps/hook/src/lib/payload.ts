@@ -1,6 +1,7 @@
 import {
   classifyNotification,
   type EventType,
+  isClaudeSubagentTool,
   type ToolInfo,
   toolActionFor,
   toolCategory,
@@ -27,7 +28,11 @@ export type ClaudeCodeHookPayload = {
   // optional — so absence is expected, not a malformed payload, and must not be
   // coerced to 0 (see the note on ToolInfoSchema.duration_ms).
   duration_ms?: unknown;
+  // PostToolUseFailure-only: what went wrong, as text (`Exit code N` first for a
+  // shell command that ran), and whether it reached Claude Code as an abort.
+  error?: unknown;
   hook_event_name?: unknown;
+  is_interrupt?: unknown;
   message?: unknown;
   notification_type?: unknown;
   permission_mode?: unknown;
@@ -63,7 +68,10 @@ export const CLAUDE_KNOWN_KEYS = [
   // only — never content — so it needs no `admitsToMetadata` treatment beyond
   // what the passthrough loop already gives every known key.
   'duration_ms',
+  // Read for the exit status and its size only; the text itself is content.
+  'error',
   'hook_event_name',
+  'is_interrupt',
   'permission_mode',
   'prompt',
   'session_id',
@@ -82,6 +90,7 @@ export type HookKind =
   | 'session-end'
   | 'pre-tool-use'
   | 'post-tool-use'
+  | 'post-tool-use-failure'
   | 'stop'
   | 'user-prompt-submit'
   | 'pre-compact'
@@ -91,6 +100,9 @@ export type HookKind =
 export const HOOK_KIND_TO_EVENT_TYPE: Record<HookKind, EventType> = {
   notification: 'Notification',
   'post-tool-use': 'PostToolUse',
+  // Claude Code reports a failed call through its own hook INSTEAD of PostToolUse.
+  // Same canonical type; the failure is the non-zero exit_status (as for Copilot).
+  'post-tool-use-failure': 'PostToolUse',
   'pre-compact': 'PreCompact',
   'pre-tool-use': 'PreToolUse',
   'session-end': 'SessionEnd',
@@ -112,15 +124,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+/**
+ * The exit status of a failed call, from its error text. Claude Code documents the
+ * `Exit code N` first line as stable for shell tools and the rest as display text;
+ * anything else (a tool that threw, a command that never started) is a plain 1.
+ */
+export function claudeFailureExitStatus(error: unknown): number {
+  const match = typeof error === 'string' ? /^Exit code (\d{1,9})\b/.exec(error) : null;
+  return Number(match?.[1] ?? 1) || 1;
+}
+
+/**
+ * PostToolUse fires only for a call that succeeded, PostToolUseFailure only for one
+ * that failed, and PreToolUse before there is an outcome. The hook kind is therefore
+ * the whole signal: a success is a measured 0, not an unknown. A call the developer
+ * interrupted did not fail; it never ended, so it has no status (`was_interrupted` says why).
+ */
+function exitStatusFor(kind: string, raw: ClaudeCodeHookPayload): number | null {
+  if (kind === 'post-tool-use-failure') {
+    return raw.is_interrupt === true ? null : claudeFailureExitStatus(raw.error);
+  }
+  return kind === 'post-tool-use' ? 0 : null;
+}
+
 // Translate a Claude Code tool payload into the structured `tool` block. Most
-// fields are cheap, capture-time-knowable ones (name, mcp split, byte sizes);
-// exit/denied aren't known at hook time and fall back to schema defaults on the
-// ingest side. `duration_ms` (P14-010) is the one exception that IS on the
+// fields are cheap, capture-time-knowable ones (name, mcp split, byte sizes). `duration_ms` (P14-010) is the one exception that IS on the
 // payload — PostToolUse carries it, PreToolUse never does (the call hasn't run
 // yet) — so it is read, not computed. Kept allocation-light to respect the
 // hot-path budget (the largest cost is stringifying tool_input, which stdin
 // already caps at ~1 MB).
-export function buildClaudeToolInfo(raw: ClaudeCodeHookPayload): ToolInfo {
+export function buildClaudeToolInfo(raw: ClaudeCodeHookPayload, kind: string): ToolInfo {
   const name = asString(raw.tool_name, 'unknown');
 
   const isMcp = name.startsWith('mcp__');
@@ -136,7 +169,9 @@ export function buildClaudeToolInfo(raw: ClaudeCodeHookPayload): ToolInfo {
   }
 
   const subagentType =
-    name === 'Task' && isRecord(raw.tool_input) && typeof raw.tool_input.subagent_type === 'string'
+    isClaudeSubagentTool(name) &&
+    isRecord(raw.tool_input) &&
+    typeof raw.tool_input.subagent_type === 'string'
       ? raw.tool_input.subagent_type
       : null;
 
@@ -160,13 +195,14 @@ export function buildClaudeToolInfo(raw: ClaudeCodeHookPayload): ToolInfo {
     // Claude Code build old enough not to send it — both read as "unknown" via
     // `optionalNonNegativeInt`, never as a measured 0 (P14-010).
     duration_ms: optionalNonNegativeInt(raw.duration_ms),
-    exit_status: null,
+    exit_status: exitStatusFor(kind, raw),
     input_bytes: fieldBytes(raw.tool_input),
     input_hash: null,
     mcp_server: mcpServer,
     mcp_tool: mcpTool,
     name,
-    output_bytes: fieldBytes(raw.tool_response),
+    // A failure has no tool_response; its error text is what the model received.
+    output_bytes: fieldBytes(raw.tool_response ?? raw.error),
     skill,
     slash_command: skill,
     subagent_type: subagentType,
@@ -179,7 +215,7 @@ export function buildClaudeToolInfo(raw: ClaudeCodeHookPayload): ToolInfo {
     // Best-effort from the raw payload (absent → false). Unknown payload fields
     // are also preserved verbatim in `metadata`, so nothing is lost.
     was_denied: raw.tool_denied === true || raw.was_denied === true,
-    was_interrupted: raw.was_interrupted === true,
+    was_interrupted: raw.was_interrupted === true || raw.is_interrupt === true,
   };
 }
 

@@ -13,7 +13,8 @@
   "scripts": {
     "gen:keys": "bun run src/gen-keys.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:db": "RUN_DB_TESTS=1 vitest run test/sessions.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/db": "workspace:*",

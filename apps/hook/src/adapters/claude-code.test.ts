@@ -114,7 +114,7 @@ describe('claudeCodeAdapter install — upgrading an existing 8-hook install', (
     ]);
     expect(hooks.Stop).toHaveLength(2);
     expect(hooks.Stop?.[0]).toEqual(userHook);
-    expect(Object.keys(hooks)).toHaveLength(9);
+    expect(Object.keys(hooks)).toHaveLength(10);
   });
 
   it('uninstall removes the SessionEnd entry along with the others, keeping user hooks', () => {
@@ -224,12 +224,13 @@ describe('claudeCodeAdapter.installConfig().renderSnippet', () => {
     }
   });
 
-  it('registers exactly the expected 9 event names', () => {
+  it('registers exactly the expected 10 event names', () => {
     const { hooks } = JSON.parse(raw) as { hooks: Record<string, unknown> };
     expect(Object.keys(hooks).sort()).toEqual(
       [
         'Notification',
         'PostToolUse',
+        'PostToolUseFailure',
         'PreCompact',
         'PreToolUse',
         'SessionEnd',
@@ -256,6 +257,7 @@ describe('claudeCodeAdapter.installConfig().renderSnippet', () => {
     const expectedArgs: Record<string, string[]> = {
       Notification: ['hook', 'notification'],
       PostToolUse: ['hook', 'post-tool-use'],
+      PostToolUseFailure: ['hook', 'post-tool-use-failure'],
       PreCompact: ['hook', 'pre-compact'],
       PreToolUse: ['hook', 'pre-tool-use'],
       SessionEnd: ['hook', 'session-end'],

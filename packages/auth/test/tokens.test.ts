@@ -42,17 +42,19 @@ type FakeToken = {
 };
 
 type DeleteWhere = {
-  kind: FakeToken['kind'];
+  id?: { in: string[] };
+  kind?: FakeToken['kind'];
   OR?: { expiresAt?: { lt: Date }; revokedAt?: { lt: Date } }[];
-  userId: string;
+  userId?: string;
 };
 
 function makeDb(store: Map<string, FakeToken> = new Map()): PrismaClient {
   const db = {
+    $queryRaw: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: typeof db) => unknown) => fn(db)),
     authToken: {
-      create: vi.fn(async ({ data }: { data: Omit<FakeToken, 'id'> }) => {
-        const record = { ...data, id: crypto.randomUUID() } as FakeToken;
+      create: vi.fn(async ({ data }: { data: Omit<FakeToken, 'id'> & { id?: string } }) => {
+        const record = { id: crypto.randomUUID(), ...data } as FakeToken;
         store.set(record.tokenHash, record);
         return record;
       }),
@@ -66,13 +68,20 @@ function makeDb(store: Map<string, FakeToken> = new Map()): PrismaClient {
                 (c.expiresAt && r.expiresAt && r.expiresAt < c.expiresAt.lt) ||
                 (c.revokedAt && r.revokedAt && r.revokedAt < c.revokedAt.lt),
             );
-          if (r.kind === where.kind && r.userId === where.userId && matches) {
+          if (where.id) {
+            if (where.id.in.includes(r.id)) {
+              store.delete(hash);
+            }
+          } else if (r.kind === where.kind && r.userId === where.userId && matches) {
             store.delete(hash);
           }
         }
       }),
       findFirst: vi.fn(
-        async ({ where }: { where: { tokenHash: string } }) => store.get(where.tokenHash) ?? null,
+        async ({ where }: { where: { id?: string; tokenHash?: string } }) =>
+          [...store.values()].find((t) =>
+            where.id ? t.id === where.id : t.tokenHash === where.tokenHash,
+          ) ?? null,
       ),
       update: vi.fn(
         async ({ data, where }: { data: Partial<FakeToken>; where: { id: string } }) => {
@@ -229,23 +238,57 @@ describe('rotateRefreshToken', () => {
     await expect(rotateRefreshToken(db, winner)).resolves.toBeTruthy();
   });
 
-  it('ends every web session, and no hook token, when a spent token comes back later', async () => {
-    const store = new Map<string, FakeToken>();
-    const db = makeDb(store);
-    const stolen = await issueRefreshToken(db, 'u-1');
-    const hook = await issueHookToken(db, 'u-1');
-    const bystander = await issueRefreshToken(db, 'u-2');
-    const { refresh: next } = await rotateRefreshToken(db, stolen);
+  /** Moves every rotation so far out of the window in which a spent token counts as a race. */
+  function backdateSpent(store: Map<string, FakeToken>) {
     for (const record of store.values()) {
       if (record.revokedAt) {
         record.revokedAt = new Date(Date.now() - 61_000);
       }
     }
+  }
+
+  it('ends every web session, and no hook token, when a spent token comes back after its replacement was used', async () => {
+    const store = new Map<string, FakeToken>();
+    const db = makeDb(store);
+    const stolen = await issueRefreshToken(db, 'u-1');
+    const hook = await issueHookToken(db, 'u-1');
+    const otherDevice = await issueRefreshToken(db, 'u-1');
+    const bystander = await issueRefreshToken(db, 'u-2');
+    const { refresh: next } = await rotateRefreshToken(db, stolen);
+    const { refresh: live } = await rotateRefreshToken(db, next);
+    backdateSpent(store);
 
     await expect(rotateRefreshToken(db, stolen)).rejects.toMatchObject({ reason: 'reused' });
-    await expect(rotateRefreshToken(db, next)).rejects.toMatchObject({ reason: 'invalid' });
+    await expect(rotateRefreshToken(db, live)).rejects.toMatchObject({ reason: 'invalid' });
+    await expect(rotateRefreshToken(db, otherDevice)).rejects.toMatchObject({ reason: 'invalid' });
     await expect(verifyOpaqueToken(db, hook)).resolves.toBeTruthy();
     await expect(verifyOpaqueToken(db, bystander)).resolves.toBeTruthy();
+  });
+
+  it('ends only that session when the replacement was never used (a lost response)', async () => {
+    const store = new Map<string, FakeToken>();
+    const db = makeDb(store);
+    const kept = await issueRefreshToken(db, 'u-1');
+    const otherDevice = await issueRefreshToken(db, 'u-1');
+    const { refresh: lost } = await rotateRefreshToken(db, kept);
+    backdateSpent(store);
+
+    await expect(rotateRefreshToken(db, kept)).rejects.toMatchObject({ reason: 'invalid' });
+    // Whoever does hold the replacement, a thief included, is out as well.
+    await expect(rotateRefreshToken(db, lost)).rejects.toMatchObject({ reason: 'invalid' });
+    await expect(rotateRefreshToken(db, otherDevice)).resolves.toBeTruthy();
+  });
+
+  it('refuses a token an older version revoked at sign-out without ending other sessions', async () => {
+    const store = new Map<string, FakeToken>();
+    const db = makeDb(store);
+    const signedOut = await issueRefreshToken(db, 'u-1');
+    for (const record of store.values()) {
+      record.revokedAt = new Date(Date.now() - 61_000);
+    }
+    const current = await issueRefreshToken(db, 'u-1');
+    await expect(rotateRefreshToken(db, signedOut)).rejects.toMatchObject({ reason: 'invalid' });
+    await expect(rotateRefreshToken(db, current)).resolves.toBeTruthy();
   });
 
   it('calls an unknown, expired or signed-out token invalid, not reused', async () => {

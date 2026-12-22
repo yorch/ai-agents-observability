@@ -44,6 +44,9 @@ function is `(ctx, input) -> ActionOutcome`.
   them). An admin-approved investigation grant is visible to the owner and refused with
   `policy_denied`. Every grant audit row names the session's owner as `targetUserId`, so it shows
   up in that person's own audit page.
+- **`share.ts` `lookupShareRecipient`**: the web's confirm step before a share. It must not become a
+  quieter way to probe for accounts than sharing is, so a hit writes a `GRANT_REQUESTED` row and
+  there are `SHARE_LOOKUPS_PER_DAY` (30) a day. `shareSession` takes the confirmed `recipientId`.
 - **No audit row**: `feedback.ts` and `pr-link.ts` write only the actor's own annotations and have
   no `AuditAction`. Every other write here audits inside its transaction.
 - **`projections.ts`**: `registerProjections`. This is a **write** (insert-on-render) and

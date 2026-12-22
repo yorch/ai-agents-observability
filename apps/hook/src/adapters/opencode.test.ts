@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sessionUuid } from '../lib/session-id';
 import { collateDirectory } from '../lib/transcript-collate';
 import { selectAdapter } from '.';
 import { conformanceErrors } from './conformance';
+import { loadModule } from './module-fixture';
 import { opencodeAdapter } from './opencode';
 
 // Realistic opencode session id: `ses_`-prefixed, NOT a UUID (see P12-002).
@@ -154,5 +156,78 @@ describe('opencode transcript export', () => {
       .split('\n')
       .map((line) => JSON.parse(line).role);
     expect(roles).toEqual(['user', 'assistant']);
+  });
+});
+
+// The plugin is generated text, so run it: against a stand-in binary that records what
+// each hook was sent, with the shapes of @opencode-ai/plugin 1.19.
+describe('opencode plugin', () => {
+  it('sends the lifecycle, tool calls and each message’s usage once', async () => {
+    const plugin = await loadModule(opencodeAdapter);
+    try {
+      const hooks = await plugin.module.telemetry({ directory: '/home/dev/proj' });
+      const message = (id: string, output: number, completed?: number) => ({
+        event: {
+          properties: {
+            info: {
+              id,
+              modelID: 'claude-sonnet-4-5-20250929',
+              role: 'assistant',
+              sessionID: SESSION_ID,
+              time: { completed },
+              tokens: { cache: { read: 7, write: 0 }, input: 10, output, reasoning: 1 },
+            },
+          },
+          type: 'message.updated',
+        },
+      });
+      const idle = { event: { properties: { sessionID: SESSION_ID }, type: 'session.idle' } };
+      const call = { callID: 'c1', sessionID: SESSION_ID, tool: 'bash' };
+
+      await hooks.event({
+        event: { properties: { info: { id: SESSION_ID } }, type: 'session.created' },
+      });
+      await hooks['chat.message']({ sessionID: SESSION_ID }, { parts: [{ text: 'hush' }] });
+      await hooks['tool.execute.before'](call, { args: { command: 'ls' } });
+      await hooks['tool.execute.after'](
+        { ...call, args: { command: 'ls' } },
+        { metadata: { exit: 2 }, output: 'no such file', title: 'ls' },
+      );
+      await hooks.event(message('m1', 1)); // still streaming
+      await hooks.event(message('m1', 20, 5));
+      await hooks.event(message('m2', 30, 6));
+      await hooks.event(idle);
+      await hooks.event(message('m2', 30, 6)); // touched again after it was sent
+      await hooks.event(idle);
+      await hooks.event({
+        event: { properties: { info: { id: SESSION_ID } }, type: 'session.deleted' },
+      });
+
+      const calls = await plugin.calls(7);
+      const events = calls.map((c) => opencodeAdapter.mapPayload(c.kind, c.payload));
+      const one = (type: string) => events.filter((e) => e.event_type === type);
+      for (const e of events) {
+        expect(conformanceErrors(e)).toEqual([]);
+        expect(e.session_id).toBe(sessionUuid('OPENCODE', SESSION_ID));
+        expect(e.session_context.cwd).toBe('/home/dev/proj');
+      }
+      expect(one('SessionStart')).toHaveLength(1);
+      expect(one('SessionEnd')).toHaveLength(1);
+      expect(one('UserPromptSubmit')).toHaveLength(1);
+      expect(JSON.stringify(calls)).not.toContain('hush');
+      expect(one('PreToolUse')[0]?.tool?.name).toBe('bash');
+      expect(one('PostToolUse')[0]?.tool).toMatchObject({ exit_status: 2, output_bytes: 12 });
+      expect(
+        one('Stop')
+          .map((e) => e.llm?.output_tokens ?? 0)
+          .sort(),
+      ).toEqual([0, 52]);
+      expect(one('Stop').find((e) => e.llm)?.llm).toMatchObject({
+        cache_read_tokens: 14,
+        input_tokens: 20,
+      });
+    } finally {
+      plugin.cleanup();
+    }
   });
 });

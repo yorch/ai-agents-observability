@@ -5,6 +5,19 @@ const GITHUB_COM_HOST = 'https://github.com';
 const GITHUB_COM_API = 'https://api.github.com';
 
 /**
+ * GITHUB_HOST as a full origin. The value is compared with, and prefixed to, URLs,
+ * so a bare host ("github.com") would both be taken for GHES and build an invalid
+ * URL. Unset or empty means github.com.
+ */
+export function normalizeGitHubHost(raw: string | undefined): string {
+  const host = raw?.trim().replace(/\/+$/, '');
+  if (!host) {
+    return GITHUB_COM_HOST;
+  }
+  return /^https?:\/\//.test(host) ? host : `https://${host}`;
+}
+
+/**
  * Map a GitHub host origin to its REST API base. `https://github.com` →
  * `https://api.github.com`; any other (GHES) host → `<host>/api/v3`. Exported as
  * the single source of truth so services don't re-derive it inline.
@@ -32,7 +45,7 @@ export type CreateGitHubClientOptions = {
 export type GitHubClient = Octokit;
 
 export function createGitHubClient(options: CreateGitHubClientOptions): GitHubClient {
-  const host = stripTrailingSlash(options.host ?? process.env.GITHUB_HOST ?? GITHUB_COM_HOST);
+  const host = normalizeGitHubHost(options.host ?? process.env.GITHUB_HOST);
   const baseUrl = resolveApiBase(host);
   const ghes = isGhes(host);
 

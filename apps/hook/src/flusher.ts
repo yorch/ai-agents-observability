@@ -689,8 +689,8 @@ export async function flushOnce(
     // accepted it and sat on it — too large, pathological), or the path is dead
     // and the connect itself hung (Wi-Fi up but upstream gone, a VPN with
     // blackholed routes, a captive portal). Counting the second kind is the
-    // ~13 min data loss again, so ask a cheap question first: does /health
-    // answer? Only if it does is the batch the culprit, and it then counts like
+    // ~13 min data loss again, so ask a cheap question first: is the
+    // server up (serverIsUp)? Only then is the batch the culprit, and it counts like
     // any other server-side failure under the same cap of 10.
     const name = (err as Error).name;
     if ((name === 'TimeoutError' || name === 'AbortError') && (await serverIsUp())) {

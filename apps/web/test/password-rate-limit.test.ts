@@ -249,6 +249,41 @@ describe('password login rate limiting', () => {
     expect((await POST(makeRequest('10.0.1.1'))).status).toBe(429);
   });
 
+  // One client changing the email on every request used to fill every slot and the whole queue.
+  it('lets one address hold at most 8 attempts, so others can still sign in', async () => {
+    mocks.verifyPassword.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return false;
+    });
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const flood = Array.from({ length: 60 }, (_, i) =>
+      // Every address of one IPv6 /64 is the same client.
+      POST(makeRequest(`2001:db8:1:2::${i + 1}`, `u${i}@example.com`)),
+    );
+    const colleague = POST(makeRequest('10.0.0.1', 'colleague@example.com'));
+    const burst = await Promise.all(flood);
+    expect(burst.filter((r) => r.status === 401)).toHaveLength(8);
+    expect(burst.filter((r) => r.status === 429)).toHaveLength(52);
+    expect((await colleague).status).toBe(401);
+    // The slots are given back.
+    expect((await POST(makeRequest('2001:db8:1:2::1', 'again@example.com'))).status).toBe(401);
+  });
+
+  it('limits one address to 100 failures across accounts, which a success does not clear', async () => {
+    const { POST } = await import('../src/app/api/auth/password/route.js');
+    const attempt = (i: number) => POST(makeRequest('1.2.3.4', `u${i}@example.com`));
+    mocks.verifyPassword.mockResolvedValue(false);
+    for (let i = 0; i < 99; i++) {
+      expect((await attempt(i)).status).toBe(401);
+    }
+    mocks.verifyPassword.mockResolvedValue(true);
+    expect((await POST(makeRequest('1.2.3.4', 'own@example.com'))).status).toBe(200);
+    mocks.verifyPassword.mockResolvedValue(false);
+    expect((await attempt(99)).status).toBe(401);
+    expect((await attempt(100)).status).toBe(429);
+    expect((await POST(makeRequest('5.6.7.8', 'u100@example.com'))).status).toBe(401);
+  });
+
   it('refuses a cross-site or non-JSON sign-in before looking at the credentials', async () => {
     const { POST } = await import('../src/app/api/auth/password/route.js');
     const cross = makeRequest('1.2.3.4');

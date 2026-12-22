@@ -10,7 +10,7 @@ const SETUP: Partial<Record<AgentTypeKey, { configPath: string; importable: bool
   CODEX: { configPath: '~/.codex/hooks.json', importable: true },
   COPILOT: { configPath: '~/.copilot/hooks/', importable: false },
   GEMINI_CLI: { configPath: '~/.gemini/settings.json', importable: false },
-  OMP: { configPath: '~/.omp/agent/hooks/', importable: true },
+  OMP: { configPath: '~/.omp/agent/extensions/', importable: true },
   OPENCODE: { configPath: '~/.config/opencode/plugin/', importable: true },
   PI: { configPath: '~/.pi/agent/extensions/', importable: true },
 };

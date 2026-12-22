@@ -18,11 +18,13 @@ import {
   takeDrops,
 } from './lib/drop-counter';
 import { getGitContext } from './lib/git';
+import { firstQueuedToolTs, hasLiveNote, noteLiveSession } from './lib/live-sessions';
 import { log } from './lib/log';
 import { pausedPath, queuePath } from './lib/paths';
 import { openQueue, type Queue, type QueuedEvent } from './lib/queue';
 import { queueFileId } from './lib/queue-reader';
 import { isCorrupt, recoverQueue } from './lib/queue-recovery';
+import { NIL_UUID } from './lib/session-id';
 import { readStdinBounded } from './lib/stdin';
 import { markShipFinal, writeShipMarker } from './shipper';
 
@@ -51,6 +53,9 @@ export const TAIL_CHUNK_ROWS = 100;
 const TAIL_PAUSE_FACTOR = 3;
 const TAIL_MIN_PAUSE_MS = 2;
 const TAIL_MAX_PAUSE_MS = 20;
+
+/** A hook waits at most this long for another process that is replacing a damaged queue. */
+const RECOVERY_WAIT_MS = 500;
 
 /**
  * One chunk, retrying while another process holds the write lock (the connection's
@@ -259,7 +264,10 @@ export async function runHook(
       if (!isCorrupt(err)) {
         throw err;
       }
-      recoverQueue(queuePath(), queueFile, adapter.agentType);
+      recoverQueue(queuePath(), queueFile, {
+        agentType: adapter.agentType,
+        waitMs: Math.min(RECOVERY_WAIT_MS, deadline.remaining()),
+      });
       return openQueue(undefined, { deadline });
     };
     let queue: Queue;
@@ -334,6 +342,19 @@ export async function runHook(
       discardDeferred('enqueue_failed');
     }
 
+    // Tell a later `aiot import` that this session is captured live. Tool hooks skip it:
+    // they do no file work, and every session has other hooks.
+    const first = events.find((e) => !e.tool);
+    if (enqueued > 0 && first && first.session_id !== NIL_UUID) {
+      const { agent_type, event_type, session_id } = first;
+      if (!hasLiveNote(agent_type, session_id)) {
+        // A session or turn that starts here has no earlier tool calls to look for.
+        const midTurn = event_type !== 'SessionStart' && event_type !== 'UserPromptSubmit';
+        const queued = midTurn ? firstQueuedToolTs(queue.db, session_id) : null;
+        noteLiveSession(agent_type, session_id, Math.min(startedAt, queued ?? startedAt));
+      }
+    }
+
     // For terminal events, the adapter tells us where the transcript lives; write
     // a ship marker so the shipper can upload it.
     const ended = events.find((e) => e.event_type === 'SessionEnd');
@@ -348,12 +369,13 @@ export async function runHook(
       markShipFinal(ended.session_id);
     }
 
-    // The bulk part of a SessionEnd (usage for the turns after the last Stop) comes
-    // AFTER its own event is queued and its marker written, and BEFORE the drainer
-    // spawn, so the drainer finds the turns. A kill anywhere in here leaves the
-    // durable SessionEnd and marker (the next SessionStart's catch-up spawns the
-    // drainer) and a cursor that is exact for whatever was queued.
-    if (ended) {
+    // The bulk part of a SessionEnd (usage for the turns after the last Stop) or a
+    // SubagentStop (the usage in the subagent's own transcript) comes AFTER its own
+    // event is queued and its marker written, and BEFORE the drainer spawn, so the
+    // drainer finds the turns. A kill anywhere in here leaves the durable event and
+    // marker (the next SessionStart's catch-up spawns the drainer) and a cursor that
+    // is exact for whatever was queued.
+    if (ended || events.some((e) => e.event_type === 'SubagentStop')) {
       queueTail(queue, adapter, kind, payload, startedAt);
     }
 

@@ -152,7 +152,8 @@ const TOOL_NAMES = [
   { value: 'Grep', weight: 9 },
   { value: 'Glob', weight: 5 },
   { value: 'Write', weight: 3 },
-  // Claude Code's real subagent-spawning tool is named 'Task', not 'Agent' — see
+  // Claude Code's subagent-spawning tool: 'Task' in the versions this data imitates,
+  // 'Agent' in current ones; both map to the same category — see
   // apps/hook/src/lib/payload.ts and the fixtures in
   // apps/hook/src/adapters/claude-code-mapping.test.ts. Seeding the real name
   // keeps this on the same path toolCategory() uses in production.
@@ -3464,7 +3465,9 @@ async function seedCompanionEvents() {
     FROM (
       SELECT session_id,
              COUNT(*) AS calls,
-             COUNT(*) FILTER (WHERE tool_exit_status <> 0) AS errors
+             COUNT(*) FILTER (
+               WHERE tool_exit_status <> 0 AND tool_was_denied IS DISTINCT FROM true
+             ) AS errors
       FROM events
       WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
       GROUP BY session_id

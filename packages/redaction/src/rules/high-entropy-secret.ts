@@ -1,4 +1,4 @@
-import { shannonEntropy } from '../entropy';
+import { isFilePath, shannonEntropy } from '../entropy';
 import type { RedactionRule } from './types';
 
 // Catch-all for unknown token formats: long high-entropy base64 (>=32 chars)
@@ -36,7 +36,7 @@ export const highEntropySecretRule: RedactionRule = {
   apply(text) {
     let triggered = false;
     let result = text.replace(BASE64_RE, (match) => {
-      if (isRandomBase64(match)) {
+      if (isRandomBase64(match) && !isFilePath(match)) {
         triggered = true;
         return '[REDACTED:high-entropy-secret]';
       }

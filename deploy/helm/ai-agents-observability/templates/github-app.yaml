@@ -1,4 +1,4 @@
-{{- if .Values.githubApp.enabled -}}
+{{- if include "ai-agents-observability.githubAppEnabled" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,6 +14,8 @@ spec:
       app.kubernetes.io/component: github-app
   template:
     metadata:
+      annotations:
+        {{- include "ai-agents-observability.secretChecksums" . | nindent 8 }}
       labels:
         {{- include "ai-agents-observability.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: github-app
@@ -40,47 +42,18 @@ spec:
               containerPort: {{ .Values.githubApp.port }}
               protocol: TCP
           env:
-            - name: DATABASE_URL
-              value: {{ include "ai-agents-observability.databaseUrl" . | quote }}
+            {{- include "ai-agents-observability.databaseUrlEnv" . | nindent 12 }}
             - name: NODE_ENV
               value: production
-            - name: PORT
+            - name: GITHUB_APP_PORT
               value: {{ .Values.githubApp.port | quote }}
             - name: HOSTNAME
               value: "0.0.0.0"
-            - name: GITHUB_HOST
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_HOST
-            {{- if .Values.secrets.githubAppId }}
-            - name: GITHUB_APP_ID
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_APP_ID
-            {{- end }}
-            {{- if .Values.secrets.githubAppPrivateKey }}
-            - name: GITHUB_APP_PRIVATE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_APP_PRIVATE_KEY
-            {{- end }}
-            {{- if .Values.secrets.githubAppWebhookSecret }}
-            - name: GITHUB_APP_WEBHOOK_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: GITHUB_APP_WEBHOOK_SECRET
-            {{- end }}
-            {{- if .Values.secrets.adminSecret }}
-            - name: ADMIN_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.secretName }}
-                  key: ADMIN_SECRET
-            {{- end }}
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_HOST") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_APP_ID") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_APP_PRIVATE_KEY") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "GITHUB_APP_WEBHOOK_SECRET") | nindent 12 }}
+            {{- include "ai-agents-observability.secretEnv" (list . "ADMIN_SECRET" "optional") | nindent 12 }}
             {{- range $k, $v := .Values.githubApp.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}

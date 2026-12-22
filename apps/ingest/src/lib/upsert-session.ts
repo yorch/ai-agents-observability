@@ -90,6 +90,8 @@ type SessionAgg = {
   prReviewDecision: string | null;
   repoId: string | null;
   sessionId: string;
+  // First subagent model of the batch: a stand-in until the main agent names its own.
+  subagentModel: string | null;
   teamId: string | null;
   toolCallCount: number;
   toolErrorCount: number;
@@ -141,6 +143,7 @@ function emptyAgg(sessionId: string, userId: string, event: Event): SessionAgg {
     repoId: null,
     runKind: runKindToDbEnum(event.session_context.run_kind),
     sessionId,
+    subagentModel: null,
     teamId: null,
     toolCallCount: 0,
     toolErrorCount: 0,
@@ -197,8 +200,12 @@ function applyEvent(agg: SessionAgg, event: Event, priceTables: PriceTableRegist
       undefined,
       event.agent_type,
     );
-    if (!agg.primaryModel) {
-      agg.primaryModel = event.llm.model;
+    // The hook marks a subagent's turn with the subagent's `agent_id`, and sends those turns
+    // before the parent's own.
+    if (event.metadata.agent_id === undefined) {
+      agg.primaryModel ??= event.llm.model;
+    } else {
+      agg.subagentModel ??= event.llm.model;
     }
   }
 
@@ -219,7 +226,8 @@ function applyEvent(agg: SessionAgg, event: Event, priceTables: PriceTableRegist
 
   if (event.event_type === 'PostToolUse' && event.tool) {
     agg.toolCallCount += 1;
-    if (event.tool.exit_status !== null && event.tool.exit_status !== 0) {
+    // A denied call is a denial, not an error, whatever status it carries (toolFailedSql).
+    if (event.tool.exit_status !== null && event.tool.exit_status !== 0 && !event.tool.was_denied) {
       agg.toolErrorCount += 1;
     }
     if (event.tool.was_denied) {
@@ -360,7 +368,7 @@ export async function upsertSessions(
       ${a.interruptCount},
       ${a.userMessageCount},
       ${a.notificationCount},
-      ${a.primaryModel}
+      ${a.primaryModel ?? a.subagentModel}
     )`,
   );
 
@@ -456,7 +464,27 @@ export async function upsertSessions(
                                  THEN EXCLUDED.mode
                                ELSE sessions.mode
                              END,
-      primary_model        = COALESCE(sessions.primary_model, EXCLUDED.primary_model),
+      -- The first model wins, except that one a subagent used gives way to the main agent's
+      -- first model. This batch's events are already stored, so the table can tell. The
+      -- probes run only when the batch brings a different model.
+      primary_model        = CASE
+                               WHEN sessions.primary_model IS NULL THEN EXCLUDED.primary_model
+                               WHEN EXCLUDED.primary_model <> sessions.primary_model
+                                    AND EXISTS (
+                                      -- run-kind-exempt: the write path, one session by id.
+                                      SELECT 1 FROM events e
+                                      WHERE e.session_id = sessions.session_id
+                                        AND e.model = sessions.primary_model
+                                        AND e.metadata->>'agent_id' IS NOT NULL)
+                                 THEN COALESCE(
+                                   (SELECT e.model FROM events e
+                                    WHERE e.session_id = sessions.session_id
+                                      AND e.model IS NOT NULL
+                                      AND e.metadata->>'agent_id' IS NULL
+                                    ORDER BY e.ts LIMIT 1),
+                                   sessions.primary_model)
+                               ELSE sessions.primary_model
+                             END,
       repo_id              = COALESCE(sessions.repo_id, EXCLUDED.repo_id),
       pr_ci_status         = COALESCE(sessions.pr_ci_status, EXCLUDED.pr_ci_status),
       pr_review_decision   = COALESCE(sessions.pr_review_decision, EXCLUDED.pr_review_decision),
