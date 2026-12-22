@@ -689,6 +689,9 @@ describe('alert channels (outbound data sinks)', () => {
     // The approver sees the full address and that the destination is new (review F3).
     expect(JSON.stringify(p.diff)).toContain('secret.person@example.net');
     expect(p.will_change).toContain('NEW alert destination');
+    // An address has no fingerprint to check.
+    expect(p.will_change).toContain('check the address');
+    expect(p.will_change).not.toContain('fingerprint');
     expect(code(await apply(e, 'admin_add_alert_channel', args, p.confirm_token))).toBe(
       'approval_required',
     );
@@ -796,6 +799,7 @@ describe('alert channels (outbound data sinks)', () => {
       b.match(/fingerprint ([0-9a-f]{8})/)?.[1],
     );
     expect(pMine.will_change).toContain('NEW alert destination');
+    expect(pMine.will_change).toContain('fingerprint');
     // stable: the same URL yields the same fingerprint
     const again = await previewOk(e, 'admin_add_alert_channel', {
       target: mine,
@@ -923,10 +927,6 @@ describe('jobs', () => {
   });
 });
 
-// ── model policy ─────────────────────────────────────────────────────────────
-
-describe('admin_set_model_policy', () => {
-  it('sets an allow-list at tier 1 with a before/after diff and an audit row', async () => {
 describe('what a job run does is in the approval', () => {
   it.each([
     ['sweep-retention', 'permanently deletes the transcripts'],
@@ -953,6 +953,10 @@ describe('what a job run does is in the approval', () => {
   });
 });
 
+// ── model policy ─────────────────────────────────────────────────────────────
+
+describe('admin_set_model_policy', () => {
+  it('sets an allow-list at tier 1 with a before/after diff and an audit row', async () => {
     const e = await ready(T1);
     const args = { agent_type: 'CLAUDE_CODE', kind: 'allowed_models', models: ['m-a', 'm-b'] };
     const { p, res } = await flow(e, 'admin_set_model_policy', args);
@@ -997,36 +1001,6 @@ describe('what a job run does is in the approval', () => {
     expect(e.h.db.audits('MODEL_POLICY_CHANGED')).toHaveLength(3);
   });
 
-  it('refuses an agent without an adapter', async () => {
-    const e = await ready(T1);
-    const res = await preview(e, 'admin_set_model_policy', {
-      agent_type: 'AIDER',
-      kind: 'allowed_models',
-      models: [],
-    });
-    expect(code(res)).toBe('invalid_input');
-  });
-});
-
-// ── roles ────────────────────────────────────────────────────────────────────
-
-describe('roles', () => {
-  it('sets an org role through step-up approval and audits ROLE_GRANT', async () => {
-    const e = await ready(ALL);
-    const { p, res } = await flow(e, 'admin_set_org_role', {
-      role: 'INVESTIGATOR',
-      user_id: USER_B,
-    });
-    expect(p).toMatchObject({ approval_required: true, tier: 2 });
-    expect(res.structured).toMatchObject({ result: { target_id: USER_B }, status: 'applied' });
-    expect(row(e, 'user', (r) => r.id === USER_B).orgRole).toBe('INVESTIGATOR');
-    expect(e.h.db.audits('ROLE_GRANT')).toHaveLength(1);
-  });
-
-  it('refuses a self role change before any approval is requested', async () => {
-    const e = await ready(ALL);
-    const res = await preview(e, 'admin_set_org_role', { role: 'MEMBER', user_id: USER_A });
-    expect(code(res)).toBe('forbidden');
   it.each([
     [{ kind: 'tier_override', model: 'm-x' }, 'tier: is required with kind tier_override'],
     [{ kind: 'allowed_models' }, 'models: is required with kind allowed_models'],
@@ -1076,6 +1050,36 @@ describe('roles', () => {
     expect(known.p.will_change).not.toContain('price table');
   });
 
+  it('refuses an agent without an adapter', async () => {
+    const e = await ready(T1);
+    const res = await preview(e, 'admin_set_model_policy', {
+      agent_type: 'AIDER',
+      kind: 'allowed_models',
+      models: [],
+    });
+    expect(code(res)).toBe('invalid_input');
+  });
+});
+
+// ── roles ────────────────────────────────────────────────────────────────────
+
+describe('roles', () => {
+  it('sets an org role through step-up approval and audits ROLE_GRANT', async () => {
+    const e = await ready(ALL);
+    const { p, res } = await flow(e, 'admin_set_org_role', {
+      role: 'INVESTIGATOR',
+      user_id: USER_B,
+    });
+    expect(p).toMatchObject({ approval_required: true, tier: 2 });
+    expect(res.structured).toMatchObject({ result: { target_id: USER_B }, status: 'applied' });
+    expect(row(e, 'user', (r) => r.id === USER_B).orgRole).toBe('INVESTIGATOR');
+    expect(e.h.db.audits('ROLE_GRANT')).toHaveLength(1);
+  });
+
+  it('refuses a self role change before any approval is requested', async () => {
+    const e = await ready(ALL);
+    const res = await preview(e, 'admin_set_org_role', { role: 'MEMBER', user_id: USER_A });
+    expect(code(res)).toBe('forbidden');
     expect(e.h.db.rows('oAuthConfirmation')).toHaveLength(0);
     expect(row(e, 'user', (r) => r.id === USER_A).orgRole).toBe('ORG_ADMIN');
   });
