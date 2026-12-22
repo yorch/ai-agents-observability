@@ -90,8 +90,9 @@ scheduler polls every 60s, so allow a minute before checking `job_runs`.
 refresh to finish before the next page load:
 
 ```bash
-bash scripts/refresh-caggs.sh
-# on a deployed host, address the container directly:
+bash scripts/refresh-caggs.sh                             # dev stack
+ENV_FILE=.env.production bash scripts/refresh-caggs.sh    # production compose stack
+# or address the container directly:
 PG_CONTAINER=ai-agents-observability-postgres-1 bash scripts/refresh-caggs.sh
 ```
 

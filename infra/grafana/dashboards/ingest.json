@@ -73,7 +73,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, rate(http_request_duration_ms_bucket{job=\"ingest\"}[5m]))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_ms_bucket{job=\"ingest\"}[5m])))",
           "legendFormat": "p50",
           "refId": "A"
         }
@@ -105,7 +105,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.99, rate(http_request_duration_ms_bucket{job=\"ingest\"}[5m]))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_ms_bucket{job=\"ingest\"}[5m])))",
           "legendFormat": "p99",
           "refId": "A"
         }

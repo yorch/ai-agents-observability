@@ -35,7 +35,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 SOURCE_IMAGE="${MIGRATION_SOURCE_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}"
-GARAGE_IMAGE="${OBJECT_STORE_IMAGE:-dxflrs/garage:v2.4.1}"
+GARAGE_IMAGE="${OBJECT_STORE_IMAGE:-dxflrs/garage:v2.6.0}"
 RCLONE_IMAGE="${MIGRATION_RCLONE_IMAGE:-rclone/rclone:1.75.1}"
 # Same fixed constant as docker-compose.infra.yml (RPC is loopback-only).
 RPC_SECRET="${GARAGE_RPC_SECRET:-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0}"
