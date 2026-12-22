@@ -239,7 +239,12 @@ export {
   toolTargetHash,
 } from './tool-capture';
 export type { ToolCategory } from './tool-category';
-export { TOOL_CATEGORIES, TOOL_NAMES_BY_AGENT, toolCategory } from './tool-category';
+export {
+  isClaudeSubagentTool,
+  TOOL_CATEGORIES,
+  TOOL_NAMES_BY_AGENT,
+  toolCategory,
+} from './tool-category';
 export type { StepEfficiencyBaseline, ToolRole, TrajectoryEvent } from './trajectory';
 export {
   denialRetrySuccessCount,

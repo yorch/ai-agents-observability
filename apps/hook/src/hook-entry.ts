@@ -319,12 +319,13 @@ export async function runHook(
       markShipFinal(ended.session_id);
     }
 
-    // The bulk part of a SessionEnd (usage for the turns after the last Stop) comes
-    // AFTER its own event is queued and its marker written, and BEFORE the drainer
-    // spawn, so the drainer finds the turns. A kill anywhere in here leaves the
-    // durable SessionEnd and marker (the next SessionStart's catch-up spawns the
-    // drainer) and a cursor that is exact for whatever was queued.
-    if (ended) {
+    // The bulk part of a SessionEnd (usage for the turns after the last Stop) or a
+    // SubagentStop (the usage in the subagent's own transcript) comes AFTER its own
+    // event is queued and its marker written, and BEFORE the drainer spawn, so the
+    // drainer finds the turns. A kill anywhere in here leaves the durable event and
+    // marker (the next SessionStart's catch-up spawns the drainer) and a cursor that
+    // is exact for whatever was queued.
+    if (ended || events.some((e) => e.event_type === 'SubagentStop')) {
       queueTail(queue, adapter, kind, payload, startedAt);
     }
 

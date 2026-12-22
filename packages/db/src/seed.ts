@@ -152,7 +152,8 @@ const TOOL_NAMES = [
   { value: 'Grep', weight: 9 },
   { value: 'Glob', weight: 5 },
   { value: 'Write', weight: 3 },
-  // Claude Code's real subagent-spawning tool is named 'Task', not 'Agent' — see
+  // Claude Code's subagent-spawning tool: 'Task' in the versions this data imitates,
+  // 'Agent' in current ones; both map to the same category — see
   // apps/hook/src/lib/payload.ts and the fixtures in
   // apps/hook/src/adapters/claude-code-mapping.test.ts. Seeding the real name
   // keeps this on the same path toolCategory() uses in production.

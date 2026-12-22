@@ -55,8 +55,9 @@ Commands:
   uninstall     Remove aiot hook config and any service files (does not remove local data)
 
   hook <kind>   Run a hook entrypoint (reads JSON from stdin)
-                kinds: session-start, session-end, pre-tool-use, post-tool-use, stop,
-                       user-prompt-submit, pre-compact, subagent-stop, notification
+                kinds: session-start, session-end, pre-tool-use, post-tool-use,
+                       post-tool-use-failure, stop, user-prompt-submit, pre-compact,
+                       subagent-stop, notification
   drain         One delivery pass (events, then transcripts), then exit. Spawned by hooks in
                 on-demand mode; --wait runs it in the foreground and exits non-zero if data remains
   flusher       Drain the SQLite queue and POST batches to /v1/events (long-running; resident mode)

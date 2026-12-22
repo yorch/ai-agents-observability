@@ -288,6 +288,7 @@ const KNOWN_HOOK_KINDS: ReadonlySet<string> = new Set([
   'notification',
   'permission-request',
   'post-tool-use',
+  'post-tool-use-failure',
   'pre-compact',
   'pre-tool-use',
   'session-end',

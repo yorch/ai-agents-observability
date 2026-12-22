@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -48,7 +48,10 @@ function stubStdin(payload: string): () => void {
   };
 }
 
-function payload(event: 'Stop' | 'SessionEnd', extra: Record<string, unknown> = {}): string {
+function payload(
+  event: 'Stop' | 'SessionEnd' | 'SubagentStop',
+  extra: Record<string, unknown> = {},
+): string {
   return JSON.stringify({
     cwd: '/home/dev/proj',
     hook_event_name: event,
@@ -60,8 +63,8 @@ function payload(event: 'Stop' | 'SessionEnd', extra: Record<string, unknown> = 
 }
 
 async function hook(
-  kind: 'stop' | 'session-end',
-  event: 'Stop' | 'SessionEnd',
+  kind: 'stop' | 'session-end' | 'subagent-stop',
+  event: 'Stop' | 'SessionEnd' | 'SubagentStop',
   adapter: HookAdapter = claudeCodeAdapter,
   extra: Record<string, unknown> = {},
 ) {
@@ -389,5 +392,21 @@ describe('Stop hook: the transcript cursor follows the whole batch, never part o
 
     expect(turnRows().map((r) => r.turn_number)).toEqual([1, 2, 3, 4]);
     expect(cursorTurns()).toBe(4);
+  });
+});
+
+describe('SubagentStop hook', () => {
+  it('queues its event and the subagent’s usage, and marks no transcript for upload', async () => {
+    makeTranscript(3);
+    const dir = join(home, 'projects', sessionId, 'subagents');
+    mkdirSync(dir, { recursive: true });
+    const agentFile = join(dir, 'agent-abc.jsonl');
+    writeFileSync(agentFile, `${full.join('\n')}\n`);
+    await hook('subagent-stop', 'SubagentStop', claudeCodeAdapter, {
+      agent_transcript_path: agentFile,
+    });
+    expect(rows().filter((r) => r.event_type === 'SubagentStop')).toHaveLength(1);
+    expect(turnRows()).toHaveLength(3);
+    expect(existsSync(markerFile())).toBe(false);
   });
 });

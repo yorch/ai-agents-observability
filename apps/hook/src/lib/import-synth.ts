@@ -1,5 +1,6 @@
 import {
   type Event,
+  isClaudeSubagentTool,
   type ToolInfo,
   toolActionFor,
   toolCategory,
@@ -7,15 +8,16 @@ import {
 } from '@ai-agents-observability/schemas';
 import { fieldBytes } from './bytes';
 import {
-  assistantTurn,
-  llmFromEntry,
+  type AssistantTurn,
   normalizeTs,
   stopIdSeed,
+  subagentMetadata,
+  TurnGrouper,
   toolUseIdsMetadata,
-  toolUseIdsOf,
 } from './claude-turns';
 import { clientInfo } from './client-info';
 import { userIdClaim } from './identity';
+import { claudeFailureExitStatus } from './payload';
 import type { ClaudeEntry, MessageContent } from './transcript-parser';
 import { deterministicEventId } from './uuid5';
 
@@ -24,10 +26,17 @@ export type ToolOrigin = {
   /** The issuing turn's Stop event_id — the tool event's `parent_event_id`. */
   parentEventId: string;
   toolName: string;
-  turnNumber: number;
+  /** Absent for a subagent's calls: see SynthCtx.agentId. */
+  turnNumber?: number | undefined;
 };
 
 export type SynthCtx = {
+  /**
+   * Set for a subagent's own transcript (`<session>/subagents/agent-<id>.jsonl`). Its
+   * turns belong to the parent session but not to the parent's turn sequence, so they
+   * carry no `turn_number`, exactly like the live path (adapters/claude-code.ts).
+   */
+  agentId: string | null;
   sessionId: string;
   cwd: string;
   version: string | null;
@@ -38,38 +47,51 @@ export type SynthCtx = {
   // a LATER entry than the assistant turn that issued it, so the issuing turn's
   // ordinal and Stop event_id have to be remembered here to reach it.
   toolOrigin: Map<string, ToolOrigin>; // tool_use_id → issuing turn
-  // Assistant turns seen so far; `turn_number` is 1-based, so the next assistant
-  // entry is turnsSeen + 1. Counted over the file in order, which is what makes
-  // it agree with the live Stop path's ordinal (adapters/claude-code.ts).
-  turnsSeen: number;
+  // Folds the transcript's assistant lines into turns and numbers them (1-based),
+  // over the whole file in order: that is what makes `turn_number` agree with the
+  // live Stop path's ordinal (adapters/claude-code.ts).
+  grouper: TurnGrouper;
+  // The Stop emitted for each turn, so a later line of the same message can add its
+  // tool ids to it. Keyed by the grouper's (mutable) turn object.
+  stops: Map<AssistantTurn, Event>;
 };
 
 /**
  * Create a fresh SynthCtx. Call once per session, pass the same object
  * through all entryToEvents() calls for that session.
  */
-export function createSynthCtx(sessionId: string, cwd: string, version: string | null): SynthCtx {
+export function createSynthCtx(
+  sessionId: string,
+  cwd: string,
+  version: string | null,
+  agentId: string | null = null,
+): SynthCtx {
   return {
+    agentId,
     cwd,
+    grouper: new TurnGrouper(),
     sessionId,
+    stops: new Map(),
     toolNameMap: new Map(),
     toolOrigin: new Map(),
-    turnsSeen: 0,
     version,
   };
 }
 
 /**
- * Advance the turn counter for an assistant entry and register the tool_use
- * blocks it issued against that turn.
+ * Add an assistant line to its turn and register the tool_use blocks it issued
+ * against that turn. `isNew` is false for a further line of a message already seen.
  */
 function registerAssistantTurn(
   entry: ClaudeEntry,
   ctx: SynthCtx,
-): { parentEventId: string; turnNumber: number } {
-  ctx.turnsSeen += 1;
-  const turnNumber = ctx.turnsSeen;
-  const parentEventId = assistantTurn(entry).eventId;
+): { isNew: boolean; turn: AssistantTurn; turnNumber: number | undefined } {
+  const { isNew, turn, turnNumber: ordinal } = ctx.grouper.add(entry);
+  if (!turn) {
+    throw new Error('unreachable: an import groups the whole file, so it holds every turn');
+  }
+  const turnNumber = ctx.agentId === null ? ordinal : undefined;
+  const parentEventId = turn.eventId;
 
   const content = entry.message?.content;
   if (Array.isArray(content)) {
@@ -81,7 +103,7 @@ function registerAssistantTurn(
       }
     }
   }
-  return { parentEventId, turnNumber };
+  return { isNew, turn, turnNumber };
 }
 
 /**
@@ -90,7 +112,7 @@ function registerAssistantTurn(
  * `import --since` skips entries older than the cutoff but must still walk them,
  * because a tool_result inside the window can name a tool_use from before it.
  * Turn numbering has the same requirement and one more besides: the ordinal must
- * count every assistant entry in the file, or a `--since` import numbers turns
+ * count every assistant turn in the file, or a `--since` import numbers turns
  * differently from a full import of the same session and the two disagree about
  * which Stop a tool belongs to. Both bookkeeping halves therefore live here, and
  * the skip path in commands/import.ts calls this rather than poking the maps.
@@ -110,6 +132,7 @@ function buildImportToolInfo(
   input: unknown,
   output: unknown,
   toolUseId: string | null,
+  exitStatus: number | null,
 ): ToolInfo {
   const isMcp = name.startsWith('mcp__');
   let mcpServer: string | null = null;
@@ -124,7 +147,7 @@ function buildImportToolInfo(
   }
 
   const subagentType =
-    name === 'Task' && isRecord(input) && typeof input.subagent_type === 'string'
+    isClaudeSubagentTool(name) && isRecord(input) && typeof input.subagent_type === 'string'
       ? input.subagent_type
       : null;
 
@@ -146,7 +169,7 @@ function buildImportToolInfo(
     // be stamped with the slow run's time. Null, matching every other
     // capture-time-unknowable field here, rather than a plausible wrong number.
     duration_ms: null,
-    exit_status: null,
+    exit_status: exitStatus,
     input_bytes: inputBytes,
     input_hash: null,
     mcp_server: mcpServer,
@@ -167,6 +190,19 @@ function buildImportToolInfo(
   };
 }
 
+/**
+ * A `tool_result` block's outcome. `is_error` is only written when it is true (or
+ * explicitly false), so its absence on a present result is a success: the same reading
+ * the live hooks give (0 from PostToolUse, the error's code from PostToolUseFailure).
+ */
+function exitStatusOf(block: { content?: unknown; is_error?: unknown }): number {
+  if (block.is_error !== true) {
+    return 0;
+  }
+  const first = Array.isArray(block.content) ? block.content[0] : null;
+  return claudeFailureExitStatus(isRecord(first) ? first.text : block.content);
+}
+
 /** A tool event's linkage, or an empty one when its issuing turn was never seen. */
 function linkOf(origin: ToolOrigin | undefined): Linkage {
   return origin
@@ -179,7 +215,7 @@ type Linkage = {
   /** The issuing turn's Stop event_id. Null on the Stop itself and on non-tool events. */
   parentEventId?: string | null;
   /** 1-based assistant-turn ordinal. Absent on events that belong to no turn. */
-  turnNumber?: number;
+  turnNumber?: number | undefined;
 };
 
 function baseEvent(
@@ -198,6 +234,7 @@ function baseEvent(
       imported: true,
       source: 'claude-jsonl',
       ...(ctx.version ? { claude_code_version_import: ctx.version } : {}),
+      ...subagentMetadata(ctx.agentId),
     },
     parent_event_id: link.parentEventId ?? null,
     redaction_flags: [],
@@ -233,8 +270,15 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
         return [];
       }
 
+      // In a subagent's file the prompt is the parent agent's, not a person's, and no
+      // UserPromptSubmit hook fires for it live either.
+      const isPrompt = ctx.agentId === null;
+
       // String content or array of only text blocks → UserPromptSubmit
       if (typeof content === 'string') {
+        if (!isPrompt) {
+          return [];
+        }
         const base = baseEvent('UserPromptSubmit', `${entry.uuid ?? ts}:user`, ts, ctx);
         return [base as Event];
       }
@@ -245,6 +289,9 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
       );
 
       if (toolResultBlocks.length === 0) {
+        if (!isPrompt) {
+          return [];
+        }
         // Only text blocks (or empty array) → UserPromptSubmit
         const base = baseEvent('UserPromptSubmit', `${entry.uuid ?? ts}:user`, ts, ctx);
         return [base as Event];
@@ -254,7 +301,7 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
 
       // If the content array also has text blocks, emit a UserPromptSubmit too
       const hasText = (content as MessageContent[]).some((b) => b.type === 'text');
-      if (hasText) {
+      if (hasText && isPrompt) {
         events.push(baseEvent('UserPromptSubmit', `${entry.uuid ?? ts}:user`, ts, ctx) as Event);
       }
 
@@ -266,6 +313,7 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
           type: 'tool_result';
           tool_use_id: string;
           content: unknown;
+          is_error?: unknown;
         };
         const origin = ctx.toolOrigin.get(toolResultBlock.tool_use_id);
         const toolName = origin?.toolName ?? ctx.toolNameMap.get(toolResultBlock.tool_use_id);
@@ -283,6 +331,7 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
             undefined,
             toolResultBlock.content,
             toolResultBlock.tool_use_id,
+            exitStatusOf(toolResultBlock),
           ),
         } as Event);
       }
@@ -293,21 +342,30 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
     case 'assistant': {
       const events: Event[] = [];
 
-      // One assistant entry is one turn. This is also the point at which the turn's
-      // tool_use blocks are registered, so the tool_result that lands in a later
-      // entry can find its way back here.
-      const { turnNumber } = registerAssistantTurn(entry, ctx);
+      // One API message is one turn, and may take several lines. This is also the
+      // point at which the turn's tool_use blocks are registered, so the tool_result
+      // that lands in a later entry can find its way back here.
+      const { isNew, turn, turnNumber } = registerAssistantTurn(entry, ctx);
 
-      // Always emit a Stop event. `parent_event_id` is null on it by contract —
-      // the Stop IS the turn; it is what the turn's tool events point at.
-      const stopBase = baseEvent('Stop', stopIdSeed(entry, ts), ts, ctx, { turnNumber });
+      // One Stop per turn, on its first line; later lines only update it.
+      // `parent_event_id` is null on it by contract — the Stop IS the turn; it is
+      // what the turn's tool events point at.
+      let stop = ctx.stops.get(turn);
+      if (isNew) {
+        stop = baseEvent('Stop', stopIdSeed(entry, ts), ts, ctx, { turnNumber }) as Event;
+        ctx.stops.set(turn, stop);
+        events.push(stop);
+      }
       // The same `tool_use_ids` the live Stop path writes (P14-006). Import does
       // not need it — its tool events already carry the linkage inline — but the
       // two paths dedupe on `(event_id, ts)`, so whichever wins the race decides
       // what the row's metadata says. Writing it on both makes that a non-question.
-      Object.assign(stopBase.metadata, toolUseIdsMetadata(toolUseIdsOf(entry)));
-      const llm = llmFromEntry(entry);
-      events.push((llm ? { ...stopBase, llm } : stopBase) as Event);
+      if (stop) {
+        Object.assign(stop.metadata, toolUseIdsMetadata(turn.toolUseIds));
+        if (turn.llm) {
+          stop.llm = turn.llm;
+        }
+      }
 
       // Emit PreToolUse per tool_use block, carrying this turn's linkage.
       const content = entry.message?.content;
@@ -329,7 +387,13 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
             );
             const preEvent: Event = {
               ...preBase,
-              tool: buildImportToolInfo(toolBlock.name, toolBlock.input, undefined, toolBlock.id),
+              tool: buildImportToolInfo(
+                toolBlock.name,
+                toolBlock.input,
+                undefined,
+                toolBlock.id,
+                null,
+              ),
             } as Event;
             events.push(preEvent);
           }
@@ -357,6 +421,7 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
             undefined,
             entry.output,
             typeof entry.tool_use_id === 'string' ? entry.tool_use_id : null,
+            null,
           ),
         } as Event,
       ];

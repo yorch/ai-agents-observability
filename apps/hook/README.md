@@ -68,8 +68,9 @@ Commands:
   uninstall     Remove aiot hook config and any service files (does not remove local data)
 
   hook <kind>   Run a hook entrypoint (reads JSON from stdin)
-                kinds: session-start, session-end, pre-tool-use, post-tool-use, stop,
-                       user-prompt-submit, pre-compact, subagent-stop, notification
+                kinds: session-start, session-end, pre-tool-use, post-tool-use,
+                       post-tool-use-failure, stop, user-prompt-submit, pre-compact,
+                       subagent-stop, notification
   drain         One delivery pass (events, then transcripts), then exit. Spawned by hooks in
                 on-demand mode; --wait runs it in the foreground and exits non-zero if data remains
   flusher       Drain the SQLite queue and POST batches to /v1/events (long-running; resident mode)
@@ -195,7 +196,7 @@ and wires aiot hooks into each one. For each detected agent:
 - **Codex CLI**: writes `~/.codex/hooks.json` (hooks path) or `~/.codex/aiot-notify.sh` + patches `config.toml` (notify path)
 - **Copilot CLI**: writes `~/.copilot/hooks/aiot.json`
 - **Pi**: writes `~/.pi/agent/extensions/telemetry.ts`
-- **OMP**: writes `~/.omp/agent/hooks/telemetry.ts`
+- **OMP**: writes `~/.omp/agent/extensions/telemetry.ts`
 - **opencode**: writes `~/.config/opencode/plugin/telemetry.ts`
 
 For shared config files (`settings.json`, `hooks.json`), aiot creates a
@@ -378,8 +379,18 @@ exits **1** instead of 0.
 ### `import`
 
 Imports historical sessions from the selected agent's local data store, synthesizes
-content-free telemetry events, and uploads client-redacted transcripts. Event IDs are
-deterministic and the server also deduplicates them, so imports are safe to re-run.
+content-free telemetry events, and uploads client-redacted transcripts. Imported event
+IDs are deterministic and the server drops repeats, so re-running an import is safe.
+
+Live events mostly have random IDs, so a session that was **also captured live** needs
+care. The hook leaves a note per session under `~/.aiot/agent-state/live-sessions/`, and
+import leaves out what the hooks already sent (Codex: the whole session). It cannot
+recognise a session captured by a version without those notes, on another machine, or
+before `purge-local`; importing one counts it twice, so limit such an import with
+`--since` or `--session`. `--include-live` turns the check off.
+
+For Claude Code, a session's subagents are imported with it: their usage and tool calls,
+not their transcripts.
 
 ```bash
 # Claude Code is the default
@@ -419,7 +430,7 @@ Requires authentication (`aiot login`) unless `--dry-run` is passed.
 
 Low-level entrypoint invoked directly by the coding agent. Reads a JSON payload from stdin, converts it to an event, and appends it to the local SQLite queue. Should not be invoked manually.
 
-Hook kinds (Claude Code): `session-start`, `session-end`, `pre-tool-use`, `post-tool-use`, `stop`, `user-prompt-submit`, `pre-compact`, `subagent-stop`, `notification`.
+Hook kinds (Claude Code): `session-start`, `session-end`, `pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `stop`, `user-prompt-submit`, `pre-compact`, `subagent-stop`, `notification`.
 
 Hook entrypoints always exit 0 to avoid disrupting the agent — errors go to the log file only. This matters most for GitHub Copilot CLI, whose `preToolUse` hooks are fail-closed: a non-zero exit there denies the tool call.
 
@@ -434,7 +445,7 @@ Pass `--agent <name>` to `install` (and to `hook <kind>`, which the generated sn
 | `gemini-cli` | Gemini CLI | `~/.gemini/settings.json` hooks | yes |
 | `copilot` | GitHub Copilot CLI | `~/.copilot/hooks/*.json` | no (none exposed) |
 | `pi` | Pi | `~/.pi/agent/extensions/telemetry.ts` | yes |
-| `omp` | omp (oh-my-pi) | `~/.omp/agent/hooks/telemetry.ts` | yes |
+| `omp` | omp (oh-my-pi) | `~/.omp/agent/extensions/telemetry.ts` | yes |
 | `opencode` | opencode | `~/.config/opencode/plugin/telemetry.ts` | yes (collated from its per-message storage) |
 
 Codex's lifecycle hooks are experimental and off by default; `install --agent codex` detects whether they are enabled and prints the matching snippet either way.
