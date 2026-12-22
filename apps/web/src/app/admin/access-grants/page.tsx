@@ -167,7 +167,7 @@ function GrantCard({
         <Fact label="Reason">{g.justification}</Fact>
         <Fact label="Duration">
           {st === 'pending'
-            ? `${DEFAULT_GRANT_HOURS} hours from approval, unless you set another lifetime below`
+            ? `${DEFAULT_GRANT_HOURS} hours from approval by default`
             : g.grantedAt
               ? `${fmtDateTime(g.grantedAt)} to ${fmtDateTime(g.expiresAt)} UTC`
               : 'Never approved'}
