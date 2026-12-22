@@ -23,7 +23,7 @@ Read [`/PLAN.md`](../../PLAN.md) and [`/tasks/`](../../tasks/) before picking up
 - **Semantic tokens only — never raw palette utilities.** `bg-white/5`, `text-red-400`, `border-yellow-500/40` and friends are dark-only by construction and silently break the light theme; there are zero left in the app and none should come back. Use:
   - surfaces `bg-bg` · `bg-surface` · `bg-surface-2` · `bg-surface-3`
   - lines `border-border-subtle` · `border-border` · `border-border-strong`
-  - ink `text-text` · `text-text-2` · `text-text-3` (all three clear WCAG AA against both the ground and the card surface, in both themes)
+  - ink `text-text` · `text-text-2` · `text-text-3` (all three clear WCAG AA on every surface step, in both themes; `test/contrast.test.ts` checks the tokens)
   - signature `text-accent` · `bg-accent` (carries `text-bg`), then four emphasis roles rather than ad hoc alphas: `bg-accent-muted` (data fills), `bg-accent-soft` (chips), `bg-accent-dim` (row wash), `border-accent-line`
   - status `{text,bg,border}-{good,warn,crit}[-soft|-line]` — reserved for state, never for a chart series
   - series `series-1 … series-6` — charts and categorical sets, assigned by entity in fixed order, folded into "Other" past six (`foldToSeries`)
