@@ -323,7 +323,7 @@ function hitlSessionFields(opts: {
     frictionScore: faker.datatype.boolean({ probability: 0.7 })
       ? faker.number.float({ fractionDigits: 2, max: 1.0, min: 0.0 })
       : null,
-    gitRemoteUrl: repoName ? `git@github.com:${EXT_ORG}/${repoName}.git` : null,
+    gitRemoteUrl: repoName ? `git@github.com:${SEED_ORG}/${repoName}.git` : null,
     hostHash: faker.string.alphanumeric({ casing: 'lower', length: 16 }),
     interruptCount: faker.number.int({ max: Math.max(1, Math.ceil(userMessageCount / 4)), min: 0 }),
     jiraKey:
@@ -345,12 +345,21 @@ const SEED_PW_PASSWORD = 'demo1234';
 const SEED_ADMIN_EMAIL = 'admin@example.com';
 const SEED_ADMIN_PASSWORD = 'admin1234';
 
+// ── GitHub organization of the seeded teams and repos ─────────────────────────
+//
+// `sync-teams` stores a team as `<org>/<slug>`, so the seed does too: a flat slug hid
+// that the team pages could not open a real team.
+
+const SEED_ORG = 'demo-platform';
+const PLATFORM_TEAM_SLUG = `${SEED_ORG}/platform`;
+const PLATFORM_TEAM_GITHUB_ID = BigInt(1_234_567);
+
 // ── Extra teams for multi-team demo ──────────────────────────────────────────
 
 const EXTRA_TEAMS = [
   {
     githubId: BigInt(3_000_001),
-    githubSlug: 'demo-frontend',
+    githubSlug: `${SEED_ORG}/frontend`,
     name: 'Frontend Team',
     repo: {
       cwdSuffix: 'projects/frontend-app',
@@ -374,7 +383,7 @@ const EXTRA_TEAMS = [
   },
   {
     githubId: BigInt(3_000_002),
-    githubSlug: 'demo-backend',
+    githubSlug: `${SEED_ORG}/backend`,
     name: 'Backend Team',
     repo: { cwdSuffix: 'projects/backend-api', githubId: BigInt(555_777_002), name: 'backend-api' },
     users: [
@@ -960,6 +969,8 @@ async function basicSeed() {
   }
   const existingPw = await db.user.findUnique({ where: { email: SEED_PW_EMAIL } });
   if (existingPw) {
+    await db.$executeRaw`DELETE FROM events WHERE user_id = ${existingPw.id}::uuid`;
+    await db.session.deleteMany({ where: { userId: existingPw.id } });
     await db.auditLog.deleteMany({ where: { actorUserId: existingPw.id } });
     await db.user.delete({ where: { id: existingPw.id } });
   }
@@ -970,19 +981,17 @@ async function basicSeed() {
     await db.auditLog.deleteMany({ where: { actorUserId: existingAdmin.id } });
     await db.user.delete({ where: { id: existingAdmin.id } });
   }
-  await db.repo.deleteMany({ where: { githubOwner: 'demo-platform' } });
+  await db.repo.deleteMany({ where: { githubOwner: SEED_ORG } });
   if (existing) {
     await db.auditLog.deleteMany({ where: { actorUserId: existing.id } });
     await db.user.delete({ where: { id: existing.id } });
   }
-  const existingTeam = await db.team.findUnique({ where: { githubSlug: 'demo-platform' } });
-  if (existingTeam) {
-    await db.team.delete({ where: { id: existingTeam.id } });
-  }
+  // By GitHub id: a database seeded by an older version has the team under another slug.
+  await db.team.deleteMany({ where: { githubId: PLATFORM_TEAM_GITHUB_ID } });
   const team = await db.team.create({
     data: {
-      githubId: BigInt(1234567),
-      githubSlug: 'demo-platform',
+      githubId: PLATFORM_TEAM_GITHUB_ID,
+      githubSlug: PLATFORM_TEAM_SLUG,
       name: 'Platform Team',
       syncedAt: new Date(),
     },
@@ -1371,8 +1380,6 @@ async function basicSeed() {
 }
 
 // ── Extensive seed ────────────────────────────────────────────────────────────
-
-const EXT_ORG = 'demo-platform';
 
 const EXT_DEVS = [
   {
@@ -1773,13 +1780,14 @@ async function extensiveSeed() {
       await db.auditLog.deleteMany({ where: { actorUserId: { in: extraIds } } });
       await db.user.deleteMany({ where: { id: { in: extraIds } } });
     }
-    await db.repo.deleteMany({ where: { githubOwner: teamDef.githubSlug } });
-    await db.team.deleteMany({ where: { githubSlug: teamDef.githubSlug } });
+    // By GitHub id: an older seed used another owner and slug for the same rows.
+    await db.repo.deleteMany({ where: { githubId: teamDef.repo.githubId } });
+    await db.team.deleteMany({ where: { githubId: teamDef.githubId } });
   }
 
   // ── Cleanup: ext-only repos (basic will handle demo-platform repo + team) ──────────
   await db.repo.deleteMany({
-    where: { githubName: { in: ['api-service', 'infra-scripts'] }, githubOwner: EXT_ORG },
+    where: { githubName: { in: ['api-service', 'infra-scripts'] }, githubOwner: SEED_ORG },
   });
 
   // ── Build on top of basic seed ────────────────────────────────────────────────
@@ -1787,9 +1795,9 @@ async function extensiveSeed() {
   const now = Date.now();
 
   // ── Look up entities created by basic ─────────────────────────────────────────
-  const team = await db.team.findUniqueOrThrow({ where: { githubSlug: EXT_ORG } });
+  const team = await db.team.findUniqueOrThrow({ where: { githubSlug: PLATFORM_TEAM_SLUG } });
   const demoAppRepo = await db.repo.findFirstOrThrow({
-    where: { githubName: 'demo-app', githubOwner: EXT_ORG },
+    where: { githubName: 'demo-app', githubOwner: SEED_ORG },
   });
   const adminUser = await db.user.findUniqueOrThrow({ where: { email: SEED_ADMIN_EMAIL } });
 
@@ -1812,7 +1820,7 @@ async function extensiveSeed() {
         defaultBranch: 'main',
         githubId: teamDef.repo.githubId,
         githubName: teamDef.repo.name,
-        githubOwner: teamDef.githubSlug,
+        githubOwner: SEED_ORG,
         owningTeamId: extraTeam.id,
       },
     });
@@ -1959,7 +1967,7 @@ async function extensiveSeed() {
         defaultBranch: 'main',
         githubId: r.githubId,
         githubName: r.name,
-        githubOwner: EXT_ORG,
+        githubOwner: SEED_ORG,
         owningTeamId: team.id,
       },
     });
@@ -2897,8 +2905,20 @@ async function seedAlertRuntime(adminUserId: string): Promise<void> {
       acknowledged: false,
       details: {
         teams: [
-          { avgCost: 45.2, currentCost: 88.5, sigma: 2.9, stddev: 15.0, teamSlug: 'platform' },
-          { avgCost: 32.1, currentCost: 65.5, sigma: 2.7, stddev: 12.4, teamSlug: 'frontend' },
+          {
+            avgCost: 45.2,
+            currentCost: 88.5,
+            sigma: 2.9,
+            stddev: 15.0,
+            teamSlug: PLATFORM_TEAM_SLUG,
+          },
+          {
+            avgCost: 32.1,
+            currentCost: 65.5,
+            sigma: 2.7,
+            stddev: 12.4,
+            teamSlug: `${SEED_ORG}/frontend`,
+          },
         ],
         windowDays: 7,
       },

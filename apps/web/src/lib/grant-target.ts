@@ -1,7 +1,7 @@
 import { keyedUuid } from '@ai-agents-observability/auth';
 import type { PrismaClient } from '@ai-agents-observability/db';
+import { isUuid } from '@ai-agents-observability/schemas';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_IN_LINK =
   /\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i;
 const LOGIN = /^[a-z0-9][a-z0-9_-]{0,99}$/i;
@@ -21,7 +21,7 @@ const invalid = (error: string): GrantTarget => ({ error, ok: false });
 /** The session id in a pasted id or session link (any host, any `/…/sessions/<id>` page). */
 export function parseSessionRef(raw: string): string | null {
   const value = raw.trim();
-  const id = UUID.test(value) ? value : SESSION_IN_LINK.exec(value)?.[1];
+  const id = isUuid(value) ? value : SESSION_IN_LINK.exec(value)?.[1];
   return id?.toLowerCase() ?? null;
 }
 
@@ -58,7 +58,7 @@ export async function resolveGrantTarget(
     return invalid('Choose what the access should cover.');
   }
   const typed = input.user.trim();
-  if (UUID.test(typed)) {
+  if (isUuid(typed)) {
     return { login: null, ok: true, targetSessionId: null, targetUserId: typed.toLowerCase() };
   }
   const login = parseLogin(typed);

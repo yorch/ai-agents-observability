@@ -5,6 +5,7 @@
 import { z } from 'zod';
 
 import { AGENT_TYPES } from '../agent-registry';
+import { UUID_RE } from '../uuid';
 import {
   idString,
   isoDateTime,
@@ -94,7 +95,6 @@ export function limitInput(max: 20 | 50 | 100, def: number = 25) {
  * Postgres rejects a malformed one with an error rather than "no such row". Any version and
  * variant is accepted (`z.uuid()` is stricter than the column).
  */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function uuidOf(what: string) {
   return z.string().max(36).regex(UUID_RE).describe(`${what} (a UUID).`);
 }
@@ -108,7 +108,9 @@ export const slugInput = z
   .string()
   .min(1)
   .max(100)
-  .describe('Team slug, as returned by team_list or org_list_teams (not the display name).');
+  .describe(
+    'Team slug, as returned by team_list or org_list_teams, such as acme/platform (not the display name).',
+  );
 export const repoInput = z.string().min(1).max(200).describe('Repository as owner/name.');
 export const isoDateInput = z.string().min(8).max(40);
 

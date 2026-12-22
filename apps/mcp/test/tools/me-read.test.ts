@@ -399,7 +399,7 @@ beforeEach(() => {
     displayName: 'Ada <b>Lovelace</b>',
     email: 'ada@example.com',
     orgRole: 'MEMBER',
-    teams: [{ name: 'Platform', role: 'LEAD', slug: 'platform' }],
+    teams: [{ name: 'Platform', role: 'LEAD', slug: 'acme/platform' }],
     userId: USER_A,
   });
   fx.profiles.set(USER_B, {
@@ -722,7 +722,7 @@ describe('me_get_profile', () => {
       {
         name: { untrusted: true, value: 'Platform' },
         role: 'LEAD',
-        slug: { untrusted: true, value: 'platform' },
+        slug: { untrusted: true, value: 'acme/platform' },
       },
     ]);
     // A display name is recorded text: wrapped, and the text block carries the fence.

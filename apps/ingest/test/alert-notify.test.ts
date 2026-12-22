@@ -131,8 +131,20 @@ describe('buildAlertPayload (trust guardrail — aggregate only)', () => {
       {
         details: {
           teams: [
-            { avgCost: 45.2, currentCost: 88.5, sigma: 2.9, stddev: 15.0, teamSlug: 'platform' },
-            { avgCost: 32.1, currentCost: 65.5, sigma: 2.7, stddev: 12.4, teamSlug: 'frontend' },
+            {
+              avgCost: 45.2,
+              currentCost: 88.5,
+              sigma: 2.9,
+              stddev: 15.0,
+              teamSlug: 'acme/platform',
+            },
+            {
+              avgCost: 32.1,
+              currentCost: 65.5,
+              sigma: 2.7,
+              stddev: 12.4,
+              teamSlug: 'acme/frontend',
+            },
           ],
           windowDays: 7,
         },

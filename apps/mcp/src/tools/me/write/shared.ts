@@ -1,11 +1,11 @@
+import { isUuid } from '@ai-agents-observability/schemas';
+
 import type { DiffValue, ToolCtx } from '../../registry';
 import { asUntrusted, McpToolError } from '../../registry';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** Ids reach `::uuid` columns, so a malformed one must be refused before the database sees it. */
 export function requireUuid(value: string, what: string): string {
-  if (!UUID_RE.test(value)) {
+  if (!isUuid(value)) {
     throw new McpToolError('invalid_input', `${what} must be a UUID.`);
   }
   return value;

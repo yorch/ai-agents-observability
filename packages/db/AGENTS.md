@@ -440,6 +440,8 @@ the gated pgvector spike declined in P7-007. Leave it out of the numbered sequen
   columns (`model`, the four token counts, `cost_usd`) belong on the `Stop` that
   closes a turn and nowhere else; `test/seed-event-shape.test.ts` fails if one
   reappears elsewhere.
+- **Seeded team slugs are `<org>/<slug>`**, as `sync-teams` stores them. Flat ones hid that the
+  team pages could not open a real team; `test/seed-team-slugs.test.ts` keeps them that way.
 - **The seed may not reimplement a derived number either.** Same failure mode
   from the other direction: a seed that recomputes production's arithmetic
   locally produces numbers that agree with the queries reviewed against them and
@@ -455,7 +457,9 @@ the gated pgvector spike declined in P7-007. Leave it out of the numbered sequen
 - **One tool call is two event rows**, a `PreToolUse` and a `PostToolUse`, and both carry
   the tool block. `src/tool-calls.ts` holds the only SQL definition of "one call",
   "failed" and "outcome known"; `packages/queries` and ingest's `compute-subject-scores`
-  share it. The seed writes both halves (`seedCompanionEvents`), plus a few Claude Code
+  share it. It sorts on a hash of the call id for speed;
+  `packages/queries/test/tool-calls-equivalence.db.test.ts` holds it to the plain definition,
+  so run that suite after any change. The seed writes both halves (`seedCompanionEvents`), plus a few Claude Code
   calls with only the first, as installs that predate failure capture have.
 - `prisma migrate dev` needs the Prisma engine download, which is **egress-blocked in
   CI sandboxes**. Regenerate locally, commit the result.
