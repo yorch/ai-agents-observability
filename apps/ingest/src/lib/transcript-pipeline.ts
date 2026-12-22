@@ -13,6 +13,9 @@ export type PipelineResult = {
   redactionFlags: string[];
 };
 
+/** The largest stored transcript, compressed. Upload refuses more, so readers must accept this much. */
+export const MAX_TRANSCRIPT_BYTES = 200 * 1024 * 1024;
+
 /**
  * Hard cap on the DECOMPRESSED transcript size. The route caps the compressed
  * body, but a highly-compressible zstd/gzip payload (a "zip bomb") can expand

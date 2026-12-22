@@ -14,13 +14,13 @@ import { transcriptsStoredTotal } from '../lib/metrics';
 import { objectMetadata, putObject, type S3Deps, type SseRequest, transcriptKey } from '../lib/s3';
 import { scopedSessionId } from '../lib/session-scope';
 import {
+  MAX_TRANSCRIPT_BYTES,
   processTranscript,
   TranscriptCorruptError,
   TranscriptTooLargeError,
 } from '../lib/transcript-pipeline';
 import type { AppEnv } from '../types';
 
-const MAX_TRANSCRIPT_BYTES = 200 * 1024 * 1024; // 200 MB compressed
 const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB per chunked PUT
 const CONTENT_TYPE_ZSTD = 'application/x-zstd';
 const CONTENT_TYPE_GZIP = 'application/gzip';

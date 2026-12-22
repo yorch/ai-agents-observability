@@ -9,8 +9,8 @@ import {
 import { GetObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
-const MAX_COMPRESSED_BYTES = 100 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024;
+import { MAX_DECOMPRESSED_BYTES, MAX_TRANSCRIPT_BYTES } from './transcript-pipeline';
+
 const DECODE_CHUNK_BYTES = 1024 * 1024;
 
 // The async forms: decompressing a large transcript must not stall request handling.
@@ -49,7 +49,7 @@ export async function readTranscriptLines(
     return null;
   }
   const compressed = Buffer.from(await obj.Body.transformToByteArray());
-  if (compressed.length > MAX_COMPRESSED_BYTES) {
+  if (compressed.length > MAX_TRANSCRIPT_BYTES) {
     logger?.warn({ bytes: compressed.length, key }, 'Transcript too large, skipping');
     return null;
   }
