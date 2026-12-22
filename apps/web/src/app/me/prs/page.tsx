@@ -11,7 +11,7 @@ import {
   Stat,
   Table,
 } from '@/components/ui';
-import { fmtDate, fmtUsd } from '@/lib/fmt';
+import { fmtDate, fmtUsd, fmtUsdSession } from '@/lib/fmt';
 import { parsePageParam } from '@/lib/pagination';
 import { ExternalLinkIcon, WarningIcon } from '../../../components/icons';
 import { JiraLink } from '../../../components/JiraLink';
@@ -127,7 +127,7 @@ function PRsTable({
                 {fmtUsd(pr.totalCostUsd)}
               </Cell>
               <Cell num className="text-text-2 text-xs">
-                {pr.costPerLoc != null ? `$${pr.costPerLoc.toFixed(3)}` : '—'}
+                {pr.costPerLoc != null ? fmtUsdSession(pr.costPerLoc) : '—'}
               </Cell>
               <Cell num>
                 {pr.checkFailuresCount > 0 ? (
@@ -175,11 +175,7 @@ export default async function PRsPage({ searchParams }: { searchParams: Promise<
   const jiraBase = getJiraBase();
 
   const db = getPrisma();
-  const { items, total } = await getUserPRs(db, user.id, page, stateFilter);
-
-  // Summary stats
-  const totalCost = items.reduce((sum, pr) => sum + pr.totalCostUsd, 0);
-  const totalSessions = items.reduce((sum, pr) => sum + pr.sessionCount, 0);
+  const { items, total, totals } = await getUserPRs(db, user.id, page, stateFilter);
 
   return (
     <div className="space-y-6">
@@ -187,12 +183,17 @@ export default async function PRsPage({ searchParams }: { searchParams: Promise<
         Pull requests
       </h1>
 
-      {/* Summary stats */}
+      {/* Over every matched PR. A PR's rollup covers all its contributors, so
+          the labels say whose cost this is. */}
       {total > 0 && (
         <div className="grid gap-4 sm:grid-cols-3">
           <Stat label="Total PRs" value={String(total)} />
-          <Stat label="Total cost" value={fmtUsd(totalCost)} />
-          <Stat label="Total sessions" value={String(totalSessions)} />
+          <Stat label="Cost of these PRs" value={fmtUsd(totals.costUsd)} />
+          <Stat
+            label="Contributing sessions"
+            value={totals.sessionCount.toLocaleString()}
+            sub="all contributors"
+          />
         </div>
       )}
 

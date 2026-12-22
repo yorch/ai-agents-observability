@@ -1,10 +1,11 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftIcon, ArrowRightIcon, ExternalLinkIcon } from '@/components/icons';
+import { ContributingSessions } from '@/components/me/ContributingSessions';
 import { PrStateBadge } from '@/components/me/PrStateBadge';
 import { Card, EmptyState, SectionHeader, Stat } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
-import { fmtDate, fmtDateTime, fmtDurationSec, fmtUsd, fmtUsdSession } from '@/lib/fmt';
+import { fmtDate, fmtUsd } from '@/lib/fmt';
 import { getPRDetail } from '@/lib/pr-queries';
 import { getPrisma } from '@/lib/prisma';
 
@@ -22,21 +23,6 @@ function formatActiveTime(seconds: number | null): string {
     return `${h}h ${m}m`;
   }
   return `${m}m`;
-}
-
-type SessionRow = {
-  endedAt: Date | null;
-  startedAt: Date;
-  totalCostUsd: unknown;
-};
-
-function sessionLabel(row: SessionRow | undefined, id: string): string {
-  if (!row) {
-    return id.slice(0, 8);
-  }
-  return `${fmtDateTime(row.startedAt)} UTC · ${fmtDurationSec(
-    row.endedAt ? Math.round((row.endedAt.getTime() - row.startedAt.getTime()) / 1000) : null,
-  )} · ${fmtUsdSession(Number(row.totalCostUsd))}`;
 }
 
 export default async function PRDetailPage({ params }: { params: Promise<PageParams> }) {
@@ -73,16 +59,16 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
     notFound();
   }
 
-  // Identify contributing sessions by date/duration/cost rather than UUID. Only
-  // the viewer's own sessions resolve; others fall back to the short id.
+  // The rollup's ids cover every contributor, but /me/sessions opens only the
+  // viewer's own, so only those are looked up and linked.
   const sessionRows =
     pr.contributingSessionIds.length > 0
       ? await db.session.findMany({
+          orderBy: { startedAt: 'desc' },
           select: { endedAt: true, sessionId: true, startedAt: true, totalCostUsd: true },
           where: { sessionId: { in: pr.contributingSessionIds }, userId: user.id },
         })
       : [];
-  const sessionById = new Map(sessionRows.map((r) => [r.sessionId, r]));
 
   const githubHref = `https://github.com/${pr.repoOwner}/${pr.repoName}/pull/${pr.prNumber}`;
   const hasRollup = pr.contributingSessionIds.length > 0 || pr.totalCostUsd > 0;
@@ -192,27 +178,10 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
       {pr.contributingSessionIds.length > 0 && (
         <div className="space-y-3">
           <SectionHeader>Contributing sessions ({pr.contributingSessionIds.length})</SectionHeader>
-          <div className="rounded-lg border border-border overflow-hidden">
-            {pr.contributingSessionIds.map((sessionId) => (
-              <div
-                key={sessionId}
-                className="flex items-center justify-between px-4 py-3 border-b border-border-subtle last:border-0 hover:bg-surface-2 transition-colors"
-              >
-                <Link
-                  href={`/me/sessions/${sessionId}`}
-                  className="font-mono text-sm text-text-2 hover:text-text"
-                >
-                  {sessionLabel(sessionById.get(sessionId), sessionId)}
-                </Link>
-                <Link
-                  href={`/me/sessions/${sessionId}`}
-                  className="inline-flex items-center gap-1 text-xs text-text-3 hover:text-text-2"
-                >
-                  View <ArrowRightIcon />
-                </Link>
-              </div>
-            ))}
-          </div>
+          <ContributingSessions
+            otherCount={pr.contributingSessionIds.length - sessionRows.length}
+            own={sessionRows.map((r) => ({ ...r, totalCostUsd: Number(r.totalCostUsd) }))}
+          />
         </div>
       )}
     </div>
