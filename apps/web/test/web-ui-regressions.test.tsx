@@ -216,7 +216,7 @@ describe('ShareSessionButton', () => {
 
   it('says how long a grant lasts, and which ones an administrator approved', () => {
     const share = {
-      expiresAt: new Date(Date.now() + 5.5 * 3_600_000),
+      expiresAt: new Date(Date.now() + 5.2 * 3_600_000),
       grantee: 'ann@example.com',
       id: 'g',
       ownShare: true,
