@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   currentUser: vi.fn(),
   denyAuthorizationRequest: vi.fn(),
   denyConfirmation: vi.fn(),
+  getConfirmationForApproval: vi.fn(),
   getPendingRequest: vi.fn(),
   loadGrantableScopes: vi.fn(),
   proxyCount: { value: undefined as number | undefined },
@@ -24,6 +25,7 @@ vi.mock('@ai-agents-observability/oauth', async () => {
     approveAuthorizationRequest: mocks.approveAuthorizationRequest,
     approveConfirmation: mocks.approveConfirmation,
     denyAuthorizationRequest: mocks.denyAuthorizationRequest,
+    getConfirmationForApproval: mocks.getConfirmationForApproval,
     getPendingRequest: mocks.getPendingRequest,
   };
 });
@@ -113,6 +115,9 @@ beforeEach(() => {
   });
   mocks.approveConfirmation.mockResolvedValue(undefined);
   mocks.denyConfirmation.mockResolvedValue(true);
+  mocks.getConfirmationForApproval.mockResolvedValue({
+    summary: { diff: [{ after: 1, before: 0, field: 'f' }], targets: [], will_change: 'Change it' },
+  });
 });
 
 describe('POST /oauth/consent/decision', () => {
@@ -357,6 +362,22 @@ describe('POST /oauth/approve/decision', () => {
       userAgent: null,
       userId: 'u1',
     });
+  });
+
+  it('refuses to approve a change the page could not show in full; deny still works', async () => {
+    mocks.getConfirmationForApproval.mockResolvedValue({
+      summary: {
+        diff: [{ after: 'x'.repeat(5000), before: null, field: 'f' }],
+        targets: [],
+        will_change: 'Change it',
+      },
+    });
+    const res = await approvePost(post('/oauth/approve/decision', fields()));
+    expect(res.headers.get('location')).toBe(`/oauth/approve?c=${CONF_ID}&error=incomplete`);
+    expect(mocks.approveConfirmation).not.toHaveBeenCalled();
+    const deny = await approvePost(post('/oauth/approve/decision', fields({ decision: 'deny' })));
+    expect(deny.headers.get('location')).toBe(`/oauth/approve?c=${CONF_ID}`);
+    expect(mocks.denyConfirmation).toHaveBeenCalled();
   });
 
   it('records NO ip on approve and deny when TRUSTED_PROXY_COUNT is unset (X-Real-IP and XFF are client-chosen)', async () => {

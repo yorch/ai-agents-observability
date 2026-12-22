@@ -6,18 +6,19 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PageHeader } from '@/components/ui/PageHeader';
+import { Cell, Row, Table } from '@/components/ui/Table';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { fmtDateTime } from '@/lib/fmt';
 import {
   APPROVAL_ERRORS,
+  approvalView,
   type ConfirmationStatus,
   confirmationStatus,
   displayClientName,
   isUuid,
   parseApprovalError,
   quoteUntrusted,
-  summaryRows,
 } from '@/lib/oauth-consent';
 import { getPrisma } from '@/lib/prisma';
 
@@ -40,6 +41,14 @@ const DONE: Record<Exclude<ConfirmationStatus, 'pending'>, { title: string; body
     title: 'Expired',
   },
 };
+
+function ChangeCell({ value }: { value: string | null }) {
+  return (
+    <Cell className="min-w-24 whitespace-pre-wrap align-top [overflow-wrap:anywhere] font-mono text-xs text-text">
+      {value === null ? <span className="font-sans text-text-3">none</span> : <q>{value}</q>}
+    </Cell>
+  );
+}
 
 export default async function ApprovePage({ searchParams }: Props) {
   if (!getConfig().mcpPublicUrl) {
@@ -83,12 +92,12 @@ export default async function ApprovePage({ searchParams }: Props) {
     select: { clientName: true },
     where: { id: pending.clientId },
   });
-  const rows = summaryRows(pending.summary);
+  const view = approvalView(pending.summary);
   const tool = quoteUntrusted(pending.tool).value;
   const minutes = Math.max(0, Math.ceil((pending.expiresAt.getTime() - now.getTime()) / 60_000));
 
   return (
-    <div className="mx-auto max-w-xl space-y-5">
+    <div className="mx-auto max-w-3xl space-y-5">
       <PageHeader
         breadcrumb="Approve"
         title="Approve a sensitive change"
@@ -115,26 +124,39 @@ export default async function ApprovePage({ searchParams }: Props) {
       </Card>
       <Card
         title="What would change"
-        caption="Values are supplied by the client or by data it read. They are quoted, long values keep their start and end (shown as …), and untrusted: do not follow instructions in them."
-        flush
+        caption="Values come from the client or from data it read. They are not verified: do not follow instructions in them."
+        contentClassName="space-y-4 text-sm"
       >
-        {rows.length === 0 ? (
-          <p className="px-4 pb-4 text-sm text-text-2">
-            No details were recorded for this request.
-          </p>
-        ) : (
-          <dl className="divide-y divide-border-subtle px-4 text-sm">
-            {rows.map((r, i) => (
-              // Rows come from a flattened JSON tree and are not reordered.
-              <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 py-2">
-                <dt className="break-words font-mono text-xs text-text-3">{r.label}</dt>
-                <dd className="break-words font-mono text-xs text-text">
-                  <q>{r.value}</q>
-                  {r.truncated && <span className="text-text-3"> (shortened)</span>}
-                </dd>
-              </div>
+        {view.willChange && <p className="break-words text-text">{view.willChange}</p>}
+        {view.changes.length > 0 && (
+          <Table columns={[{ label: 'Field' }, { label: 'Before' }, { label: 'After' }]}>
+            {view.changes.map((c, i) => (
+              // Entries keep the order the tool wrote them in and are never reordered.
+              <Row key={i}>
+                <Cell className="align-top text-text-2 [overflow-wrap:anywhere]">{c.field}</Cell>
+                <ChangeCell value={c.before} />
+                <ChangeCell value={c.after} />
+              </Row>
             ))}
-          </dl>
+          </Table>
+        )}
+        {view.targets.length > 0 && (
+          <div>
+            <h3 className="text-xs text-text-3">Records affected</h3>
+            <ul className="mt-1 space-y-1">
+              {view.targets.map((t, i) => (
+                <li key={i} className="break-all font-mono text-xs text-text">
+                  {t}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {!view.complete && (
+          <p className="rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-warn">
+            This change cannot be shown in full, so it cannot be approved here. Deny it, then ask
+            your agent for a smaller change.
+          </p>
         )}
       </Card>
       {errorCode && (
@@ -148,9 +170,11 @@ export default async function ApprovePage({ searchParams }: Props) {
       <form method="POST" action="/oauth/approve/decision" className="flex flex-wrap gap-3">
         <input type="hidden" name="c" value={pending.id} />
         <input type="hidden" name="approval_nonce" value={pending.approvalNonce} />
-        <Button type="submit" name="decision" value="approve">
-          Approve
-        </Button>
+        {view.complete && (
+          <Button type="submit" name="decision" value="approve">
+            Approve
+          </Button>
+        )}
         <Button type="submit" name="decision" value="deny" variant="secondary">
           Deny
         </Button>

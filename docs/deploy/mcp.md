@@ -253,7 +253,8 @@ bunx prisma migrate resolve --rolled-back <migration_dir_name>   # e.g. 20261128
 
 **Behaviour to know about.** There is no silent approval: the consent screen is always
 rendered and approval is a POST carrying a single-use nonce; a `GET` never approves
-anything. A remembered consent only pre-ticks scopes.
+anything. A remembered consent only pre-ticks the scopes granted before; for a new client
+nothing is ticked.
 
 **Operator kill switch.** To disable a hostile client everywhere (sets `disabled_at`,
 revokes every token and consent), run inside the `mcp` container. The production image

@@ -65,7 +65,7 @@ export function ConsentForm({
           {tier1.length > 0 && (
             <Card
               title="Standard permissions"
-              caption="Untick anything you do not want to share."
+              caption="Tick what this client may do. Only permissions you allowed it before are already ticked."
               flush
             >
               <fieldset>
