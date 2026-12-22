@@ -264,6 +264,27 @@ rejected. Run `just prod-check` before upgrading. It fails when:
   `./data/grafana` to the users those services run as. No action needed.
 - **TimescaleDB** is pinned; see below.
 
+### After upgrading from 3.3.0 or earlier
+
+These apply to Compose and Kubernetes alike.
+
+- **Secret flags.** Run the `backfill-redaction` job once (`/admin/jobs`, or
+  `POST /admin/jobs/backfill-redaction/run` on ingest with the `x-admin-secret` header). It
+  corrects the flags of sessions already stored. Let it finish before you turn on the
+  secret-exposure alert.
+- **MCP clients** that connected before may have been given only `me:read`. Remove the server
+  in the client and add it again to approve more. Unknown tool arguments are now refused.
+- **Org viewers** no longer see figures about fewer than three developers. In a small
+  organization many tables read "Hidden". Org admins see everything; over MCP they need
+  `org:sessions` for that.
+- **Transcript sharing.** Members who hid their sessions from the team but had left transcripts
+  shared stop sharing transcripts too.
+- **`aiot login`** sends the computer's name as the label of the token. Only the token's owner
+  sees it.
+- **Scripts that read exports.** The report CSV has the new columns `change` and
+  `change_percent` and says "Cost" and "Active developers"; the personal export has a last
+  column `agent`.
+
 ### Upgrading TimescaleDB
 
 `docker-compose.infra.yml` and the Helm chart pin the TimescaleDB image. The image also
