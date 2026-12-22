@@ -205,7 +205,7 @@ export async function getOrgReportAnalytics(days: number, canViewIndividuals: bo
   ]);
   const notes = [
     hiddenNote(trends.hidden, 'day'),
-    hiddenNote(heatmap.hidden, 'hour of the week'),
+    hiddenNote(heatmap.hidden, 'weekly hour'),
   ].filter((note) => note !== null);
   return { concurrency, heatmap, notes, scatter, trends };
 }

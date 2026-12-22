@@ -63,7 +63,7 @@ export default async function OrgTrendsPage({
       {!isHidden && (
         <>
           <HiddenNote noun="day" rows={points} />
-          <HiddenNote noun="hour of the week" rows={heatmap} />
+          <HiddenNote noun="weekly hour" rows={heatmap} />
         </>
       )}
       {isHidden ? (
