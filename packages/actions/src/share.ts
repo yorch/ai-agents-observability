@@ -5,6 +5,7 @@ import {
   GrantScope,
   normalizeEmail,
 } from '@ai-agents-observability/db';
+import { auditUserRef } from '@ai-agents-observability/schemas';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
@@ -112,19 +113,19 @@ export async function lookupShareRecipient(
     if (!recipient.ok) {
       return recipient;
     }
+    const { displayName, githubLogin, id } = recipient.value;
     await auditInTx(
       tx,
       {
         action: AuditAction.GRANT_REQUESTED,
         actorUserId: actorId,
-        justification: `${LOOKUP_NOTE}: ${email}. No access was given yet.`,
+        justification: `${LOOKUP_NOTE}: ${auditUserRef(id)}. No access was given yet.`,
         targetSessionId: sessionId,
         targetUserId: actorId,
       },
       ctx.meta,
       ctx.actor.channel,
     );
-    const { displayName, githubLogin, id } = recipient.value;
     return actionOk({ displayName, githubLogin, recipientId: id });
   });
 }
@@ -190,7 +191,7 @@ export async function shareSession(
       {
         action: AuditAction.GRANT_APPROVED,
         actorUserId: actorId,
-        justification: `Owner shared session with ${email} for ${days} day(s)`,
+        justification: `Shared for ${days} day${days === 1 ? '' : 's'}`,
         targetSessionId: sessionId,
         targetUserId: target.id,
       },

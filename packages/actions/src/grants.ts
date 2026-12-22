@@ -1,5 +1,6 @@
 import { auditInTx } from '@ai-agents-observability/access';
 import type { GrantScope } from '@ai-agents-observability/db';
+import { auditUserRef } from '@ai-agents-observability/schemas';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
@@ -190,7 +191,7 @@ export async function approveGrant(
       {
         action: 'GRANT_APPROVED',
         actorUserId: ctx.actor.userId,
-        justification: `Approved grant, expires ${expiresAt.toISOString()}`,
+        justification: `Approved access for ${auditUserRef(grant.granteeUserId)}, expires ${expiresAt.toISOString()}`,
         targetSessionId: grant.targetSessionId ?? undefined,
         targetUserId: auditTargetUserId,
       },
@@ -286,7 +287,7 @@ export async function approveAllPending(
         {
           action: 'GRANT_APPROVED',
           actorUserId: ctx.actor.userId,
-          justification: `Bulk-approved, expires ${expiresAt.toISOString()}`,
+          justification: `Approved access for ${auditUserRef(g.granteeUserId)} (bulk approval), expires ${expiresAt.toISOString()}`,
           targetSessionId: g.targetSessionId ?? undefined,
           targetUserId: (await sessionOwner(tx, g.targetSessionId)) ?? g.targetUserId ?? undefined,
         },
@@ -310,7 +311,7 @@ export async function approveAllPending(
 export async function revokeGrant(
   ctx: ActionCtx,
   input: { id: string },
-): Promise<ActionOutcome<{ id: string }>> {
+): Promise<ActionOutcome<{ id: string; wasPending: boolean }>> {
   if (!input.id) {
     return actionFail('invalid_input', 'Missing grant id — refresh and try again.');
   }
@@ -333,6 +334,9 @@ export async function revokeGrant(
       {
         action: 'GRANT_REVOKED',
         actorUserId: ctx.actor.userId,
+        justification: grant.grantedAt
+          ? `Ended the access of ${auditUserRef(grant.granteeUserId)}`
+          : `Declined the access request of ${auditUserRef(grant.granteeUserId)}`,
         targetSessionId: grant.targetSessionId ?? undefined,
         targetUserId:
           (await sessionOwner(tx, grant.targetSessionId)) ??
@@ -341,7 +345,7 @@ export async function revokeGrant(
       ctx.meta,
       ctx.actor.channel,
     );
-    return actionOk({ id: input.id });
+    return actionOk({ id: input.id, wasPending: grant.grantedAt === null });
   });
 }
 

@@ -26,6 +26,8 @@ implies. The database read that supplies those facts happens in the caller.
   `lead_strict` (LEAD or MAINTAINER only, no admin bypass), and the `path` the decision
   took (`admin_bypass` etc.).
 - **`grant.ts`**: access-grant decisions (request, approve, revoke, expiry).
+- **`person-label.ts`**: `personLabel`, the ONE way to name a person in text: GitHub login,
+  else display name, else email. Do not write a local fallback chain.
 - **`role-change.ts`**: `decideOrgRoleChange` / `decideTeamRoleChange`. Policy flags
   (`allowOrgAdminPromotion`, `allowSelfRoleChange`) are inputs. MCP passes
   `allowOrgAdminPromotion: false` and cannot change an ORG_ADMIN target's role.
