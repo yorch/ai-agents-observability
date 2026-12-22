@@ -17,6 +17,8 @@ import {
 import { daysAgo } from '@/lib/time';
 import { TOOL_CATEGORY_META } from '@/lib/tool-category-labels';
 
+export const metadata = { title: 'Security · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // Security & compliance posture (Tier 2). An aggregate, visibility-scoped view of

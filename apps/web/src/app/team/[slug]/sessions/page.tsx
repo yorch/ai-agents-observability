@@ -3,6 +3,7 @@ import { FilterChips } from '@/components/FilterChips';
 import { TeamSessionsTable } from '@/components/team/TeamSessionsTable';
 import { ActiveSessionStream } from '@/components/team-org/ActiveSessionStream';
 import { Button, Card, Field, FilterPanel, Input, PageHeader, Select } from '@/components/ui';
+import { teamTitle } from '@/lib/page-title';
 import { parsePageParam } from '@/lib/pagination';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams, textParam } from '@/lib/route-params';
@@ -10,6 +11,10 @@ import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
 import { teamHref } from '@/lib/team-path';
 import { listTeamSessions, resolveTeamVisibility } from '@/lib/team-queries';
 import { listTrendRepos } from '@/lib/trend-queries';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Sessions');
+}
 
 export const dynamic = 'force-dynamic';
 

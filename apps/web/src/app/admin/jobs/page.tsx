@@ -20,6 +20,8 @@ import { requireOrgAdmin } from '@/lib/roles';
 
 import { triggerJob, updateJobConfig } from './actions';
 
+export const metadata = { title: 'Jobs · Admin' };
+
 const pad = (n: number) => String(n).padStart(2, '0');
 // The same on every row — only each `Select`'s `defaultValue` differs.
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => (

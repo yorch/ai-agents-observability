@@ -31,6 +31,8 @@ import {
 import { requireOrgViewer } from '@/lib/roles';
 import { computeRoutingRecommendations, type RoutingRecommendation } from '@/lib/routing-queries';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Models · Org' };
 export const dynamic = 'force-dynamic';
 
 // A routing claim is about the *next* month's retrieval spend for one model.

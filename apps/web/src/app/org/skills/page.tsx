@@ -25,6 +25,8 @@ import {
 } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Skills · Org' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function OrgSkillsPage({

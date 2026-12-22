@@ -5,6 +5,7 @@ import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
+import { sessionRef, titleFrom } from '@/lib/page-title';
 import { canViewIndividuals, isOrgViewer, resolveOrgSessionAccess } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
@@ -21,6 +22,10 @@ import {
   getSessionSkills,
   getSessionToolBreakdown,
 } from '@/lib/sessions-queries';
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  return titleFrom(`Session ${await sessionRef(params)}`, 'Org');
+}
 
 export const dynamic = 'force-dynamic';
 

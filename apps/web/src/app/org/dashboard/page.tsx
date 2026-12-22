@@ -50,6 +50,8 @@ import {
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Dashboard · Org' };
 export const dynamic = 'force-dynamic';
 
 /** Spells a range into the two required projection fields. */

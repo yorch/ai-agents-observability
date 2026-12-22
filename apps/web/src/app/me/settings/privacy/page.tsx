@@ -4,6 +4,8 @@ import { Card } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getVisibilityPolicy } from '@/lib/visibility';
 
+export const metadata = { title: 'Privacy · Settings' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function SettingsPrivacyPage() {

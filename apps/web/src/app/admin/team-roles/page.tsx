@@ -7,6 +7,8 @@ import { LEAD_ROLES, requireOrgAdmin } from '@/lib/roles';
 
 import { setTeamRole } from './actions';
 
+export const metadata = { title: 'Team roles · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 const TEAM_ROLE_LABEL: Record<TeamRole, { description: string; label: string }> = {

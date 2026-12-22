@@ -22,6 +22,8 @@ import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { agentParam, textParam, uuidParam } from '@/lib/route-params';
+
+export const metadata = { title: 'Search · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgSearchPage({

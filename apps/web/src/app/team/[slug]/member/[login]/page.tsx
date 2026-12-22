@@ -3,12 +3,21 @@ import { notFound } from 'next/navigation';
 import { ArrowLeftIcon } from '@/components/icons';
 import { SessionsTable } from '@/components/me/SessionsTable';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
+import { paramPart, teamTitle } from '@/lib/page-title';
 import { parsePageParam } from '@/lib/pagination';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { listSessions } from '@/lib/sessions-queries';
 import { teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; login: string }>;
+}) {
+  return teamTitle(params, await paramPart(params, 'login'));
+}
 
 export const dynamic = 'force-dynamic';
 

@@ -4,10 +4,15 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { EmptyState, Stat } from '@/components/ui';
 import { getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getTeamSubagentStats, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Subagents');
+}
 
 export const dynamic = 'force-dynamic';
 

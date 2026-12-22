@@ -8,6 +8,8 @@ import { Card, EmptyState, PageHeader } from '@/components/ui';
 import '@/lib/queries-config';
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
+
+export const metadata = { title: 'Teams · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgTeamsPage() {

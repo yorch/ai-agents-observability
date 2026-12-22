@@ -18,6 +18,8 @@ import {
   metricDelta,
 } from '@/lib/session-compare-queries';
 
+export const metadata = { title: 'Compare sessions · Org' };
+
 /** "+x" / "−x" / "" around an unsigned formatter — never "$-0.00". */
 function signed(d: number, fmt: (abs: number) => string): string {
   return `${d > 0 ? '+' : d < 0 ? '\u2212' : ''}${fmt(Math.abs(d))}`;

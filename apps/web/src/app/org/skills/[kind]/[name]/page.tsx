@@ -15,10 +15,19 @@ import {
   getSkillUsage,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
+import { paramPart, titleFrom } from '@/lib/page-title';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getSkillQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ kind: string; name: string }>;
+}) {
+  return titleFrom(`/${await paramPart(params, 'name')}`, 'Skills', 'Org');
+}
 
 export const dynamic = 'force-dynamic';
 

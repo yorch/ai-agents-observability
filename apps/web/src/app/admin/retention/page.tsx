@@ -5,6 +5,8 @@ import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { setTeamRetention } from './actions';
 
+export const metadata = { title: 'Retention · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function RetentionAdminPage() {

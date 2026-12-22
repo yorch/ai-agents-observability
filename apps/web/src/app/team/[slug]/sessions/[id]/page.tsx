@@ -4,6 +4,7 @@ import { ArrowLeftIcon } from '@/components/icons';
 import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
+import { sessionRef, teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
@@ -22,6 +23,14 @@ import {
 } from '@/lib/sessions-queries';
 import { teamHref } from '@/lib/team-path';
 import { getMemberForTeamByUserId, resolveTeamVisibility } from '@/lib/team-queries';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; id: string }>;
+}) {
+  return teamTitle(params, `Session ${await sessionRef(params)}`);
+}
 
 export const dynamic = 'force-dynamic';
 

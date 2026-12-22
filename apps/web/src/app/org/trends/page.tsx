@@ -11,6 +11,8 @@ import {
   listTrendRepos,
 } from '@/lib/trend-queries';
 
+export const metadata = { title: 'Trends · Org' };
+
 export const dynamic = 'force-dynamic';
 export default async function OrgTrendsPage({
   searchParams,

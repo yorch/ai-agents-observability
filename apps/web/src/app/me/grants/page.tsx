@@ -7,6 +7,8 @@ import { isGrantExpiringSoon } from '@/lib/grant-policy';
 import '@/lib/queries-config';
 import { requireGrantRequester } from '@/lib/roles';
 
+export const metadata = { title: 'Access grants · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 function grantStatus(g: {

@@ -10,6 +10,8 @@ import {
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Adoption · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgAdoptionPage({

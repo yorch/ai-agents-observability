@@ -6,6 +6,7 @@ import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
+import { paramPart, teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { teamHref } from '@/lib/team-path';
@@ -17,6 +18,14 @@ import {
   resolveTeamVisibility,
 } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; kind: string; name: string }>;
+}) {
+  return teamTitle(params, `/${await paramPart(params, 'name')}`, 'Skills');
+}
 
 export const dynamic = 'force-dynamic';
 

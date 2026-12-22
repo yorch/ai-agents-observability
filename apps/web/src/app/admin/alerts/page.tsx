@@ -31,6 +31,8 @@ import {
   updateBudgetThreshold,
 } from './actions';
 
+export const metadata = { title: 'Alerts · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 const RULE_TYPE_LABEL: Record<AlertRuleType, string> = {

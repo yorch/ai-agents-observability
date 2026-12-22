@@ -19,6 +19,8 @@ import {
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'ROI · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // Health thresholds, shared by the headline cards and the per-row table cells so a

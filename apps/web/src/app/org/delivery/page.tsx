@@ -10,6 +10,8 @@ import {
 } from '@/lib/org-queries';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Delivery · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgDeliveryPage({

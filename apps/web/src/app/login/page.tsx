@@ -7,6 +7,8 @@ import { sanitizeNext } from '@/lib/session-cookie';
 import { OAuthErrorNotice } from './oauth-error-notice';
 import { PasswordForm } from './password-form';
 
+export const metadata = { title: 'Sign in' };
+
 export const dynamic = 'force-dynamic';
 
 type Props = {

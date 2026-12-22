@@ -6,6 +6,8 @@ import { getTeamBenchmarks } from '@/lib/org-queries';
 import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Benchmarks · Org' };
 export const dynamic = 'force-dynamic';
 
 function delta(value: number, median: number, lowerIsBetter = false): 'above' | 'below' | 'at' {

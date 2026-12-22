@@ -9,6 +9,7 @@ import {
 import { Card, EmptyState, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import {
@@ -25,6 +26,10 @@ import {
   resolveTeamVisibility,
 } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Skills');
+}
 
 export const dynamic = 'force-dynamic';
 

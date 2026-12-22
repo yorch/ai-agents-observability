@@ -5,6 +5,8 @@ import { getAuditLog } from '@/lib/me-queries';
 import { parsePageParam } from '@/lib/pagination';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Audit log · Settings' };
+
 export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 25;

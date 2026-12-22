@@ -9,6 +9,8 @@ import type { BandOutcomeKey } from '@/lib/stats';
 import { compareBandsToBaseline, fmtPValue } from '@/lib/stats';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Quality · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // Below this many merged PRs a band's rates say very little — show them muted

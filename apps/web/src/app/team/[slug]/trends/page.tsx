@@ -1,6 +1,7 @@
 import { ReportRangeControls } from '@/components/team-org/ReportRangeControls';
 import { ScopedTrendCharts } from '@/components/team-org/ScopedTrendCharts';
 import { EmptyState, PageHeader } from '@/components/ui';
+import { teamTitle } from '@/lib/page-title';
 import { parseReportRange } from '@/lib/reporting-range';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
@@ -13,6 +14,10 @@ import {
   getTeamTrends,
   listTrendRepos,
 } from '@/lib/trend-queries';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Trends');
+}
 
 export const dynamic = 'force-dynamic';
 export default async function TeamTrendsPage({

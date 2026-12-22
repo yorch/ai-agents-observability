@@ -1,10 +1,15 @@
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, SectionHeader, Stat } from '@/components/ui';
 import { fmtPct } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getTeamSessionFrequencyDistribution, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Adoption');
+}
 
 export const dynamic = 'force-dynamic';
 

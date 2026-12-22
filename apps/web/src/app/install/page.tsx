@@ -4,6 +4,8 @@ import { Card, Cell, Row, Table } from '@/components/ui';
 import { Segmented, SegmentedLink } from '@/components/ui/Segmented';
 import { INSTALL_AGENTS } from '@/lib/install-agents';
 
+export const metadata = { title: 'Install' };
+
 const DELIVERY_MODES = [
   {
     command: 'aiot install',

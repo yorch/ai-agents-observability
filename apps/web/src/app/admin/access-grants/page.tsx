@@ -25,6 +25,8 @@ import { requireOrgAdmin } from '@/lib/roles';
 import { enumLabel } from '@/lib/session-labels';
 import { approveAllPending, approveGrant, revokeGrant } from './actions';
 
+export const metadata = { title: 'Access grants · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 type Grant = {

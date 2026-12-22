@@ -30,6 +30,8 @@ import { getModelPrices } from '@/lib/price-client';
 import { requireOrgAdmin } from '@/lib/roles';
 import { setAllowedModels, setCheapCategories, setModelTierOverride } from './actions';
 
+export const metadata = { title: 'Model policy · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 /**

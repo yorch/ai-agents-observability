@@ -9,6 +9,8 @@ import '@/lib/queries-config';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Governance · Org' };
+
 export const dynamic = 'force-dynamic';
 
 /**

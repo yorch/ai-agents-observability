@@ -6,6 +6,8 @@ import { parsePageParam } from '@/lib/pagination';
 import { textParam } from '@/lib/route-params';
 import { MIN_QUERY_LENGTH, searchOwnTranscripts } from '@/lib/search-queries';
 
+export const metadata = { title: 'Search · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function MeSearchPage({

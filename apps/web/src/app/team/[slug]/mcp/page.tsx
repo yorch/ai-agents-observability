@@ -5,12 +5,17 @@ import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
 import { EmptyState, Stat } from '@/components/ui';
 import { addNullable, getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getMcpQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import type { McpTeamDetailRow } from '@/lib/team-queries';
 import { getTeamMcpDetails, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'MCP');
+}
 
 export const dynamic = 'force-dynamic';
 

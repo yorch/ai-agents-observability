@@ -5,11 +5,24 @@ import { ArrowLeftIcon } from '@/components/icons';
 import { TranscriptPanel } from '@/components/me/TranscriptPanel';
 import { EmptyState } from '@/components/ui';
 import { fmtDateTime } from '@/lib/fmt';
+import { paramPart, sessionRef, teamTitle } from '@/lib/page-title';
 import { getTeamRole, isLeadOrAbove, requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getSession } from '@/lib/sessions-queries';
 import { teamApiHref, teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; login: string; id: string }>;
+}) {
+  return teamTitle(
+    params,
+    `Transcript ${await sessionRef(params)}`,
+    await paramPart(params, 'login'),
+  );
+}
 
 export const dynamic = 'force-dynamic';
 

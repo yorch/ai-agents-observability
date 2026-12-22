@@ -18,6 +18,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { getSessionJudgeScores } from '@/lib/judge-queries';
 import '@/lib/queries-config';
+import { sessionRef, titleFrom } from '@/lib/page-title';
 import { pageParams } from '@/lib/route-params';
 import { readScores } from '@/lib/scores';
 import type {
@@ -35,6 +36,10 @@ import {
   getSessionToolBreakdown,
   getSessionVisuals,
 } from '@/lib/sessions-queries';
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  return titleFrom(`Session ${await sessionRef(params)}`, 'My agents');
+}
 
 export const dynamic = 'force-dynamic';
 

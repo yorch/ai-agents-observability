@@ -1,5 +1,6 @@
 import { ReportDigest } from '@/components/reports/ReportDigest';
 import { PageHeader } from '@/components/team-org/PageHeader';
+import { teamTitle } from '@/lib/page-title';
 import { getTeamReport } from '@/lib/reporting-queries';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
@@ -8,6 +9,10 @@ import { teamApiHref, teamHref } from '@/lib/team-path';
 import { resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
 import { getTeamActivityHeatmap, getTeamConcurrency, getTeamTrends } from '@/lib/trend-queries';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Report');
+}
 
 export const dynamic = 'force-dynamic';
 

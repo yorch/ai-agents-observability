@@ -32,7 +32,8 @@ import { canRequestGrants, isOrgAdmin, isOrgViewer } from '@/lib/roles';
 
 export const metadata = {
   description: 'Self-hosted observability for AI coding agents.',
-  title: 'ai-agents-observability',
+  // Pages export their own title (src/lib/page-title.ts); this names the product after it.
+  title: { default: 'Observability', template: '%s · Observability' },
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

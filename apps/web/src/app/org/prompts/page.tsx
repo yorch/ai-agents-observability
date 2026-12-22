@@ -7,6 +7,8 @@ import { getPromptIntents, type PromptIntentRow } from '@/lib/prompt-queries';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Prompts · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // E3: Prompt pattern mining — clusters user prompts by intent and shows

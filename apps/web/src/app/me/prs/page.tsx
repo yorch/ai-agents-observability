@@ -21,6 +21,8 @@ import type { PRListItem } from '../../../lib/pr-queries';
 import { getUserPRs } from '../../../lib/pr-queries';
 import { getPrisma } from '../../../lib/prisma';
 
+export const metadata = { title: 'Pull requests · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 25;

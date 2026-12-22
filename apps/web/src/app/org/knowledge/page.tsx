@@ -9,6 +9,8 @@ import {
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 
+export const metadata = { title: 'Knowledge · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // Knowledge-gap detection (Tier 2). Aggregate topic clustering over the transcript

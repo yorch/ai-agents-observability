@@ -5,6 +5,8 @@ import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { setOrgRole } from './actions';
 
+export const metadata = { title: 'Org roles · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 const ROLES: OrgRole[] = [

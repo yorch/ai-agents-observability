@@ -6,6 +6,8 @@ import { getOrgCostDuration } from '@/lib/scatter-queries';
 import { daysAgo } from '@/lib/time';
 import { getOrgActivityHeatmap, getOrgConcurrency, getOrgTrends } from '@/lib/trend-queries';
 
+export const metadata = { title: 'Report · Org' };
+
 export const dynamic = 'force-dynamic';
 
 // The digest is a *trailing* comparison — "this period against the preceding

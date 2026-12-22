@@ -42,6 +42,8 @@ import {
 import { getModelPolicies } from '@/lib/model-policy';
 import { buildRecommendations, type Recommendation } from '@/lib/recommendations';
 
+export const metadata = { title: 'Insights · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 function pct(num: number, den: number): string {

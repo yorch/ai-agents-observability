@@ -13,6 +13,8 @@ import {
   getSubjectScoreSeries,
 } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'MCP · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgMcpPage({

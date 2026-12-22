@@ -3,6 +3,7 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, cx, EmptyState, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtDurationOrDash, fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import {
@@ -14,6 +15,10 @@ import {
 } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
 import { toolCategoryLabel } from '@/lib/tool-category-labels';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Tools');
+}
 
 export const dynamic = 'force-dynamic';
 

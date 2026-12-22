@@ -16,6 +16,7 @@ import {
 import { fmtUsd } from '@/lib/fmt';
 import { getModelPolicies } from '@/lib/model-policy';
 import { getTeamOversight } from '@/lib/oversight-queries';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { computeRoutingRecommendations } from '@/lib/routing-queries';
@@ -27,6 +28,10 @@ import {
   resolveTeamVisibility,
 } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Overview');
+}
 
 export const dynamic = 'force-dynamic';
 

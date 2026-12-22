@@ -15,6 +15,8 @@ import { agentParam, textParam } from '@/lib/route-params';
 import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
 import { type FrictionBand, listDistinctRepos, listSessions } from '@/lib/sessions-queries';
 
+export const metadata = { title: 'Sessions · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 function buildExportUrl(filters: {

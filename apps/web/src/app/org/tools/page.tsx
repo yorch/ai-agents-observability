@@ -32,6 +32,8 @@ import {
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
 import { toolCategoryLabel } from '@/lib/tool-category-labels';
+
+export const metadata = { title: 'Tools · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgToolsPage({

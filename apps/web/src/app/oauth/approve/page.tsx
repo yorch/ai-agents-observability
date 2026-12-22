@@ -22,6 +22,8 @@ import {
 } from '@/lib/oauth-consent';
 import { getPrisma } from '@/lib/prisma';
 
+export const metadata = { title: 'Approve a change' };
+
 export const dynamic = 'force-dynamic';
 
 type Props = { searchParams: Promise<{ c?: string | string[]; error?: string | string[] }> };

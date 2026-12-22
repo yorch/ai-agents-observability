@@ -3,11 +3,16 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { fmtUsd } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { teamHref } from '@/lib/team-path';
 import { getTeamRoster } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Roster');
+}
 
 export const dynamic = 'force-dynamic';
 

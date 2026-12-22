@@ -8,6 +8,8 @@ import { fmtUsdOrDash } from '@/lib/fmt';
 import { getAgentTypeComparison, getOrgSubagentStats, orgVisibleUserIds } from '@/lib/org-queries';
 import { requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Agents · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgAgentsPage({

@@ -3,6 +3,8 @@ import { TokenList } from '@/components/me/TokenList';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import '@/lib/queries-config';
 
+export const metadata = { title: 'Tokens · Settings' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function SettingsTokensPage() {

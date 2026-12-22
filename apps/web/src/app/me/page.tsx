@@ -13,6 +13,8 @@ import { getUserEffectiveness } from '@/lib/effectiveness-queries';
 import { getModelMix, getRecentSessions, getTopTools, getUsageSummary } from '@/lib/me-queries';
 import { getUserOversight } from '@/lib/oversight-queries';
 
+export const metadata = { title: 'My agents' };
+
 export const dynamic = 'force-dynamic';
 
 /* The page gates only on the summary pair (which also decides the empty
