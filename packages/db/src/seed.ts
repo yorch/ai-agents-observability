@@ -18,6 +18,7 @@ import {
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { faker } from '@faker-js/faker';
 import { createClient, Prisma } from './index';
+import { computePRRollup } from './pr-rollup';
 import { scoreUpsertSql } from './score-upsert';
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -110,6 +111,16 @@ const SEED_MODEL_PRICE: ModelPrice = {
 
 /** Production resolves this per agent from a versioned table; the seed has one. */
 const seedPriceFor: PriceLookup = () => SEED_MODEL_PRICE;
+
+/**
+ * `start`, moved back if the session would still be running (or not have begun) now. The
+ * seed plans by workday, so on the current day it would otherwise date sessions later
+ * today, and pages that end their window at "now" would disagree with those that do not.
+ */
+function startInPast(start: Date, durationMs: number): Date {
+  const latest = Date.now() - durationMs - faker.number.int({ max: 30, min: 1 }) * 60_000;
+  return start.getTime() > latest ? new Date(latest) : start;
+}
 
 function weightedDurationMs() {
   return faker.helpers.weightedArrayElement([
@@ -1079,10 +1090,11 @@ async function basicSeed() {
 
   for (let day = 29; day >= 0; day--) {
     for (let i = 0; i < 3; i++) {
-      const startedAt = new Date(
-        now - day * 86_400_000 - faker.number.int({ max: 8 * 3_600_000, min: 0 }),
-      );
       const durationMs = weightedDurationMs();
+      const startedAt = startInPast(
+        new Date(now - day * 86_400_000 - faker.number.int({ max: 8 * 3_600_000, min: 0 })),
+        durationMs,
+      );
       const endedAt = new Date(startedAt.getTime() + durationMs);
       const inputTokens = faker.number.int({ max: 50000, min: 1000 });
       const outputTokens = faker.number.int({ max: 10000, min: 500 });
@@ -1226,10 +1238,11 @@ async function basicSeed() {
   for (let day = 19; day >= 0; day--) {
     const dayCount = faker.number.int({ max: 2, min: 1 });
     for (let i = 0; i < dayCount; i++) {
-      const startedAt = new Date(
-        now - day * 86_400_000 - faker.number.int({ max: 6 * 3_600_000, min: 0 }),
-      );
       const durationMs = weightedDurationMs();
+      const startedAt = startInPast(
+        new Date(now - day * 86_400_000 - faker.number.int({ max: 6 * 3_600_000, min: 0 })),
+        durationMs,
+      );
       const endedAt = new Date(startedAt.getTime() + durationMs);
       const inputTokens = faker.number.int({ max: 60000, min: 1000 });
       const outputTokens = faker.number.int({ max: 12000, min: 500 });
@@ -1345,27 +1358,6 @@ async function basicSeed() {
         create: { linkSource: 'SESSION_START', prNumber: pr.number, repoId: repo.id, sessionId },
         update: {},
         where: { sessionId_repoId_prNumber: { prNumber: pr.number, repoId: repo.id, sessionId } },
-      });
-    }
-
-    if (pr.merged && mergedAt) {
-      await db.pRRollup.create({
-        data: {
-          contributingSessionIds: linkedSessions,
-          contributingUserIds: [user.id],
-          costPerLoc: faker.number.float({ fractionDigits: 6, max: 0.05, min: 0.001 }),
-          firstSessionAt: openedAt,
-          lastSessionAt: mergedAt,
-          prNumber: pr.number,
-          repoId: repo.id,
-          totalActiveSeconds: faker.number.int({ max: 7200, min: 600 }),
-          totalCostUsd: faker.number.float({ fractionDigits: 6, max: 2.0, min: 0.01 }),
-          totalInputTokens: BigInt(faker.number.int({ max: 50000, min: 5000 })),
-          totalOutputTokens: BigInt(faker.number.int({ max: 10000, min: 1000 })),
-          totalPermissionDenies: faker.number.int({ max: 5, min: 0 }),
-          totalToolCalls: faker.number.int({ max: 200, min: 20 }),
-          totalToolErrors: faker.number.int({ max: 10, min: 0 }),
-        },
       });
     }
   }
@@ -1850,10 +1842,11 @@ async function extensiveSeed() {
       for (let day = 29; day >= 0; day--) {
         const dayCount = faker.number.int({ max: 2, min: 1 });
         for (let i = 0; i < dayCount; i++) {
-          const startedAt = new Date(
-            now - day * 86_400_000 - faker.number.int({ max: 8 * 3_600_000, min: 0 }),
-          );
           const durationMs = weightedDurationMs();
+          const startedAt = startInPast(
+            new Date(now - day * 86_400_000 - faker.number.int({ max: 8 * 3_600_000, min: 0 })),
+            durationMs,
+          );
           const endedAt = new Date(startedAt.getTime() + durationMs);
           const inputTokens = faker.number.int({ max: 60000, min: 500 });
           const outputTokens = faker.number.int({ max: 12000, min: 200 });
@@ -2013,7 +2006,6 @@ async function extensiveSeed() {
         const ccVersion = faker.helpers.arrayElement(CC_VERSIONS);
 
         const workdayOffset = faker.number.int({ max: 10 * 3_600_000, min: 7 * 3_600_000 });
-        const startedAt = new Date(date.getTime() + workdayOffset + i * 3_600_000);
 
         let durationMs = weightedDurationMs();
         if (status === 'CRASHED') {
@@ -2026,6 +2018,10 @@ async function extensiveSeed() {
           durationMs = Math.round(durationMs * faker.number.float({ max: 0.8, min: 0.2 }));
         }
 
+        const startedAt = startInPast(
+          new Date(date.getTime() + workdayOffset + i * 3_600_000),
+          durationMs,
+        );
         const endedAt = new Date(startedAt.getTime() + durationMs);
         const inputTokens = faker.number.int({ max: 80000, min: 500 });
         const outputTokens = faker.number.int({ max: 15000, min: 200 });
@@ -2171,7 +2167,6 @@ async function extensiveSeed() {
       ['ci/build', 'ci/lint', 'ci/test', 'ci/typecheck'],
       { max: 4, min: 2 },
     );
-    let checkFailures = 0;
     for (const [ci, name] of checkNames.entries()) {
       // Merged PRs almost always ended green; open/closed ones fail more often.
       const conclusion = isMerged
@@ -2185,9 +2180,6 @@ async function extensiveSeed() {
             { value: 'failure', weight: 35 },
             { value: 'neutral', weight: 10 },
           ]);
-      if (conclusion === 'failure') {
-        checkFailures++;
-      }
       const checkStarted = new Date(
         openedAt.getTime() + faker.number.int({ max: 3600_000, min: 0 }),
       );
@@ -2245,25 +2237,6 @@ async function extensiveSeed() {
 
       if (isMerged && mergedAt) {
         const contrib = linkedSessions.slice(0, Math.min(3, linkedSessions.length));
-        await db.pRRollup.create({
-          data: {
-            checkFailuresCount: checkFailures,
-            contributingSessionIds: contrib,
-            contributingUserIds: authorUserId ? [authorUserId] : [],
-            costPerLoc: faker.number.float({ fractionDigits: 6, max: 0.08, min: 0.0005 }),
-            firstSessionAt: openedAt,
-            lastSessionAt: mergedAt,
-            prNumber: pr.number,
-            repoId,
-            totalActiveSeconds: faker.number.int({ max: 14400, min: 300 }),
-            totalCostUsd: faker.number.float({ fractionDigits: 4, max: 5.0, min: 0.05 }),
-            totalInputTokens: BigInt(faker.number.int({ max: 150000, min: 5000 })),
-            totalOutputTokens: BigInt(faker.number.int({ max: 30000, min: 1000 })),
-            totalPermissionDenies: faker.number.int({ max: 10, min: 0 }),
-            totalToolCalls: faker.number.int({ max: 500, min: 20 }),
-            totalToolErrors: faker.number.int({ max: 20, min: 0 }),
-          },
-        });
 
         // Commit → session provenance (default-branch push attribution, ROI query).
         for (const sessionId of contrib) {
@@ -2318,7 +2291,6 @@ async function extensiveSeed() {
         const status = faker.helpers.weightedArrayElement(SESSION_STATUSES);
         const ccVersion = faker.helpers.arrayElement(CC_VERSIONS);
         const workdayOffset = faker.number.int({ max: 10 * 3_600_000, min: 7 * 3_600_000 });
-        const startedAt = new Date(date.getTime() + workdayOffset + i * 3_600_000);
         let durationMs = weightedDurationMs();
         if (status === 'CRASHED') {
           durationMs = Math.round(durationMs * faker.number.float({ max: 0.5, min: 0.1 }));
@@ -2329,6 +2301,10 @@ async function extensiveSeed() {
         if (status === 'ABANDONED') {
           durationMs = Math.round(durationMs * faker.number.float({ max: 0.8, min: 0.2 }));
         }
+        const startedAt = startInPast(
+          new Date(date.getTime() + workdayOffset + i * 3_600_000),
+          durationMs,
+        );
         const endedAt = new Date(startedAt.getTime() + durationMs);
         const inputTokens = faker.number.int({ max: 80000, min: 500 });
         const outputTokens = faker.number.int({ max: 15000, min: 200 });
@@ -2595,10 +2571,10 @@ async function createRichSession(opts: {
   agentType?: AgentTypeLit;
   active?: boolean;
 }): Promise<string> {
-  const { userId, repoId, repoName, login, cwd, startedAt, durationMs, status, model, branches } =
-    opts;
+  const { userId, repoId, repoName, login, cwd, durationMs, status, model, branches } = opts;
   const agentType = opts.agentType ?? 'CLAUDE_CODE';
   const active = opts.active ?? false;
+  const startedAt = active ? opts.startedAt : startInPast(opts.startedAt, durationMs);
   const endedAt = active ? null : new Date(startedAt.getTime() + durationMs);
   const inputTokens = faker.number.int({ max: 80000, min: 500 });
   const outputTokens = faker.number.int({ max: 15000, min: 200 });
@@ -3345,18 +3321,17 @@ async function finalizeTelemetry() {
 
   await seedCompanionEvents();
 
-  // 2. Transcript pointers on a realistic fraction of sessions that lack one. The
-  //    showcase transcript is a real S3 upload; these are synthetic pointers so
-  //    the transcript-dependent COUNTs (secret-exposure denominator) are coherent.
-  //    (Their transcript *viewer* won't resolve in dev — the search/knowledge
-  //    surfaces read transcript_index, which is seeded separately.)
-  await db.$executeRawUnsafe(`
-    UPDATE sessions SET
-      transcript_s3_key = 'transcripts/seed/' || session_id::text || '.jsonl.zst',
-      transcript_uploaded_at = COALESCE(transcript_uploaded_at, ended_at, last_event_at),
-      transcript_redacted = true
-    WHERE transcript_s3_key IS NULL AND random() < 0.4
-  `);
+  // 2. What a merge computes from its sessions, by production's own code. After the
+  //    session counters, which it sums.
+  const mergedPrs = await db.pullRequest.findMany({
+    select: { prNumber: true, repoId: true },
+    where: { state: 'MERGED' },
+  });
+  for (const pr of mergedPrs) {
+    await computePRRollup(db, pr.repoId, pr.prNumber);
+  }
+  //    No transcript pointers are made up here: a session has a key only when its
+  //    transcript was uploaded, so a "not found" is a bug and not the seed.
 
   // 3. Redaction classes on ~30% of transcripted sessions — the secret-exposure
   //    signal /org/security groups by class. Each flagged session gets 1–2 classes.
@@ -3461,15 +3436,33 @@ async function seedCompanionEvents() {
   // Session counters describe the session's own events, as ingest derives them. The
   // literals the inserters used would contradict every per-tool view of the same data.
   await db.$executeRawUnsafe(`
-    UPDATE sessions s SET tool_call_count = c.calls, tool_error_count = c.errors
+    UPDATE sessions s SET
+      tool_call_count = c.calls, tool_error_count = c.errors,
+      permission_deny_count = c.denies, interrupt_count = c.interrupts,
+      user_message_count = c.prompts, notification_count = c.notifications,
+      permission_prompt_count = c.permission_prompts,
+      total_input_tokens = c.input_tokens, total_output_tokens = c.output_tokens,
+      total_cache_read = c.cache_read, total_cache_creation = c.cache_creation
     FROM (
       SELECT session_id,
-             COUNT(*) AS calls,
+             COUNT(*) FILTER (WHERE done) AS calls,
              COUNT(*) FILTER (
-               WHERE tool_exit_status <> 0 AND tool_was_denied IS DISTINCT FROM true
-             ) AS errors
-      FROM events
-      WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
+               WHERE done AND tool_exit_status <> 0 AND tool_was_denied IS DISTINCT FROM true
+             ) AS errors,
+             COUNT(*) FILTER (WHERE done AND tool_was_denied) AS denies,
+             COUNT(*) FILTER (WHERE done AND tool_was_interrupted) AS interrupts,
+             COUNT(*) FILTER (WHERE event_type = 'UserPromptSubmit') AS prompts,
+             COUNT(*) FILTER (WHERE event_type = 'Notification') AS notifications,
+             COUNT(*) FILTER (
+               WHERE event_type = 'Notification' AND notification_kind = 'permission'
+             ) AS permission_prompts,
+             COALESCE(SUM(input_tokens), 0) AS input_tokens,
+             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+             COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+             COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation
+      FROM (
+        SELECT *, event_type = 'PostToolUse' AND tool_name IS NOT NULL AS done FROM events
+      ) e
       GROUP BY session_id
     ) c
     WHERE s.session_id = c.session_id
