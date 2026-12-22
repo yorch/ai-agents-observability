@@ -16,6 +16,7 @@ export function makeTestDeps(): AppDeps {
       findMany: async () => [],
     } as unknown as AppDeps['db']['jiraIssue'],
     repo: {
+      findMany: async () => [],
       upsert: async () => ({ id: '00000000-0000-0000-0000-000000000099' }),
     } as unknown as AppDeps['db']['repo'],
     session: {

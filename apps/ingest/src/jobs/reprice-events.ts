@@ -8,7 +8,7 @@ import type { PriceTableRegistry } from '../lib/price-tables';
 import { type JobRunDb, withJobRun } from './job-run';
 
 export type RepriceDb = JobRunDb &
-  Pick<PrismaClient, 'sessionPRLink' | 'session' | 'pRRollup' | 'pullRequest'> & {
+  Pick<PrismaClient, 'pRCheckRun' | 'sessionPRLink' | 'session' | 'pRRollup' | 'pullRequest'> & {
     $executeRaw: PrismaClient['$executeRaw'];
     $executeRawUnsafe: PrismaClient['$executeRawUnsafe'];
   };

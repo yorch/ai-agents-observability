@@ -1,4 +1,4 @@
-import { type $Enums, Prisma } from '@ai-agents-observability/db';
+import { type $Enums, FAILING_CHECK_CONCLUSIONS, Prisma } from '@ai-agents-observability/db';
 import {
   ERROR_RATE_CRITICAL,
   ERROR_RATE_MIN_CALLS,
@@ -2845,19 +2845,20 @@ export type CheckHealthRow = {
 // agent-linked PRs. A check with a high failure rate across many PRs is either
 // guarding real quality issues or flaky — both worth a look.
 export async function getOrgCheckHealth(since: Date, limit = 10): Promise<CheckHealthRow[]> {
+  const failing = Prisma.join(FAILING_CHECK_CONCLUSIONS);
   const rows = await getPrisma().$queryRaw<
     { check_name: string; failure_rate: number | null; failures: bigint; total_runs: bigint }[]
   >(Prisma.sql`
     SELECT
       cr.name                                                                  AS check_name,
       COUNT(*)                                                                 AS total_runs,
-      COUNT(*) FILTER (WHERE cr.conclusion IN ('failure', 'action_required'))  AS failures,
-      COUNT(*) FILTER (WHERE cr.conclusion IN ('failure', 'action_required'))::float
+      COUNT(*) FILTER (WHERE cr.conclusion IN (${failing}))  AS failures,
+      COUNT(*) FILTER (WHERE cr.conclusion IN (${failing}))::float
         / NULLIF(COUNT(*), 0)                                                  AS failure_rate
     FROM pr_check_runs cr
     WHERE cr.completed_at >= ${since} AND cr.conclusion IS NOT NULL
     GROUP BY cr.name
-    HAVING COUNT(*) FILTER (WHERE cr.conclusion IN ('failure', 'action_required')) > 0
+    HAVING COUNT(*) FILTER (WHERE cr.conclusion IN (${failing})) > 0
     ORDER BY failures DESC, failure_rate DESC
     LIMIT ${limit}
   `);
