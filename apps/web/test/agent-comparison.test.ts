@@ -44,7 +44,7 @@ describe('getAgentTypeComparison', () => {
     ]);
 
     const { getAgentTypeComparison } = await import('../src/lib/org-queries.js');
-    const rows = await getAgentTypeComparison(new Date('2026-01-01'));
+    const rows = await getAgentTypeComparison(new Date('2026-01-01'), true);
 
     expect(rows).toHaveLength(1);
     const r = rows[0];
@@ -72,7 +72,7 @@ describe('getAgentTypeComparison', () => {
     ]);
 
     const { getAgentTypeComparison } = await import('../src/lib/org-queries.js');
-    const rows = await getAgentTypeComparison(new Date('2026-01-01'));
+    const rows = await getAgentTypeComparison(new Date('2026-01-01'), true);
 
     expect(rows[0]?.medianFriction).toBeNull();
     expect(rows[0]?.toolErrorRate).toBeNull();
@@ -100,7 +100,7 @@ describe('getAgentTypeComparison', () => {
     ]);
 
     const { getAgentTypeComparison } = await import('../src/lib/org-queries.js');
-    const rows = await getAgentTypeComparison(new Date('2026-01-01'));
+    const rows = await getAgentTypeComparison(new Date('2026-01-01'), true);
 
     expect(rows[0]?.totalCostUsd).toBeNull();
     expect(rows[0]?.avgCostUsd).toBeNull();
@@ -132,7 +132,7 @@ describe('getAgentTypeComparison', () => {
     ]);
 
     const { getAgentTypeComparison } = await import('../src/lib/org-queries.js');
-    const rows = await getAgentTypeComparison(new Date('2026-01-01'));
+    const rows = await getAgentTypeComparison(new Date('2026-01-01'), true);
 
     expect(rows[0]?.totalCostUsd).toBe(0);
     expect(rows[0]?.avgCostUsd).toBe(0);

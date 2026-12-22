@@ -1,10 +1,12 @@
 import { JiraLink } from '@/components/JiraLink';
+import { HiddenNote } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getJiraBase } from '@/lib/config';
 import { fmtDate, fmtPct, fmtUsd } from '@/lib/fmt';
 import { getDefectAttributions, getOutcomesByFrictionBand } from '@/lib/quality-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { PR_COST_NOTE } from '@/lib/small-groups';
 import type { BandOutcomeKey } from '@/lib/stats';
 import { compareBandsToBaseline, fmtPValue } from '@/lib/stats';
 import { daysAgo } from '@/lib/time';
@@ -30,14 +32,15 @@ export default async function OrgQualityPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
 
   const [bands, defects] = await Promise.all([
-    getOutcomesByFrictionBand(since),
+    getOutcomesByFrictionBand(since, canView),
     getDefectAttributions(since),
   ]);
   const jiraBase = getJiraBase();
@@ -64,11 +67,14 @@ export default async function OrgQualityPage({
         <h2 className="font-display text-sm font-semibold text-text">
           PR outcomes by session friction ({range}d)
         </h2>
+        <HiddenNote noun="band" rows={bands} />
         {totalPrs === 0 ? (
-          <CardEmpty>
-            No merged PRs with friction-scored contributing sessions in this period. Friction scores
-            are computed nightly by the compute-effectiveness job.
-          </CardEmpty>
+          bands.hidden ? null : (
+            <CardEmpty>
+              No merged PRs with friction-scored contributing sessions in this period. Friction
+              scores are computed nightly by the compute-effectiveness job.
+            </CardEmpty>
+          )
         ) : (
           <Table
             columns={[
@@ -132,7 +138,8 @@ export default async function OrgQualityPage({
               band; <span className="text-warn">*</span> marks p &lt; {SIGNIFICANCE_ALPHA}. Avg cost
               is not tested (no variance data).
             </>
-          )}
+          )}{' '}
+          {PR_COST_NOTE}
         </p>
       </Card>
 

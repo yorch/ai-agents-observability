@@ -9,6 +9,7 @@ import {
   getTopReposByPR,
 } from '@/lib/org-queries';
 import { requireOrgViewer } from '@/lib/roles';
+import { PR_COST_NOTE } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
 
@@ -256,8 +257,7 @@ export default async function OrgDeliveryPage({
       </Card>
 
       <p className="text-xs text-text-3 text-center pt-2">
-        PR cost reflects sessions from users who share metadata with the org. TTM = time from PR
-        open to merge.
+        {PR_COST_NOTE} TTM = time from PR open to merge.
       </p>
     </div>
   );

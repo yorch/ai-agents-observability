@@ -1,10 +1,10 @@
 import { ReportDigest } from '@/components/reports/ReportDigest';
+import { HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { getOrgReport } from '@/lib/reporting-queries';
-import { requireOrgViewer } from '@/lib/roles';
-import { getOrgCostDuration } from '@/lib/scatter-queries';
+import { orgViewIsHidden } from '@/lib/org-queries';
+import { getOrgReport, getOrgReportAnalytics } from '@/lib/reporting-queries';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { daysAgo } from '@/lib/time';
-import { getOrgActivityHeatmap, getOrgConcurrency, getOrgTrends } from '@/lib/trend-queries';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,21 +20,22 @@ export default async function OrgReportPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Report" />;
+  }
   const until = new Date();
-  const options = { timezone: 'UTC', until };
 
-  const [report, trends, scatter, concurrency, heatmap] = await Promise.all([
-    getOrgReport(range),
-    getOrgTrends(since, options),
-    getOrgCostDuration(since, options),
-    getOrgConcurrency(since, options),
-    getOrgActivityHeatmap(since, until, 'UTC', undefined),
+  const [report, { concurrency, heatmap, notes, scatter, trends }] = await Promise.all([
+    getOrgReport(range, canView),
+    getOrgReportAnalytics(range, canView),
   ]);
+  report.notes.push(...notes);
   report.analytics = {
     concurrency: concurrency.map((p) => ({ ...p, day: p.day.toISOString().slice(0, 10) })),
     heatmap,
@@ -62,7 +63,7 @@ export default async function OrgReportPage({
         scatter={scatter}
         concurrency={concurrency}
         heatmap={heatmap}
-        drilldownHref={`/org/search?from=${report.period.start}&to=${report.period.end}`}
+        drilldownHref={`/org/search?from=${since.toISOString()}&to=${until.toISOString()}`}
         aggregateScatter
       />
     </div>

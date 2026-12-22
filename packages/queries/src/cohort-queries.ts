@@ -1,5 +1,6 @@
 import { Prisma } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
+import { MIN_GROUP_USERS } from './small-groups';
 
 export type WeeklyShapeBucket = { shapeCounts: Record<string, number>; weekStart: string };
 
@@ -39,11 +40,10 @@ export async function getUserShapeTrend(userId: string, since: Date): Promise<We
 }
 
 /**
- * Small-group suppression: a cohort needs this many distinct devs and scored sessions before
- * its median is returned, so one new hire's friction score is never re-identifiable. It is
+ * Small-group suppression: a cohort needs `MIN_GROUP_USERS` developers and this many scored
+ * sessions before its median is returned, so one new hire's friction score is never re-identifiable. It is
  * applied here, not in a component, because the web page is not the only reader (MCP).
  */
-export const MIN_COHORT_USERS = 3;
 export const MIN_COHORT_SCORED_SESSIONS = 5;
 
 export type CohortFrictionRow = {
@@ -59,7 +59,7 @@ export type CohortFrictionRow = {
  * Cohort = month of the user's earliest session ever (tenure proxy; no HR data),
  * so the answer to "do newer cohorts ramp to the same effectiveness as veterans?"
  * doesn't depend on the trailing window also containing that user's first session.
- * Small cohorts are left out (`MIN_COHORT_USERS`, `MIN_COHORT_SCORED_SESSIONS`).
+ * Small cohorts are left out (`MIN_GROUP_USERS`, `MIN_COHORT_SCORED_SESSIONS`).
  */
 export async function getOrgCohortFriction(since: Date): Promise<CohortFrictionRow[]> {
   const rows = await getPrisma().$queryRaw<
@@ -96,7 +96,7 @@ export async function getOrgCohortFriction(since: Date): Promise<CohortFrictionR
     const userCount = Number(r.user_count);
     if (
       r.median_friction === null ||
-      userCount < MIN_COHORT_USERS ||
+      userCount < MIN_GROUP_USERS ||
       scoredSessions < MIN_COHORT_SCORED_SESSIONS
     ) {
       return [];

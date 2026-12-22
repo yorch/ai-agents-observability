@@ -180,11 +180,11 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     expect(mine).toMatchObject([expected]);
     const forTeam = await team.getTeamMcpDetails(users, since);
     expect(forTeam.filter((r) => r.mcpServer === SERVER)).toMatchObject([expected]);
-    const forOrg = await org.getMcpServerDetails(since);
+    const forOrg = await org.getMcpServerDetails(since, true);
     expect(forOrg.filter((r) => r.mcpServer === SERVER)).toMatchObject([expected]);
-    const usage = await org.getMcpServerUsage(since);
+    const usage = await org.getMcpServerUsage(since, true);
     expect(usage.filter((r) => r.mcpServer === SERVER)).toMatchObject([{ callCount: 4 }]);
-    const egress = await security.getEgressServers(since);
+    const egress = await security.getEgressServers(since, true);
     expect(egress.find((r) => r.server === SERVER)).toMatchObject({ totalCalls: 4 });
     const split = await quality.getMcpFailureSplit(users, since);
     expect(split).toMatchObject([{ calls: 4, knownCalls: 2, toolErrors: 0, unavailable: 1 }]);
@@ -201,13 +201,13 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const slash = await insights.getSlashCommands(USER, since);
     expect(slash.find((r) => r.command === COMMAND)).toMatchObject({ useCount: 1 });
     for (const rows of [
-      await org.getSkillUsage(since),
+      await org.getSkillUsage(since, true),
       await team.getTeamSkillUsage(users, since),
     ]) {
       expect(rows.find((r) => r.name === SKILL)).toMatchObject({ callCount: 1 });
       expect(rows.find((r) => r.name === COMMAND)).toMatchObject({ callCount: 1 });
     }
-    const matrix = await org.getTeamSkillMatrix(since);
+    const matrix = await org.getTeamSkillMatrix(since, true);
     expect(matrix.find((r) => r.name === SKILL)).toMatchObject({ callCount: 1 });
     expect(await sessions.getSessionSkills(USER, CLAUDE)).toMatchObject([
       { skillName: SKILL, useCount: 1 },
@@ -220,7 +220,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const mine = await insights.getSubagentUsage(USER, since);
     expect(mine).toMatchObject([{ subagentType: AGENT, useCount: 1 }]);
     for (const rows of [
-      await org.getOrgSubagentStats(since),
+      await org.getOrgSubagentStats(since, true),
       await team.getTeamSubagentStats(users, since),
     ]) {
       expect(rows.find((r) => r.subagentType === AGENT)).toMatchObject({ spawnCount: 1 });
@@ -240,10 +240,16 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     expect(tools.reduce((n, r) => n + r.callCount, 0)).toBe(6);
     const visuals = await sessions.getSessionVisuals(USER, CLAUDE);
     expect(visuals).toMatchObject([{ subagentCalls: 1, toolCalls: 6, toolErrors: 1 }]);
+    const [turn] = visuals;
+    // Ended calls plus the ones nobody reported on: a call without a result is no success.
+    const ended = await sessions.getSessionToolBreakdown(USER, CLAUDE);
+    const known = ended.tools.reduce((n, r) => n + r.knownCount, 0);
+    expect(turn?.toolUnknown).toBe(6 - known - (turn?.toolDenies ?? 0));
+    expect(turn?.toolUnknown).toBeGreaterThan(0);
     const categories = await team.getTeamToolCategoryBreakdown(users, since);
     // The tools surfaces leave subagent spawns to their own table.
     expect(categories.reduce((n, r) => n + r.callCount, 0)).toBe(6);
-    const orgTools = await org.getToolStats(since, 10_000);
+    const orgTools = await org.getToolStats(since, true, 10_000);
     expect(orgTools.find((r) => r.toolName === CODEX_TOOL)).toMatchObject({ callCount: 1 });
   });
 
@@ -311,7 +317,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const window = { until: at(45) };
     const points = await getTeamConcurrency(users, at(30), window);
     expect(points.at(-1)).toMatchObject({ peakConcurrent: 2, sessionCount: 2 });
-    const orgPoints = await getOrgConcurrency(at(30), window);
+    const orgPoints = await getOrgConcurrency(at(30), true, window);
     expect(orgPoints.at(-1)?.sessionCount).toBeGreaterThanOrEqual(2);
     // A window that ended before now stops there.
     const past = { until: new Date(since.getTime() + 60_000) };

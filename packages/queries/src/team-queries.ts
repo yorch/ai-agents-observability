@@ -7,6 +7,7 @@ import {
 } from '@ai-agents-observability/db';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import { getPrisma } from './db';
+import { getModelUsage } from './model-usage';
 import type {
   CategoryStatRow,
   DailySkillVolumeRow,
@@ -57,7 +58,8 @@ export type RosterMember = {
 async function activeTeamMemberIds(teamId: string): Promise<string[]> {
   const rows = await getPrisma().teamMember.findMany({
     select: { userId: true },
-    where: { leftAt: null, teamId },
+    // Someone who left the company does not count as a member, here or on the org pages.
+    where: { leftAt: null, teamId, user: { deactivatedAt: null } },
   });
   return rows.map((r) => r.userId);
 }
@@ -140,8 +142,8 @@ async function getTeamSummaryWindow(
     >(Prisma.sql`
       SELECT
         COALESCE(EXTRACT(EPOCH FROM SUM(ended_at - started_at)), 0) AS total_seconds,
-        COALESCE(SUM(total_cache_read), 0)                          AS cache_read,
-        COALESCE(SUM(total_input_tokens), 0)                        AS input_tokens
+        COALESCE(SUM(total_cache_read), 0)::bigint                          AS cache_read,
+        COALESCE(SUM(total_input_tokens), 0)::bigint                        AS input_tokens
       FROM interactive_sessions
       WHERE user_id IN (${uuids})
         AND started_at >= ${since}
@@ -159,8 +161,8 @@ async function getTeamSummaryWindow(
       -- Distinct members with at least one interactive session in the window:
       -- the same definition the adoption page and the delta use.
       COUNT(DISTINCT user_id)               AS active_users,
-      COALESCE(SUM(total_cache_read), 0)    AS cache_read,
-      COALESCE(SUM(total_input_tokens), 0)  AS input_tokens
+      COALESCE(SUM(total_cache_read), 0)::bigint    AS cache_read,
+      COALESCE(SUM(total_input_tokens), 0)::bigint  AS input_tokens
     FROM interactive_sessions
     WHERE user_id IN (${uuids})
       AND started_at >= ${since}
@@ -211,46 +213,13 @@ export async function getTeamModelMix(since: Date, visibleIds: string[]): Promis
   if (visibleIds.length === 0) {
     return [];
   }
-
-  const prisma = getPrisma();
-  const uuids = toUuidList(visibleIds);
-
-  const [sessionRows, turnsRows] = await Promise.all([
-    prisma.$queryRaw<{ cost_usd: string; primary_model: string | null; session_count: bigint }[]>(
-      Prisma.sql`
-        SELECT
-          primary_model,
-          COUNT(*)                          AS session_count,
-          COALESCE(SUM(total_cost_usd), 0) AS cost_usd
-        FROM interactive_sessions
-        WHERE user_id IN (${uuids})
-          AND started_at >= ${since}
-        GROUP BY primary_model
-      `,
-    ),
-    prisma.$queryRaw<{ model: string; turns: bigint }[]>(Prisma.sql`
-      SELECT model, COUNT(*) AS turns
-      FROM interactive_events
-      WHERE user_id IN (${uuids})
-        AND ts >= ${since}
-        AND model IS NOT NULL
-      GROUP BY model
-    `),
-  ]);
-
-  const turnsMap = new Map(turnsRows.map((r) => [r.model, Number(r.turns)]));
-
-  return sessionRows
-    .map((r) => {
-      const model = r.primary_model ?? 'unknown';
-      return {
-        costUsd: Number(r.cost_usd),
-        model,
-        sessionCount: Number(r.session_count),
-        turns: turnsMap.get(model) ?? 0,
-      };
-    })
-    .sort((a, b) => b.turns - a.turns);
+  const rows = await getModelUsage(Prisma.sql`s.user_id = ANY(${visibleIds}::uuid[])`, since);
+  return rows.map(({ costUsd, model, sessionCount, turns }) => ({
+    costUsd,
+    model,
+    sessionCount,
+    turns,
+  }));
 }
 
 /**
@@ -377,7 +346,7 @@ export async function getTeamRoster(teamId: string, since: Date): Promise<Roster
       user: { include: { visibilityPolicy: true } },
     },
     orderBy: [{ user: { displayName: 'asc' } }, { user: { githubLogin: 'asc' } }],
-    where: { leftAt: null, teamId },
+    where: { leftAt: null, teamId, user: { deactivatedAt: null } },
   });
 
   const visibleIds: string[] = [];

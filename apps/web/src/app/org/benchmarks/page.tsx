@@ -1,9 +1,10 @@
 import { TriangleDownIcon, TriangleUpIcon } from '@/components/icons';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { fmtFriction, fmtUsdSession } from '@/lib/fmt';
-import { getTeamBenchmarks } from '@/lib/org-queries';
-import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
+import { getTeamBenchmarks, orgViewIsHidden } from '@/lib/org-queries';
+import { canViewIndividuals, isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
@@ -66,7 +67,11 @@ export default async function OrgBenchmarksPage({
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const weeks = Math.round(range / 7);
   const since = daysAgo(range);
-  const { teams, medians } = await getTeamBenchmarks(since, weeks);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Benchmarks" />;
+  }
+  const { teams, medians } = await getTeamBenchmarks(since, canView, weeks);
 
   return (
     <div className="space-y-6">
@@ -111,11 +116,14 @@ export default async function OrgBenchmarksPage({
       </Card>
 
       {/* Benchmark table */}
+      <HiddenNote noun="team" rows={teams} />
       {teams.length === 0 ? (
-        <EmptyState>
-          No team benchmarks recorded yet. Teams need ≥5 sessions from org-sharing users in the last{' '}
-          {weeks} weeks to appear here.
-        </EmptyState>
+        teams.hidden ? null : (
+          <EmptyState>
+            No team benchmarks recorded yet. Teams need ≥5 sessions from org-sharing users in the
+            last {weeks} weeks to appear here.
+          </EmptyState>
+        )
       ) : (
         <Card title="Team comparison" contentClassName="space-y-3">
           <Table

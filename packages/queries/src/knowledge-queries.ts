@@ -1,6 +1,7 @@
 import { Prisma } from '@ai-agents-observability/db';
 
 import { getPrisma } from './db';
+import { MIN_GROUP_USERS } from './small-groups';
 
 // Aggregate transcript topic clustering (Tier 2 — knowledge-gap detection).
 //
@@ -78,16 +79,15 @@ export const KNOWLEDGE_TOPICS: KnowledgeTopic[] = [
   },
 ];
 
-/** Small-n suppression shared with prompt-queries.ts: distinct sessions and developers. */
+/** Small-n suppression shared with prompt-queries.ts, on top of `MIN_GROUP_USERS`. */
 export const MIN_CLUSTER_SESSIONS = 3;
-export const MIN_CLUSTER_USERS = 2;
 
 /** Rows that clear the small-n thresholds, plus how many non-empty ones were held back. */
 export function suppressSmallClusters<T extends { sessionCount: number; userCount: number }>(
   rows: T[],
 ): { suppressed: number; visible: T[] } {
   const visible = rows.filter(
-    (r) => r.sessionCount >= MIN_CLUSTER_SESSIONS && r.userCount >= MIN_CLUSTER_USERS,
+    (r) => r.sessionCount >= MIN_CLUSTER_SESSIONS && r.userCount >= MIN_GROUP_USERS,
   );
   const touched = rows.filter((r) => r.sessionCount > 0).length;
   return { suppressed: touched - visible.length, visible };

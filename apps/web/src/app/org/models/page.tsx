@@ -4,6 +4,7 @@ import {
   resolveModelTier,
 } from '@ai-agents-observability/schemas';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
 import { RoutingByTeam } from '@/components/team-org/RoutingByTeam';
@@ -19,6 +20,7 @@ import {
   getOrgModelDetail,
   getOrgModelRoutingBreakdown,
   getRoutingSpendByTeam,
+  orgViewIsHidden,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
 import { getGuardMetrics, getRoutingActuals } from '@/lib/projection-queries';
@@ -28,7 +30,7 @@ import {
   recordProjections,
   startOfUtcDay,
 } from '@/lib/projections';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { computeRoutingRecommendations, type RoutingRecommendation } from '@/lib/routing-queries';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
@@ -84,16 +86,20 @@ export default async function OrgModelsPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Models" />;
+  }
   const visibleIds = await orgVisibleUserIds(since);
   const [models, cacheSavings, routing, coverage] = await Promise.all([
-    getOrgModelDetail(since),
+    getOrgModelDetail(since, canView),
     getOrgCacheSavings(since),
-    getOrgModelRoutingBreakdown(since),
+    getOrgModelRoutingBreakdown(since, canView),
     // Every dollar in the routing half of this page is a P14-005
     // redistribution, and a redistribution needs the per-turn linkage the agent
     // adapter reports. Where that is missing the figures are absent rather than
@@ -108,7 +114,7 @@ export default async function OrgModelsPage({
   // Sequenced after the breakdown rather than folded into the Promise.all above
   // because both consumers need the agent list it returns.
   const policies = await getModelPolicies(routing.map((r) => r.agentType));
-  const routingByTeam = await getRoutingSpendByTeam(since, policies);
+  const routingByTeam = await getRoutingSpendByTeam(since, policies, canView);
 
   // C4: Build the agent → model list for the routing simulator. Source models
   // are those with actual retrieval-category spend in the window (from the
@@ -210,10 +216,8 @@ export default async function OrgModelsPage({
     })),
   );
   const routingClaims: RegisteredRoutingClaim[] = claimGroups
-    .map(({ model, recs }, i) => ({
-      // recordProjections preserves input order, so index alignment is safe; the
-      // find is a belt-and-braces guard against that changing silently.
-      projection: projections.find((p) => p.segment === model) ?? projections[i],
+    .map(({ model, recs }) => ({
+      projection: projections.find((p) => p.segment === model),
       recommendations: recs,
     }))
     .filter((c): c is RegisteredRoutingClaim => c.projection !== undefined);
@@ -261,8 +265,12 @@ export default async function OrgModelsPage({
         <Stat label="Active models" value={models.length > 0 ? models.length.toString() : '—'} />
       </div>
 
+      <HiddenNote noun="model" rows={models} />
+      <HiddenNote noun="model" rows={routing} />
       {models.length === 0 ? (
-        <EmptyState>No model usage recorded in the last {range} days.</EmptyState>
+        models.hidden ? null : (
+          <EmptyState>No model usage recorded in the last {range} days.</EmptyState>
+        )
       ) : (
         <>
           {/* Routing recommendations */}
@@ -286,6 +294,7 @@ export default async function OrgModelsPage({
 
           {/* Routing accountability by team */}
           <RoutingByTeam rows={routingByTeam} />
+          <HiddenNote noun="team" rows={routingByTeam} />
 
           {/* Model breakdown table */}
           <div className="space-y-3">

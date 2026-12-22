@@ -1,3 +1,4 @@
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtDayShort, fmtUsd } from '@/lib/fmt';
@@ -6,8 +7,9 @@ import {
   getAdoptionByTeam,
   getOrgSummary,
   getSessionFrequencyDistribution,
+  orgViewIsHidden,
 } from '@/lib/org-queries';
-import { isOrgAdmin, requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, isOrgAdmin, requireOrgViewer } from '@/lib/roles';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
@@ -23,16 +25,20 @@ export default async function OrgAdoptionPage({
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Adoption" />;
+  }
 
   const [summary, weeklyTrend, adoptionByTeam, frequencyDist] = await Promise.all([
     getOrgSummary(since),
     getActiveUsersTrend(since, 'week'),
-    getAdoptionByTeam(since),
-    getSessionFrequencyDistribution(since),
+    getAdoptionByTeam(since, canView),
+    getSessionFrequencyDistribution(since, canView),
   ]);
 
-  const maxFreq = Math.max(...frequencyDist.map((b) => b.userCount), 1);
-  const totalUsersInDist = frequencyDist.reduce((s, b) => s + b.userCount, 0);
+  const maxFreq = Math.max(...frequencyDist.map((b) => b.userCount ?? 0), 1);
+  const totalUsersInDist = frequencyDist.reduce((s, b) => s + (b.userCount ?? 0), 0);
 
   return (
     <div className="space-y-6">
@@ -89,14 +95,17 @@ export default async function OrgAdoptionPage({
           ) : (
             <div className="space-y-2 pt-1">
               {frequencyDist.map((b) => {
-                const pct = totalUsersInDist > 0 ? (b.userCount / totalUsersInDist) * 100 : 0;
-                const barWidth = maxFreq > 0 ? (b.userCount / maxFreq) * 100 : 0;
+                const users = b.userCount;
+                const pct = totalUsersInDist > 0 ? ((users ?? 0) / totalUsersInDist) * 100 : 0;
+                const barWidth = ((users ?? 0) / maxFreq) * 100;
                 return (
                   <div key={b.bucket} className="space-y-1">
                     <div className="flex justify-between text-xs">
                       <span className="text-text-2">{b.bucket}</span>
                       <span className="text-text-2">
-                        {b.userCount} {b.userCount === 1 ? 'user' : 'users'} · {pct.toFixed(0)}%
+                        {users === null
+                          ? 'hidden to protect individuals'
+                          : `${users} ${users === 1 ? 'user' : 'users'} · ${pct.toFixed(0)}%`}
                       </span>
                     </div>
                     <div className="h-2 rounded-full bg-surface-2">
@@ -120,8 +129,11 @@ export default async function OrgAdoptionPage({
           <p className="text-xs text-text-3">
             Active members / total team members with sessions in the window.
           </p>
+          <HiddenNote noun="team" rows={adoptionByTeam} />
           {adoptionByTeam.length === 0 ? (
-            <CardEmpty>No team activity in this period.</CardEmpty>
+            adoptionByTeam.hidden ? null : (
+              <CardEmpty>No team activity in this period.</CardEmpty>
+            )
           ) : (
             <Table
               columns={[

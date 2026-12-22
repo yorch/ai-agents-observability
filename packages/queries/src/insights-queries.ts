@@ -623,9 +623,11 @@ export async function getUserCacheSummary(
 ): Promise<UserCacheSummaryRow> {
   const rows = await getPrisma().$queryRaw<UserCacheSummaryRawRow[]>(Prisma.sql`
     SELECT
-      COUNT(*)                              AS session_count,
-      COALESCE(SUM(total_input_tokens), 0)  AS total_input_tokens,
-      COALESCE(SUM(total_cache_read), 0)    AS total_cache_read
+      COUNT(*)                                      AS session_count,
+      -- SUM(bigint) is numeric, which arrives as a Decimal: adding two of those joins
+      -- their digits.
+      COALESCE(SUM(total_input_tokens), 0)::bigint  AS total_input_tokens,
+      COALESCE(SUM(total_cache_read), 0)::bigint    AS total_cache_read
     FROM interactive_sessions
     WHERE user_id = ${userId}::uuid
       AND started_at >= ${since}

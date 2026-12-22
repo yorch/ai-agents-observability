@@ -1,5 +1,6 @@
 import { Prisma, toolCallsSql } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
+import { getModelUsage } from './model-usage';
 import { labelToolRows } from './tool-usage';
 
 export type UsageSummary = {
@@ -104,54 +105,15 @@ export async function getTopTools(userId: string, since: Date, limit = 5): Promi
 }
 
 export async function getModelMix(userId: string, since: Date): Promise<ModelMix[]> {
-  const prisma = getPrisma();
-
-  const [sessionRows, turnsRows] = await Promise.all([
-    prisma.$queryRaw<
-      {
-        cost_usd: string;
-        input_tokens: bigint;
-        output_tokens: bigint;
-        primary_model: string | null;
-        session_count: bigint;
-      }[]
-    >(Prisma.sql`
-      SELECT
-        primary_model,
-        COUNT(*)                              AS session_count,
-        COALESCE(SUM(total_cost_usd), 0)      AS cost_usd,
-        COALESCE(SUM(total_input_tokens), 0)  AS input_tokens,
-        COALESCE(SUM(total_output_tokens), 0) AS output_tokens
-      FROM interactive_sessions
-      WHERE user_id = ${userId}::uuid
-        AND started_at >= ${since}
-      GROUP BY primary_model
-    `),
-    prisma.$queryRaw<{ model: string; turns: bigint }[]>(Prisma.sql`
-      SELECT model, COUNT(*) AS turns
-      FROM interactive_events
-      WHERE user_id = ${userId}::uuid
-        AND ts >= ${since}
-        AND model IS NOT NULL
-      GROUP BY model
-    `),
-  ]);
-
-  const turnsMap = new Map(turnsRows.map((r) => [r.model, Number(r.turns)]));
-
-  return sessionRows
-    .map((r) => {
-      const model = r.primary_model ?? 'unknown';
-      return {
-        costUsd: Number(r.cost_usd),
-        inputTokens: r.input_tokens,
-        model,
-        outputTokens: r.output_tokens,
-        sessionCount: Number(r.session_count),
-        turns: turnsMap.get(model) ?? 0,
-      };
-    })
-    .sort((a, b) => b.turns - a.turns);
+  const rows = await getModelUsage(Prisma.sql`s.user_id = ${userId}::uuid`, since);
+  return rows.map((r) => ({
+    costUsd: r.costUsd,
+    inputTokens: BigInt(r.inputTokens),
+    model: r.model,
+    outputTokens: BigInt(r.outputTokens),
+    sessionCount: r.sessionCount,
+    turns: r.turns,
+  }));
 }
 
 export type AuditRow = {

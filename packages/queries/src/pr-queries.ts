@@ -10,6 +10,8 @@ export type PRListItem = {
   state: string;
   openedAt: Date | null;
   mergedAt: Date | null;
+  /** Rolled up at merge. Without a rollup the counts and cost are 0, not a measurement. */
+  hasRollup: boolean;
   sessionCount: number;
   contributorCount: number;
   totalCostUsd: number;
@@ -78,6 +80,7 @@ export async function getUserPRs(
       checkFailuresCount: rollup?.checkFailuresCount ?? 0,
       contributorCount: rollup?.contributingUserIds.length ?? 0,
       costPerLoc: rollup?.costPerLoc != null ? Number(rollup.costPerLoc) : null,
+      hasRollup: rollup !== null,
       jiraKey: pr.jiraKey,
       mergedAt: pr.mergedAt,
       openedAt: pr.openedAt,
@@ -129,6 +132,7 @@ export async function getPRDetail(
     costPerLoc: pr.rollup?.costPerLoc != null ? Number(pr.rollup.costPerLoc) : null,
     filesChanged: pr.filesChanged,
     firstSessionAt: pr.rollup?.firstSessionAt ?? null,
+    hasRollup: pr.rollup !== null,
     headBranch: pr.headBranch,
     jiraKey: pr.jiraKey,
     lastSessionAt: pr.rollup?.lastSessionAt ?? null,

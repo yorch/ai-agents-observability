@@ -1,5 +1,6 @@
 import { Prisma } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
+import { MIN_GROUP_USERS } from './small-groups';
 
 export type CostDurationPoint = {
   costUsd: number;
@@ -11,7 +12,7 @@ export type CostDurationPoint = {
   durationStepSeconds?: number;
 };
 
-export type RawPoint = { cost_usd: string | number; duration_seconds: number };
+export type RawPoint = { cost_usd: string | number; duration_seconds: number; user_id?: string };
 export type ScatterOptions = { until?: Date | undefined; repo?: string | undefined };
 
 function repoFilter(alias: string, repo?: string) {
@@ -79,7 +80,7 @@ export const DURATION_STEP_FLOOR_S = 300;
 /** Points plus the number of sessions withheld by small-bucket suppression. */
 export type ScatterPoints = CostDurationPoint[] & { suppressedSessions?: number };
 
-export function mapRows(rows: RawPoint[], aggregate: boolean): ScatterPoints {
+export function mapRows(rows: RawPoint[], aggregate: boolean, minUsers = 1): ScatterPoints {
   const costStep = aggregate
     ? bucketStep(
         rows.map((r) => Number(r.cost_usd)),
@@ -90,6 +91,7 @@ export function mapRows(rows: RawPoint[], aggregate: boolean): ScatterPoints {
     ? durationBucketStep(rows.map((r) => Number(r.duration_seconds)))
     : 0;
   const grouped = new Map<string, CostDurationPoint>();
+  const users = new Map<CostDurationPoint, Set<string | undefined>>();
   for (const row of rows) {
     const rawDuration = Number(row.duration_seconds);
     const durationSeconds = aggregate ? bucket(rawDuration, durationStep) : rawDuration;
@@ -101,13 +103,16 @@ export function mapRows(rows: RawPoint[], aggregate: boolean): ScatterPoints {
     const point = grouped.get(key);
     if (point) {
       point.sessionCount += 1;
+      users.get(point)?.add(row.user_id);
     } else {
-      grouped.set(key, {
+      const added = {
         costUsd,
         durationSeconds,
         sessionCount: 1,
         ...(aggregate ? { costStepUsd: costStep, durationStepSeconds: durationStep } : {}),
-      });
+      };
+      grouped.set(key, added);
+      users.set(added, new Set([row.user_id]));
     }
   }
   let points = [...grouped.values()];
@@ -116,7 +121,7 @@ export function mapRows(rows: RawPoint[], aggregate: boolean): ScatterPoints {
     // Small-n suppression: a bucket of one or two sessions is an individual's
     // cost and duration to within a bucket width, which team/org views must not show.
     points = points.filter((p) => {
-      if (p.sessionCount >= MIN_BUCKET_SESSIONS) {
+      if (p.sessionCount >= MIN_BUCKET_SESSIONS && (users.get(p)?.size ?? 0) >= minUsers) {
         return true;
       }
       suppressed += p.sessionCount;
@@ -175,10 +180,11 @@ export async function getTeamCostDuration(
 
 export async function getOrgCostDuration(
   since: Date,
+  canViewIndividuals: boolean,
   options: ScatterOptions = {},
 ): Promise<ScatterPoints> {
   const rows = await getPrisma().$queryRaw<RawPoint[]>(Prisma.sql`
-    SELECT s.total_cost_usd AS cost_usd,
+    SELECT s.total_cost_usd AS cost_usd, s.user_id::text AS user_id,
            EXTRACT(EPOCH FROM (s.ended_at - s.started_at)) AS duration_seconds
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
@@ -189,5 +195,5 @@ export async function getOrgCostDuration(
       ${repoFilter('s', options.repo)}
     LIMIT 10000
   `);
-  return mapRows(rows, true);
+  return mapRows(rows, true, canViewIndividuals ? 1 : MIN_GROUP_USERS);
 }

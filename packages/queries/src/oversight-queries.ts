@@ -5,6 +5,7 @@ import {
   type PermissionMode,
 } from '@ai-agents-observability/schemas';
 import { getPrisma } from './db';
+import { type Held, holdBack } from './small-groups';
 
 // Human-in-the-loop "Oversight & Autonomy" summary (R4/R5). Built from the
 // session-level signals captured in R1–R3: autonomy mode mix, approval friction,
@@ -18,7 +19,7 @@ export type OversightSummary = {
   denyRate: number;
   interruptCount: number;
   lowOversightShare: number;
-  modeMix: ModeMixEntry[];
+  modeMix: Held<ModeMixEntry>;
   notificationCount: number;
   permissionDenyCount: number;
   permissionPromptCount: number;
@@ -130,12 +131,28 @@ export function getTeamOversight(userIds: string[], since: Date): Promise<Oversi
  * with the org contribute (conservative default true when no policy row exists),
  * matching the alert engine and org dashboards.
  */
-export function getOrgOversight(since: Date): Promise<OversightSummary> {
-  return oversightForWhere({
+export async function getOrgOversight(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<OversightSummary> {
+  const where: Prisma.SessionWhereInput = {
+    runKind: 'INTERACTIVE',
     startedAt: { gte: since },
     user: {
       deactivatedAt: null,
       OR: [{ visibilityPolicy: { shareMetadataWithOrg: true } }, { visibilityPolicy: null }],
     },
+  };
+  const [summary, byUser] = await Promise.all([
+    oversightForWhere(where),
+    getPrisma().session.groupBy({ by: ['mode', 'userId'], where }),
+  ]);
+  const mix = summary.modeMix.map((m) => ({
+    ...m,
+    user_ids: byUser.filter((g) => g.mode === m.mode).map((g) => g.userId),
+  }));
+  const modeMix = holdBack(mix, canViewIndividuals, ({ count, mode }) => ({ count, mode }), {
+    name: (m) => m.mode,
   });
+  return { ...summary, modeMix };
 }

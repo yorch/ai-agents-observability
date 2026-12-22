@@ -9,6 +9,7 @@ import { getTeamOversight } from '@ai-agents-observability/queries/oversight-que
 import { getTeamReport } from '@ai-agents-observability/queries/reporting-queries';
 import { computeRoutingRecommendations } from '@ai-agents-observability/queries/routing-queries';
 import { getTeamCostDuration } from '@ai-agents-observability/queries/scatter-queries';
+import { PR_COST_NOTE } from '@ai-agents-observability/queries/small-groups';
 import {
   getTeamMcpDetails,
   getTeamModelMix,
@@ -141,7 +142,11 @@ export const teamGetMetricsTool = defineTool(
         const rows = await getTeamPrRollups(since, visibleIds);
         return toPanel(
           'prs',
-          rows.map(({ authorGithubLogin: _author, ...rest }) => rest),
+          rows.map(({ authorGithubLogin: _author, sessionCount, ...rest }) => ({
+            ...rest,
+            visibleSessionCount: sessionCount,
+          })),
+          PR_COST_NOTE,
         );
       }
       case 'routing':

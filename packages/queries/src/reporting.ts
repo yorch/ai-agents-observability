@@ -6,7 +6,8 @@
 export type ReportMetric = {
   current: number;
   label: string;
-  prior: number;
+  /** Null: hidden to protect individuals (an org viewer, one or two developers). */
+  prior: number | null;
   unit: 'count' | 'hours' | 'percent' | 'usd';
 };
 
@@ -75,6 +76,9 @@ function formatValue(value: number, unit: ReportMetric['unit']): string {
 }
 
 export function formatReportDelta(metric: ReportMetric): string {
+  if (metric.prior === null) {
+    return '';
+  }
   const delta = reportDelta(metric.current, metric.prior);
   if (delta.absolute === 0) {
     return 'no change';
@@ -87,6 +91,9 @@ export function formatReportDelta(metric: ReportMetric): string {
   }
   return `${amount} (${delta.relative >= 0 ? '+' : ''}${(delta.relative * 100).toFixed(0)}%)`;
 }
+
+const formatPrior = (metric: ReportMetric) =>
+  metric.prior === null ? 'hidden' : formatValue(metric.prior, metric.unit);
 
 function table(rows: string[][]): string {
   return rows
@@ -109,7 +116,7 @@ export function reportMarkdown(report: ReportDigest): string {
       ...report.metrics.map((metric) => [
         metric.label,
         formatValue(metric.current, metric.unit),
-        formatValue(metric.prior, metric.unit),
+        formatPrior(metric),
         formatReportDelta(metric),
       ]),
     ]),
@@ -232,7 +239,7 @@ export function reportCsv(report: ReportDigest): string {
       'summary',
       metric.label,
       formatValue(metric.current, metric.unit),
-      formatValue(metric.prior, metric.unit),
+      formatPrior(metric),
       formatReportDelta(metric),
     ]),
     ...report.topModels.map((row) => [
@@ -271,6 +278,7 @@ export function reportCsv(report: ReportDigest): string {
       `$${row.costUsd.toFixed(2)}`,
       '',
     ]),
+    ...report.notes.map((note) => ['note', note, '', '', '']),
   ];
   return `${rows.map((row) => row.map(csvCell).join(',')).join('\n')}\n`;
 }
@@ -289,7 +297,7 @@ export function reportHtml(report: ReportDigest): string {
   const metricRows = report.metrics
     .map(
       (metric) =>
-        `<tr><th scope="row">${htmlCell(metric.label)}</th><td>${htmlCell(formatValue(metric.current, metric.unit))}</td><td>${htmlCell(formatValue(metric.prior, metric.unit))}</td><td>${htmlCell(formatReportDelta(metric))}</td></tr>`,
+        `<tr><th scope="row">${htmlCell(metric.label)}</th><td>${htmlCell(formatValue(metric.current, metric.unit))}</td><td>${htmlCell(formatPrior(metric))}</td><td>${htmlCell(formatReportDelta(metric))}</td></tr>`,
     )
     .join('');
   const modelRows = report.topModels

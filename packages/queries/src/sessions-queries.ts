@@ -108,6 +108,23 @@ export type SessionFilters = {
   status?: string;
 };
 
+/** `owner/name`, as `listDistinctRepos` offers it, is one repo; anything else is a search. */
+function repoWhere(repo: string): Prisma.RepoWhereInput {
+  const [owner, name, ...rest] = repo.split('/');
+  if (owner && name && rest.length === 0) {
+    return {
+      githubName: { equals: name, mode: 'insensitive' },
+      githubOwner: { equals: owner, mode: 'insensitive' },
+    };
+  }
+  return {
+    OR: [
+      { githubName: { contains: repo, mode: 'insensitive' } },
+      { githubOwner: { contains: repo, mode: 'insensitive' } },
+    ],
+  };
+}
+
 function ownSessionsWhere(userId: string, opts: SessionFilters): Prisma.SessionWhereInput {
   const validatedStatus =
     opts.status && VALID_STATUSES.has(opts.status)
@@ -133,12 +150,7 @@ function ownSessionsWhere(userId: string, opts: SessionFilters): Prisma.SessionW
       : {}),
     ...(opts.repo
       ? {
-          repo: {
-            OR: [
-              { githubName: { contains: opts.repo, mode: 'insensitive' } },
-              { githubOwner: { contains: opts.repo, mode: 'insensitive' } },
-            ],
-          },
+          repo: repoWhere(opts.repo),
         }
       : {}),
     ...(opts.shapeLabels?.length ? { shapeLabel: { in: opts.shapeLabels } } : {}),
@@ -329,8 +341,8 @@ export async function getSessionModelBreakdown(
   >(Prisma.sql`
     SELECT model,
            COUNT(*) AS calls,
-           COALESCE(SUM(input_tokens), 0) AS input_tokens,
-           COALESCE(SUM(output_tokens), 0) AS output_tokens
+           COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
+           COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens
     -- run-kind-exempt: scoped to one session by id, for its owner. A session
     -- detail page must show that session's own events whatever its run_kind —
     -- filtering here rendered the model tab of a CI session empty with no
@@ -446,7 +458,11 @@ export type SessionVisualPoint = {
   subagent: boolean;
   subagentCalls: number;
   toolCalls: number;
+  /** Refused by the developer or a permission rule. */
+  toolDenies: number;
   toolErrors: number;
+  /** Calls whose end was never reported: not a success. */
+  toolUnknown: number;
   turn: number;
 };
 
@@ -470,7 +486,9 @@ export async function getSessionVisuals(
       subagent: boolean;
       subagent_calls: bigint;
       tool_calls: bigint;
+      tool_denies: bigint;
       tool_errors: bigint;
+      tool_unknown: bigint;
       turn: number;
     }[]
   >(Prisma.sql`
@@ -479,6 +497,10 @@ export async function getSessionVisuals(
       SELECT COALESCE(c.turn_number, 0) AS turn,
              COUNT(*) AS tool_calls,
              COUNT(*) FILTER (WHERE ${toolFailedSql('c')}) AS tool_errors,
+             COUNT(*) FILTER (WHERE c.tool_was_denied IS TRUE) AS tool_denies,
+             COUNT(*) FILTER (
+               WHERE c.tool_was_denied IS NOT TRUE AND NOT ${toolOutcomeKnownSql('c')}
+             ) AS tool_unknown,
              COUNT(*) FILTER (WHERE c.subagent_type IS NOT NULL) AS subagent_calls
       FROM ${toolCallsSql(
         Prisma.sql`session_id = ${sessionId}::uuid AND user_id = ${userId}::uuid`,
@@ -491,10 +513,10 @@ export async function getSessionVisuals(
            (turn_number IS NULL AND model IS NOT NULL
             AND metadata->>'agent_id' IS NOT NULL) AS subagent,
            MIN(model) FILTER (WHERE model IS NOT NULL) AS model,
-           COALESCE(SUM(input_tokens), 0) AS input_tokens,
-           COALESCE(SUM(output_tokens), 0) AS output_tokens,
-           COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-           COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+           COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
+           COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens,
+           COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
+           COALESCE(SUM(cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
            COALESCE(SUM(cost_usd), 0) AS cost_usd
     -- run-kind-exempt: scoped to one session by id, for its owner. This is a
     -- detail visualization, not a population aggregate.
@@ -510,6 +532,8 @@ export async function getSessionVisuals(
     SELECT t.*,
            COALESCE(calls.tool_calls, 0)     AS tool_calls,
            COALESCE(calls.tool_errors, 0)    AS tool_errors,
+           COALESCE(calls.tool_denies, 0)    AS tool_denies,
+           COALESCE(calls.tool_unknown, 0)   AS tool_unknown,
            COALESCE(calls.subagent_calls, 0) AS subagent_calls
     FROM turns t
     -- Turn 0 can have several rows; its calls go on the first.
@@ -527,7 +551,9 @@ export async function getSessionVisuals(
     subagent: r.subagent,
     subagentCalls: Number(r.subagent_calls),
     toolCalls: Number(r.tool_calls),
+    toolDenies: Number(r.tool_denies),
     toolErrors: Number(r.tool_errors),
+    toolUnknown: Number(r.tool_unknown),
     turn: r.turn,
   }));
 }

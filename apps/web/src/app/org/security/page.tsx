@@ -1,10 +1,12 @@
 import { getSecurityAuditCounts } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
+import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Badge, type BadgeTone, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtBytes, fmtDayShort } from '@/lib/fmt';
+import { orgViewIsHidden } from '@/lib/org-queries';
 import '@/lib/queries-config';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import {
   type CategoryExposureRow,
   getCategoryExposure,
@@ -57,20 +59,24 @@ export default async function OrgSecurityPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Security" />;
+  }
 
   const [categories, repoExposure, egress, largeOutputs, redaction, recentExposures, auditCounts] =
     await Promise.all([
-      getCategoryExposure(since),
-      getRepoExposure(since),
-      getEgressServers(since),
-      getLargeOutputEvents(since),
-      getRedactionExposure(since),
-      getRecentSecretExposures(since),
+      getCategoryExposure(since, canView),
+      getRepoExposure(since, canView),
+      getEgressServers(since, canView),
+      getLargeOutputEvents(since, canView),
+      getRedactionExposure(since, canView),
+      getRecentSecretExposures(since, canView),
       getSecurityAuditCounts(since),
     ]);
   const { exports, sessionViews, transcriptViews } = auditCounts;
@@ -115,8 +121,11 @@ export default async function OrgSecurityPage({
         caption="What kinds of powerful access the agents used, and how widely. Includes sub-agent spawns; uncategorised calls excluded."
         contentClassName="space-y-3"
       >
+        <HiddenNote noun="category" rows={categories} />
         {categories.length === 0 ? (
-          <CardEmpty>No tool activity in this period.</CardEmpty>
+          categories.hidden ? null : (
+            <CardEmpty>No tool activity in this period.</CardEmpty>
+          )
         ) : (
           <CategoryTable rows={categories} />
         )}
@@ -128,8 +137,11 @@ export default async function OrgSecurityPage({
         caption="Repos ranked by code-execution and network egress — where a data-exposure review starts."
         contentClassName="space-y-3"
       >
+        <HiddenNote noun="repo" rows={repoExposure} />
         {repoExposure.length === 0 ? (
-          <CardEmpty>No exec/web/write activity in this period.</CardEmpty>
+          repoExposure.hidden ? null : (
+            <CardEmpty>No exec/web/write activity in this period.</CardEmpty>
+          )
         ) : (
           <Table
             columns={[
@@ -163,8 +175,11 @@ export default async function OrgSecurityPage({
         caption="Each MCP server is an external service the agents reached — an egress inventory for security review."
         contentClassName="space-y-3"
       >
+        <HiddenNote noun="server" rows={egress} />
         {egress.length === 0 ? (
-          <CardEmpty>No MCP calls in this period.</CardEmpty>
+          egress.hidden ? null : (
+            <CardEmpty>No MCP calls in this period.</CardEmpty>
+          )
         ) : (
           <Table
             columns={[
@@ -203,15 +218,20 @@ export default async function OrgSecurityPage({
         contentClassName="space-y-3"
       >
         <p className="text-xs text-text-2">
-          <span className="font-mono text-text">{redaction.sessionsWithSecrets}</span> of{' '}
-          <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
+          <span className="font-mono text-text">
+            {redaction.sessionsWithSecrets ?? 'Hidden to protect individuals:'}
+          </span>{' '}
+          of <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
           transcripts in this window matched a redaction class.
         </p>
+        <HiddenNote noun="class" rows={redaction.classes} />
         {redaction.classes.length === 0 ? (
-          <CardEmpty>
-            No secrets were redacted in this period. Sessions from before an upgrade may be missing:
-            ask your operator to run the backfill-redaction job.
-          </CardEmpty>
+          redaction.classes.hidden ? null : (
+            <CardEmpty>
+              No secrets were redacted in this period. Sessions from before an upgrade may be
+              missing: ask your operator to run the backfill-redaction job.
+            </CardEmpty>
+          )
         ) : (
           <Table columns={[{ label: 'Class' }, { align: 'right', label: 'Sessions' }]}>
             {redaction.classes.map((c) => (
@@ -228,70 +248,74 @@ export default async function OrgSecurityPage({
         )}
       </Card>
 
-      {/* Recent secret exposures */}
-      <Card
-        title="Recent secret exposures"
-        caption="Sessions whose shipped transcript matched a redaction class — where a secret-exposure review starts. Classes only; no secret values are stored."
-        contentClassName="space-y-3"
-      >
-        {recentExposures.length === 0 ? (
-          <CardEmpty>No sessions with redaction flags in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'When' },
-              { label: 'Agent' },
-              { label: 'Repo' },
-              { label: 'Classes' },
-            ]}
-          >
-            {recentExposures.map((r) => (
-              <Row key={r.sessionId}>
-                <Cell className="text-xs text-text-2">{fmtDayShort(r.startedAt)}</Cell>
-                <Cell className="text-xs text-text">{agentDisplayName(r.agentType)}</Cell>
-                <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
-                <Cell className="text-xs text-text-2">
-                  {r.redactionClasses.map((c) => REDACTION_CLASS_LABELS[c] ?? c).join(', ')}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
-      </Card>
+      {/* One row is one session, so only for a reader who may see individuals. */}
+      {canView && (
+        <Card
+          title="Recent secret exposures"
+          caption="Sessions whose shipped transcript matched a redaction class — where a secret-exposure review starts. Classes only; no secret values are stored."
+          contentClassName="space-y-3"
+        >
+          {recentExposures.length === 0 ? (
+            <CardEmpty>No sessions with redaction flags in this period.</CardEmpty>
+          ) : (
+            <Table
+              columns={[
+                { label: 'When' },
+                { label: 'Agent' },
+                { label: 'Repo' },
+                { label: 'Classes' },
+              ]}
+            >
+              {recentExposures.map((r) => (
+                <Row key={r.sessionId}>
+                  <Cell className="text-xs text-text-2">{fmtDayShort(r.startedAt)}</Cell>
+                  <Cell className="text-xs text-text">{agentDisplayName(r.agentType)}</Cell>
+                  <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
+                  <Cell className="text-xs text-text-2">
+                    {r.redactionClasses.map((c) => REDACTION_CLASS_LABELS[c] ?? c).join(', ')}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </Card>
+      )}
 
       {/* Large data movements */}
-      <Card
-        title="Largest data movements"
-        caption="Biggest single tool outputs on network / MCP / file-read — the rows to eyeball first. Sizes only; no content is stored."
-        contentClassName="space-y-3"
-      >
-        {largeOutputs.length === 0 ? (
-          <CardEmpty>No sized tool outputs in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'When' },
-              { label: 'Tool' },
-              { label: 'Repo' },
-              { align: 'right', label: 'Output' },
-            ]}
-          >
-            {largeOutputs.map((r, i) => (
-              <Row key={`${r.sessionId}-${i}`}>
-                <Cell className="text-xs text-text-2">{fmtDayShort(r.ts)}</Cell>
-                <Cell className="text-xs">
-                  <span className="font-mono text-text">{r.toolName ?? '—'}</span>
-                  {r.category && <span className="ml-1.5 text-text-3">{r.category}</span>}
-                </Cell>
-                <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
-                <Cell num className="text-text-2">
-                  {fmtBytes(r.outputBytes)}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
-      </Card>
+      {canView && (
+        <Card
+          title="Largest data movements"
+          caption="Biggest single tool outputs on network / MCP / file-read — the rows to eyeball first. Sizes only; no content is stored."
+          contentClassName="space-y-3"
+        >
+          {largeOutputs.length === 0 ? (
+            <CardEmpty>No sized tool outputs in this period.</CardEmpty>
+          ) : (
+            <Table
+              columns={[
+                { label: 'When' },
+                { label: 'Tool' },
+                { label: 'Repo' },
+                { align: 'right', label: 'Output' },
+              ]}
+            >
+              {largeOutputs.map((r, i) => (
+                <Row key={`${r.sessionId}-${i}`}>
+                  <Cell className="text-xs text-text-2">{fmtDayShort(r.ts)}</Cell>
+                  <Cell className="text-xs">
+                    <span className="font-mono text-text">{r.toolName ?? '—'}</span>
+                    {r.category && <span className="ml-1.5 text-text-3">{r.category}</span>}
+                  </Cell>
+                  <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
+                  <Cell num className="text-text-2">
+                    {fmtBytes(r.outputBytes)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </Card>
+      )}
 
       <p className="text-xs text-text-3 text-center pt-2">
         Aggregate and visibility-scoped: only developers who share metadata with the org contribute,
