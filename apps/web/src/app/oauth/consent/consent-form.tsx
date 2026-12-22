@@ -1,4 +1,9 @@
-import { SCOPE_DESCRIPTIONS, SCOPE_TIER, type Scope } from '@ai-agents-observability/schemas';
+import {
+  SCOPE_DESCRIPTIONS,
+  SCOPE_TIER,
+  SCOPE_TITLES,
+  type Scope,
+} from '@ai-agents-observability/schemas';
 
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -18,11 +23,12 @@ function ScopeRow({ scope, checked }: { scope: Scope; checked: boolean }) {
         className="mt-1 h-4 w-4 accent-accent"
       />
       <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
-        <span className="block font-mono text-xs text-text">{scope}</span>
-        <span className="block text-sm text-text-2">{SCOPE_DESCRIPTIONS[scope]}</span>
+        <span className="block text-sm font-medium text-text">{SCOPE_TITLES[scope]}</span>
+        <span className="block text-sm text-text-2">{SCOPE_DESCRIPTIONS[scope]}.</span>
+        <span className="block font-mono text-xs text-text-3">{scope}</span>
       </label>
       <Badge tone={SCOPE_TIER[scope] === 2 ? 'warn' : 'neutral'}>
-        {SCOPE_TIER[scope] === 2 ? 'Step-up' : 'Standard'}
+        {SCOPE_TIER[scope] === 2 ? 'Sensitive' : 'Standard'}
       </Badge>
     </li>
   );
@@ -62,10 +68,23 @@ export function ConsentForm({
         </Card>
       ) : (
         <>
+          {offered.length > 1 && (
+            <p className="text-sm text-text-2">
+              Tick only what you want this client to do.
+              {offered.includes('me:read') && (
+                <>
+                  {' '}
+                  For questions about your own work, &ldquo;{SCOPE_TITLES['me:read']}&rdquo; is
+                  enough.
+                </>
+              )}{' '}
+              If it needs more later, connect again and tick more.
+            </p>
+          )}
           {tier1.length > 0 && (
             <Card
               title="Standard permissions"
-              caption="Tick what this client may do. Only permissions you allowed it before are already ticked."
+              caption="Only permissions you allowed this client before are already ticked."
               flush
             >
               <fieldset>
@@ -80,12 +99,12 @@ export function ConsentForm({
           )}
           {tier2.length > 0 && (
             <Card
-              title="Step-up permissions"
-              caption="Sensitive. Never remembered: you are asked every time, and any change they make still needs your approval on the web."
+              title="Sensitive permissions"
+              caption="Never ticked for you. With any of these the client must connect again after 8 hours, and a change it makes still needs your approval on the web."
               flush
             >
               <fieldset>
-                <legend className="sr-only">Step-up permissions</legend>
+                <legend className="sr-only">Sensitive permissions</legend>
                 <ul className="divide-y divide-border-subtle px-4">
                   {tier2.map((s) => (
                     <ScopeRow key={s} scope={s} checked={false} />

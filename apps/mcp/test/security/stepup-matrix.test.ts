@@ -396,6 +396,16 @@ describe.each(TIER2)('tier 2: $name needs out-of-band web approval', (c) => {
     expect(h.probe.calls).toHaveLength(0);
   });
 
+  it('tells the client a denied change was denied, so it does not ask again', async () => {
+    const f = await start(c);
+    const p = await f.preview();
+    f.pending().consumedAt = new Date(); // what Deny on the approval page writes
+    const res = await f.apply(p.confirm_token);
+    expect(code(res)).toBe('declined');
+    expect(res.errorBody?.error.message).toContain('denied this change');
+    expect(h.probe.calls).toHaveLength(0);
+  });
+
   it('refuses when the role is lost AFTER the HTTP check, inside the write transaction', async () => {
     if (principalOf(c.tool) !== 'admin') {
       return;
@@ -459,8 +469,15 @@ describe.each(TIER2)('tier 2: $name needs out-of-band web approval', (c) => {
         confirm: true,
         confirm_token: body.confirm_token,
       });
-      expect(code(res), `${c.tool.name} + ${JSON.stringify(smuggled)}`).toBe('approval_required');
+      expect(code(res), `${c.tool.name} + ${JSON.stringify(smuggled)}`).toBe('invalid_input');
     }
+    // and the same call without them still waits for the person
+    const plain = await h.call(s.token, eliciting, c.tool.name, {
+      ...c.args,
+      confirm: true,
+      confirm_token: body.confirm_token,
+    });
+    expect(code(plain)).toBe('approval_required');
     expect(h.probe.calls).toHaveLength(0);
     expect(h.db.rows('oAuthConfirmation').every((r) => r.approvedAt === null)).toBe(true);
   });

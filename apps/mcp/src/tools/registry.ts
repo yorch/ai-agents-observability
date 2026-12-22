@@ -35,6 +35,7 @@ import { TOOL_GROUPS } from './groups';
 export { asUntrusted } from '@ai-agents-observability/schemas';
 export {
   ACTION_ERROR_TO_TOOL_ERROR,
+  invalidCursor,
   isMcpToolError,
   McpToolError,
   toolErrorFromAction,

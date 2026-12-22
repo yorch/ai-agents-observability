@@ -2,7 +2,11 @@ import { formatScopeString } from '@ai-agents-observability/schemas';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { type Context, Hono } from 'hono';
 
-import { insufficientScopeChallenge, unauthorizedChallenge } from '../auth/challenge';
+import {
+  insufficientScopeChallenge,
+  insufficientScopeMessage,
+  unauthorizedChallenge,
+} from '../auth/challenge';
 import { authenticate, type McpPrincipal } from '../auth/verify';
 import { type McpLogger, requestLogger, safeError } from '../lib/logger';
 import { chargeIp, peekIp } from '../lib/rate-limit';
@@ -44,6 +48,7 @@ export { SessionStore } from './sessions';
  *   SDK transport, whose handlers run the rest of the tool pipeline.
  */
 
+const SESSION_NOT_FOUND_TEXT = 'Session not found. Send initialize to start a new one.';
 const MAX_BODY_BYTES = 1024 * 1024;
 const ALLOW = 'GET, POST, DELETE, OPTIONS';
 const BASE_HEADERS = { 'X-Content-Type-Options': 'nosniff' } as const;
@@ -381,7 +386,7 @@ export function createMcpRoutes(
                     missing_scopes: prep.missing,
                     required_scopes: prep.required,
                   },
-                  message: 'insufficient_scope',
+                  message: insufficientScopeMessage(prep.missing),
                 },
                 id: msg.id ?? null,
                 jsonrpc: '2.0',
@@ -418,12 +423,16 @@ export function createMcpRoutes(
   ): { session: ReturnType<SessionStore['get']> & object } | { response: Response } {
     if (!id) {
       return {
-        response: rpcError(400, RPC.invalidRequest, 'Mcp-Session-Id header is required'),
+        response: rpcError(
+          400,
+          RPC.invalidRequest,
+          'Mcp-Session-Id header is required. Send initialize first.',
+        ),
       };
     }
     const session = sessions.get(id);
     if (!session) {
-      return { response: rpcError(404, RPC.sessionNotFound, 'Session not found') };
+      return { response: rpcError(404, RPC.sessionNotFound, SESSION_NOT_FOUND_TEXT) };
     }
     if (!bindingMatches(session.binding, bindingOf(principal))) {
       log.warn(
@@ -431,7 +440,7 @@ export function createMcpRoutes(
         'mcp.session_binding_mismatch',
       );
       // Same answer as an unknown id (no oracle), and the session is left untouched.
-      return { response: rpcError(404, RPC.sessionNotFound, 'Session not found') };
+      return { response: rpcError(404, RPC.sessionNotFound, SESSION_NOT_FOUND_TEXT) };
     }
     return { session };
   }

@@ -18,10 +18,16 @@ import { offsetOf } from './shared';
 export const meGetSessionTranscriptTool = defineTool(meGetSessionTranscript, async (ctx, input) => {
   const session = await getSession(ctx.principal.userId, input.session_id);
   if (!session) {
-    throw new McpToolError('not_found', 'Not found.');
+    throw new McpToolError(
+      'not_found',
+      'Session not found. Use a session_id from me_list_sessions.',
+    );
   }
   if (!session.transcriptS3Key) {
-    throw new McpToolError('not_found', 'No transcript is stored for this session.');
+    throw new McpToolError(
+      'not_found',
+      'No transcript is stored for this session. me_get_session still has its details.',
+    );
   }
   const startIndex = await offsetOf(ctx, input.cursor);
 
@@ -34,10 +40,13 @@ export const meGetSessionTranscriptTool = defineTool(meGetSessionTranscript, asy
     }
     const name = (err as { name?: unknown } | null)?.name;
     if (name === 'NoSuchKey' || name === 'NotFound') {
-      throw new McpToolError('not_found', 'No transcript is stored for this session.');
+      throw new McpToolError(
+        'not_found',
+        'No transcript is stored for this session. me_get_session still has its details.',
+      );
     }
     ctx.logger.error({ tool: ctx.tool }, 'mcp.transcript_open_failed');
-    throw new McpToolError('internal', 'The transcript could not be read.');
+    throw new McpToolError('internal', 'The transcript could not be read. Try again in a minute.');
   }
 
   const { next, page } = await readPage(stream, {

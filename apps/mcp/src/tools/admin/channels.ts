@@ -60,7 +60,10 @@ async function precheckTarget(type: 'slack_webhook' | 'email', target: string): 
   if (type === 'email') {
     const r = await validateAlertTarget('email', target);
     if (!r.ok) {
-      throw new McpToolError('invalid_input', 'The channel target was rejected.');
+      throw new McpToolError(
+        'invalid_input',
+        'This target cannot be used. Send an https://hooks.slack.com/ webhook URL, or a plain email address, matching type.',
+      );
     }
     return r.value;
   }
@@ -68,10 +71,16 @@ async function precheckTarget(type: 'slack_webhook' | 'email', target: string): 
   try {
     url = new URL(target.trim());
   } catch {
-    throw new McpToolError('invalid_input', 'The channel target was rejected.');
+    throw new McpToolError(
+      'invalid_input',
+      'This target cannot be used. Send an https://hooks.slack.com/ webhook URL, or a plain email address, matching type.',
+    );
   }
   if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'hooks.slack.com') {
-    throw new McpToolError('invalid_input', 'The channel target was rejected.');
+    throw new McpToolError(
+      'invalid_input',
+      'This target cannot be used. Send an https://hooks.slack.com/ webhook URL, or a plain email address, matching type.',
+    );
   }
   return url.toString();
 }

@@ -2,7 +2,7 @@ import { readTranscriptTurnsPage } from '@ai-agents-observability/queries/transc
 import { asUntrusted, type TranscriptPage } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
-import { McpToolError } from '../registry';
+import { invalidCursor, McpToolError } from '../registry';
 
 /**
  * Paged, byte-capped transcript reads from S3 (docs/mcp/DESIGN.md 4.1). Shared by the own,
@@ -100,7 +100,7 @@ export async function transcriptPage(
   if (input.cursor) {
     const decoded = await ctx.cursor.decode<TranscriptCursor>(input.cursor).catch(() => null);
     if (!decoded || !Number.isSafeInteger(decoded.index) || decoded.index < 0) {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     startIndex = decoded.index;
   }
@@ -108,7 +108,10 @@ export async function transcriptPage(
   try {
     stream = await ctx.openTranscript(input.key);
   } catch {
-    throw new McpToolError('not_found', 'The transcript is not available.');
+    throw new McpToolError(
+      'not_found',
+      'No transcript is stored for this session. The session detail is still available.',
+    );
   }
   const { maxBytes, signal } = input;
   const { next, page } = await readPage(stream, { maxBytes, signal, startIndex });

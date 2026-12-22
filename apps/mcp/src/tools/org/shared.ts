@@ -15,7 +15,7 @@ import {
 } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
-import { McpToolError } from '../registry';
+import { invalidCursor } from '../registry';
 
 type PanelT = z.infer<typeof Panel>;
 type SessionSummaryT = z.infer<typeof SessionSummary>;
@@ -331,13 +331,21 @@ function numericOf(value: unknown): string {
   return Number.isFinite(n) ? String(n) : '0';
 }
 
+/**
+ * Who a row belongs to, for a caller already allowed to know. `display_name` falls back to
+ * the email when the account has neither a login nor a name, so nobody is anonymous.
+ */
 export function personRef(
   userId: string,
-  user: { displayName: string | null; githubLogin: string | null } | null | undefined,
+  user:
+    | { displayName: string | null; email?: string | null; githubLogin: string | null }
+    | null
+    | undefined,
 ) {
+  const name = user?.displayName || (user?.githubLogin ? null : user?.email);
   return {
-    display_name: user?.displayName ? asUntrusted(user.displayName) : null,
-    login: asUntrusted(user?.githubLogin ?? ''),
+    display_name: name ? asUntrusted(name) : null,
+    login: user?.githubLogin ? asUntrusted(user.githubLogin) : null,
     user_id: userId,
   };
 }
@@ -368,7 +376,7 @@ export function sessionSummaryOf(row: SessionRowForSummary, withOwner: boolean):
 
 export const SESSION_SUMMARY_INCLUDE = {
   repo: { select: { githubName: true, githubOwner: true } },
-  user: { select: { displayName: true, githubLogin: true, id: true } },
+  user: { select: { displayName: true, email: true, githubLogin: true, id: true } },
 } as const;
 
 /** Load summaries for already-authorised session ids, keeping the given order. */
@@ -415,7 +423,7 @@ export async function pageBy<T>(
     try {
       decoded = await ctx.cursor.decode<OffsetCursor>(cursor);
     } catch {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     if (
       !Number.isSafeInteger(decoded.page) ||
@@ -424,7 +432,7 @@ export async function pageBy<T>(
       decoded.skip < 0 ||
       decoded.skip >= pageSize
     ) {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     page = decoded.page;
     skip = decoded.skip;

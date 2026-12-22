@@ -11,13 +11,12 @@ import {
   type ConsentErrorCode,
   consentPath,
   isRequestId,
-  isSameOriginPost,
   loadGrantableScopes,
   redirectMatchesRegistered,
+  refuseDecisionPost,
   selectScopes,
   withOAuthHeaders,
 } from '@/lib/oauth-consent';
-import { publicAppOrigin } from '@/lib/oauth-origin';
 import { getPrisma } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
@@ -58,24 +57,26 @@ export async function POST(req: Request): Promise<Response> {
   if (!config.mcpPublicUrl) {
     return text(404, 'Not found');
   }
-  const expected = publicAppOrigin({
-    appBaseUrl: config.appBaseUrl,
-    isProduction: config.isProduction,
-    requestUrl: req.url,
-  });
-  if (!isSameOriginPost(req.headers, expected)) {
-    return text(403, 'Cross-origin request refused');
+  const refused = refuseDecisionPost(req, config);
+  if (refused) {
+    return text(refused.status, refused.body);
   }
 
   let form: FormData;
   try {
     form = await req.formData();
   } catch {
-    return text(400, 'Bad request');
+    return text(
+      400,
+      'This form could not be read, so nothing was approved or denied. Open the link from your agent again.',
+    );
   }
   const requestId = field(form, 'request');
   if (!isRequestId(requestId)) {
-    return text(400, 'Bad request');
+    return text(
+      400,
+      'This form could not be read, so nothing was approved or denied. Open the link from your agent again.',
+    );
   }
   const back = (code?: ConsentErrorCode): Response => see(consentPath(requestId, code) as string);
 
@@ -101,7 +102,10 @@ export async function POST(req: Request): Promise<Response> {
       return leave(out.redirectUrl, pending.redirectUri, back);
     }
     if (decision !== 'approve') {
-      return text(400, 'Bad request');
+      return text(
+        400,
+        'This form could not be read, so nothing was approved or denied. Open the link from your agent again.',
+      );
     }
     // Subset check only: ticked scopes must be requested AND grantable by the live role.
     const grantable = await loadGrantableScopes(db, user);

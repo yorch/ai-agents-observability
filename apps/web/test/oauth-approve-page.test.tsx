@@ -61,6 +61,19 @@ describe('/oauth/approve', () => {
     expect(html).toContain('value="approve"');
   });
 
+  it('shows each grant as its own block, and an unchanged value once', async () => {
+    const html = await render([
+      { after: ut('repo-x'), before: ut('repo-x'), field: 'session' },
+      { after: ut('ana'), before: null, field: 'grant 1 of 2: person' },
+      { after: ut('why'), before: null, field: 'grant 1 of 2: reason' },
+      { after: ut('ben'), before: null, field: 'grant 2 of 2: person' },
+    ]);
+    expect(html.match(/grant \d of 2/g)).toHaveLength(2);
+    expect(html.match(/grant 1 of 2/g)).toHaveLength(1);
+    expect(html.match(/repo-x/g)).toHaveLength(1);
+    expect(html).toContain('ben');
+  });
+
   it('offers only Deny when the change cannot be shown in full', async () => {
     const html = await render([{ after: ut('x'.repeat(5000)), before: null, field: 'f' }]);
     expect(html).toContain('cannot be shown in full');

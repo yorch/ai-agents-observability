@@ -15,7 +15,7 @@ import { ADAPTER_AGENT_TYPES, adminGetSettings } from '@ai-agents-observability/
 import {
   asUntrusted,
   defineTool,
-  McpToolError,
+  invalidCursor,
   type RegisteredTool,
   type ToolCtx,
 } from '../registry';
@@ -243,6 +243,7 @@ async function build(
           col('team_name'),
           col('user_id'),
           col('login'),
+          col('display_name'),
           col('team_role'),
         ],
         rows: teams.flatMap((t) =>
@@ -251,6 +252,7 @@ async function build(
             u(t.name),
             m.userId,
             u(m.user.githubLogin),
+            u(m.user.displayName),
             m.roleInTeam,
           ]),
         ),
@@ -272,7 +274,7 @@ const getSettings = defineTool(adminGetSettings, async (ctx, input) => {
   if (input.cursor) {
     const at = (await ctx.cursor.decode<{ at: unknown }>(input.cursor)).at;
     if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     start = at;
   }

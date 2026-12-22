@@ -369,7 +369,7 @@ describe('action error mapping', () => {
     expect(ACTION_ERROR_TO_TOOL_ERROR.audit_unavailable).toBe('audit_unavailable');
     expect(toolErrorFromAction('not_found')).toMatchObject({
       code: 'not_found',
-      message: 'The target was not found.',
+      message: 'The target was not found. List the items again and use an id from that list.',
     });
   });
 

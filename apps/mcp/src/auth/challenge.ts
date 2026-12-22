@@ -1,4 +1,4 @@
-import { DEFAULT_SCOPE, formatScopeString, type Scope } from '@ai-agents-observability/schemas';
+import { formatScopeString, type Scope } from '@ai-agents-observability/schemas';
 
 import { protectedResourceMetadataUrl } from '../oauth/metadata';
 
@@ -6,8 +6,11 @@ import { protectedResourceMetadataUrl } from '../oauth/metadata';
  * RFC 6750 / RFC 9728 `WWW-Authenticate` challenges (docs/mcp/DESIGN.md 1.2).
  *
  *  - 401, no or bad credentials: `resource_metadata` points at the protected-resource
- *    metadata so a client can discover the authorization server, and `scope` names the
- *    minimal scope to request first.
+ *    metadata so a client can discover the authorization server. There is no `scope`: a
+ *    client then asks for everything in that metadata's `scopes_supported` (the MCP scope
+ *    selection rule), and the PERSON picks from what their role allows on the consent page,
+ *    where nothing is ticked. Naming a minimal scope here made standard clients ask for
+ *    that one only, so every other tool stayed out of reach.
  *  - 403 `insufficient_scope`: the same plus the scopes the operation needs, so a
  *    client can run the step-up (re-authorization) flow.
  *
@@ -32,10 +35,7 @@ export function unauthorizedChallenge(
       `error_description=${quoted('The access token is missing, invalid, expired or revoked')}`,
     );
   }
-  parts.push(
-    `resource_metadata=${quoted(protectedResourceMetadataUrl(config))}`,
-    `scope=${quoted(DEFAULT_SCOPE)}`,
-  );
+  parts.push(`resource_metadata=${quoted(protectedResourceMetadataUrl(config))}`);
   return `Bearer ${parts.join(', ')}`;
 }
 
@@ -55,5 +55,13 @@ export function insufficientScopeChallenge(
     `error_description=${quoted('The access token lacks a scope this operation needs')}, ` +
     `scope=${quoted(formatScopeString(wanted))}, ` +
     `resource_metadata=${quoted(protectedResourceMetadataUrl(config))}`
+  );
+}
+
+/** The readable half of the same answer, for a client that shows the error instead. */
+export function insufficientScopeMessage(missing: readonly Scope[]): string {
+  return (
+    `insufficient_scope: this connection was not given ${missing.join(', ')}. ` +
+    'Reconnect and tick it on the consent page. If it is not offered there, your role does not allow it.'
   );
 }

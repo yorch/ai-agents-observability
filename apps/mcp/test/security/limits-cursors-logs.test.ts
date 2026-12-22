@@ -2,6 +2,7 @@ import { ALL_TOOLS, SCOPES } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { resetLastUsedThrottle } from '../../src/auth';
+import { INTERNAL_ERROR_TEXT } from '../../src/server/errors';
 import { rateRules } from '../../src/server/pipeline';
 import { readRpc } from '../server/harness';
 import {
@@ -532,7 +533,7 @@ describe('logs never carry credentials, codes, confirmation secrets or PII bodie
     const a = await openSession(h, PEOPLE.admin.id, ALL);
     h.probe.failWith = new Error('connect ECONNREFUSED 10.1.2.3:5432');
     const res = await call(h, a, 'me_get_profile');
-    expect(res.errorBody?.error).toMatchObject({ code: 'internal', message: 'Internal error.' });
+    expect(res.errorBody?.error).toMatchObject({ code: 'internal', message: INTERNAL_ERROR_TEXT });
     expect(res.raw).not.toContain('ECONNREFUSED');
     expect(h.logs.some((l) => l.msg === 'mcp.tool_failed')).toBe(true);
   });

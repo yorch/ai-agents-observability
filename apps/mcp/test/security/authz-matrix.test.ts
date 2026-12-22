@@ -122,8 +122,7 @@ function expected(tool: AnyToolMeta, who: PersonKey, bypass: boolean): Outcome {
       return 'ok';
     case 'viewer':
       if (['admin', 'viewer', 'investigator'].includes(who)) {
-        // org_search_transcripts narrows `viewer` to admins in its resolver (existence-hiding).
-        return tool.name === 'org_search_transcripts' && who !== 'admin' ? denyNotFound : 'ok';
+        return 'ok';
       }
       return denyForbidden;
     case 'requester':

@@ -34,6 +34,12 @@ import { idString, isoDateTime, numericString, untrusted, untrustedOrNull } from
 import { TREND_VIEWS } from './me';
 
 const team = slugInput;
+/** A member is named by GitHub login, or by user id when the account has none (password accounts). */
+const memberInput = z
+  .string()
+  .min(1)
+  .max(100)
+  .describe('The member: login from team_get_roster, or user_id when login is null.');
 const IND_BYPASS = ['org:sessions'] as const;
 
 export const TEAM_METRIC_VIEWS = [
@@ -50,7 +56,7 @@ export const TEAM_METRIC_VIEWS = [
 export const teamList = read({
   access: 'lead',
   description: 'Teams you lead (all teams for an org admin). Names and slugs only.',
-  input: z.object({}),
+  input: z.strictObject({}),
   name: 'team_list',
   output: z.object({
     items: z.array(
@@ -65,7 +71,7 @@ export const teamGetOverview = read({
   access: 'lead',
   description:
     'Team overview: summary and delta, model mix, effectiveness, oversight, routing recommendations.',
-  input: z.object({ range: RangeSchema, team }),
+  input: z.strictObject({ range: RangeSchema, team }),
   name: 'team_get_overview',
   output: z.object({ panels: z.array(Panel), range: RangeSchema, team: untrusted() }),
   rate: 'expensive',
@@ -77,7 +83,7 @@ export const teamGetMetrics = read({
   access: 'lead',
   description: 'One team metrics panel. `skill_detail` requires `kind` and `name`.',
   input: z
-    .object({
+    .strictObject({
       kind: skillKindInput.optional(),
       name: skillNameInput.optional(),
       range: RangeSchema,
@@ -97,7 +103,7 @@ export const teamGetMetrics = read({
 export const teamGetTrends = read({
   access: 'lead',
   description: 'Team trend series: trends, heatmap, concurrency or cost versus duration.',
-  input: z.object({
+  input: z.strictObject({
     range: RangeSchema,
     repo: repoInput.optional(),
     team,
@@ -113,7 +119,7 @@ export const teamGetTrends = read({
 export const teamGetReport = read({
   access: 'lead',
   description: 'Team report as json, markdown or csv.',
-  input: z.object({ format: ReportFormatSchema, range: RangeSchema, team }),
+  input: z.strictObject({ format: ReportFormatSchema, range: RangeSchema, team }),
   name: 'team_get_report',
   output: ReportOutput,
   rate: 'expensive',
@@ -126,14 +132,14 @@ export const teamGetRoster = read({
   adminBypassScopes: IND_BYPASS,
   audit: { action: 'EXPORT_TEAM' },
   description: 'Team roster with per-member totals (individual level). Audited as a team export.',
-  input: z.object({ cursor: cursorInput, limit: limitInput(100), team }),
+  input: z.strictObject({ cursor: cursorInput, limit: limitInput(100), team }),
   name: 'team_get_roster',
   output: pageOf(
     z.object({
       cost_usd: numericString(),
       display_name: untrustedOrNull(),
       joined_at: isoDateTime().nullable(),
-      login: untrusted(),
+      login: untrustedOrNull(),
       role: z.enum(TEAM_ROLES),
       sessions: z.number().int(),
       user_id: idString(),
@@ -147,7 +153,12 @@ export const teamListSessions = read({
   access: 'lead',
   adminBypassScopes: IND_BYPASS,
   description: 'Sessions of the team members who share metadata with the team (individual level).',
-  input: z.object({ ...sessionFilterFields, cursor: cursorInput, limit: limitInput(50), team }),
+  input: z.strictObject({
+    ...sessionFilterFields,
+    cursor: cursorInput,
+    limit: limitInput(50),
+    team,
+  }),
   name: 'team_list_sessions',
   output: pageOf(SessionSummary),
   scopes: ['team:read'],
@@ -160,10 +171,10 @@ export const teamGetMember = read({
   audit: { action: 'VIEW_SESSION' },
   description:
     "One team member's totals and sessions (individual level). Requires the member's stats to be visible.",
-  input: z.object({
+  input: z.strictObject({
     cursor: cursorInput,
     limit: limitInput(50),
-    login: z.string().min(1).max(100).describe('GitHub login of the member, from team_get_roster.'),
+    login: memberInput,
     team,
   }),
   name: 'team_get_member',
@@ -182,7 +193,7 @@ export const teamGetSession = read({
   audit: { action: 'VIEW_SESSION' },
   description:
     'A session of an active team member whose metadata is shared with the team (individual level).',
-  input: z.object({ include: sessionIncludeInput, session_id: sessionIdInput, team }),
+  input: z.strictObject({ include: sessionIncludeInput, session_id: sessionIdInput, team }),
   name: 'team_get_session',
   output: SessionDetail,
   scopes: ['team:read'],
@@ -194,9 +205,9 @@ export const teamGetMemberSessionTranscript = read({
   audit: { action: 'VIEW_TRANSCRIPT' },
   description:
     "A page of a team member's transcript. Only a LEAD or MAINTAINER of the team (no admin bypass), and only where the member shares transcripts with the team.",
-  input: z.object({
+  input: z.strictObject({
     cursor: cursorInput,
-    login: z.string().min(1).max(100).describe('GitHub login of the member, from team_get_roster.'),
+    login: memberInput,
     max_bytes: maxBytesInput,
     session_id: sessionIdInput,
     team,
@@ -215,7 +226,7 @@ export const teamListActiveSessions = read({
   audit: { action: 'VIEW_SESSION' },
   description:
     'Currently active sessions of the team (polling replacement for the live stream; at most one call per 10 seconds per team).',
-  input: z.object({ team }),
+  input: z.strictObject({ team }),
   name: 'team_list_active_sessions',
   output: z.object({ items: z.array(SessionSummary), polled_at: isoDateTime() }),
   scopes: ['team:read'],

@@ -18,7 +18,7 @@ import { idString, isoDateTime } from '../untrusted';
 export const grantsListMine = read({
   access: 'requester',
   description: 'Your own access grants and requests, with their status.',
-  input: z.object({ cursor: cursorInput, limit: limitInput(50) }),
+  input: z.strictObject({ cursor: cursorInput, limit: limitInput(50) }),
   name: 'grants_list_mine',
   output: pageOf(GrantSummary),
   scopes: ['grants:request'],
@@ -32,7 +32,7 @@ export const grantsRequest = write({
     'Request time-boxed access to one session or to a user. The request confers nothing until a different org admin approves it.',
   idempotent: false,
   input: z
-    .object({
+    .strictObject({
       ...confirmFields,
       justification: z
         .string()

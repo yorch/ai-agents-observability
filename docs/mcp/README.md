@@ -38,7 +38,7 @@ authorize again.
 - The **client name**, labelled as an unverified application. The name is self-asserted
   by the client; the server cannot verify it.
 - The **redirect destination**, in one of two forms. For an `https` address or a loopback
-  address (`127.0.0.1` or `[::1]`) it shows the **host** only, with a note that it is a web
+  address (`127.0.0.1`, `[::1]` or `localhost`) it shows the **host** only, with a note that it is a web
   page or an app on this device. For a custom app scheme (for example `cursor://`) it shows
   the **full address**, with a note that the code goes to whichever local app handles that
   scheme. The page says where your browser will go after you decide, so check it matches the
@@ -49,7 +49,7 @@ authorize again.
 - Step-up scopes (tier 2) are **unticked** by default and carry a warning.
 
 Approval is per user and per client. If the client redirects to a loopback address
-(`127.0.0.1` or `[::1]`) or to a custom app scheme, the screen is shown every time,
+(`127.0.0.1`, `[::1]` or `localhost`) or to a custom app scheme, the screen is shown every time,
 because a local app can claim the same scheme. Nothing is ticked for a
 new client: tick what you want it to do. For a client you approved before at the same
 address, the screen pre-ticks the scopes you granted. You always click Approve: nothing is
@@ -57,9 +57,10 @@ approved by simply visiting a link. A remembered approval expires after 90 days.
 
 ### Redirect addresses
 
-Clients must use `http://127.0.0.1:<port>/…` or `http://[::1]:<port>/…` for local
-callbacks. **`http://localhost` is rejected** at registration; this is the RFC 8252
-recommendation, which avoids name-resolution ambiguity.
+For local callbacks clients use `http://127.0.0.1:<port>/…`, `http://[::1]:<port>/…` or
+`http://localhost:<port>/…`. Any port works, but the path and the host must be the ones the
+client registered: `localhost` and `127.0.0.1` do not stand in for each other. Prefer the IP
+forms if you write a client; `localhost` depends on how the device resolves that name.
 
 ## Scopes and tiers
 
@@ -68,18 +69,22 @@ role is checked on every call.
 
 | Scope | Tier | What it allows (in addition to your role) |
 |---|---|---|
-| `me:read` | 1 | Read your own sessions, usage, settings, audit log, PRs |
+| `me:read` | 1 | Read your own sessions, full transcripts, usage, settings, audit log, PRs |
 | `me:write` | 1 | Reversible changes to your own data: display name, feedback, PR links |
 | `me:privacy` | 2 | Change privacy settings; share or revoke a session share |
 | `me:destructive` | 2 | Revoke a CLI token; request deletion of your account data |
-| `team:read` | 1 | Aggregates for teams you lead |
+| `team:read` | 1 | Totals for teams you lead, the named member list, and the sessions of members who share them |
 | `team:transcripts` | 2 | Read a team member's transcript, only if you lead the team and they opted in |
 | `org:read` | 1 | Organisation-wide aggregates |
-| `org:sessions` | 2 | Read another user's session detail and transcript, where your role or an access grant allows |
+| `org:sessions` | 2 | Read another user's session detail and transcript, where your role or an access grant allows; org admins also need it to list or search people's sessions |
 | `grants:request` | 1 | List your access grants and request one |
 | `admin:read` | 1 | Read admin settings |
 | `admin:write` | 1 | Reversible, non-security admin configuration |
 | `admin:privilege` | 2 | Roles, grant approval and revocation, retention, alert channels, security-control alert rules |
+
+**Which ones do I need?** Clients ask for everything they could use, and nothing is ticked
+for you. For questions about your own work, `me:read` is enough. If a tool later says a
+permission is missing, connect the client again and tick it.
 
 **Tier 1** scopes are ordinary: the screen pre-ticks only what you approved before (you still click Approve).
 
@@ -252,4 +257,6 @@ These are the gaps we know about today. Each is also an acceptance item in
 - **No Client ID Metadata Documents.** Clients register dynamically; the server cannot verify
   a client's identity beyond what the consent screen shows.
 - **Loopback redirects need a visible consent each time.** This is intentional.
-- **Redirect addresses.** Use `127.0.0.1` or `[::1]`; `localhost` is rejected.
+- **Redirect addresses.** `http://localhost` is accepted because common clients use it. On a
+  device where that name points somewhere else, the browser would be sent there; the code it
+  carries cannot be used without the client's PKCE secret.

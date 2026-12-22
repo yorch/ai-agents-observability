@@ -7,6 +7,13 @@ import {
   type TeamNeed,
 } from '@ai-agents-observability/access';
 
+import {
+  getMemberForTeam,
+  getMemberForTeamByUserId,
+  type MemberProfile,
+} from '@ai-agents-observability/queries/team-queries';
+import { isUuid } from '@ai-agents-observability/schemas';
+
 import type { ToolCtx } from '../registry';
 
 /**
@@ -21,6 +28,16 @@ import type { ToolCtx } from '../registry';
 export function teamAccessFor(need: Extract<TeamNeed, 'lead' | 'lead_strict'>) {
   return (ctx: ToolCtx, input: { team: string }): Promise<Decision<TeamAccess>> =>
     resolveTeamAccess(ctx.db, ctx.principal, input.team, need);
+}
+
+/**
+ * An active member of the team, named by user id or GitHub login. Accounts that sign in with
+ * a password have no login. The id is tried first, so a login that looks like someone's id
+ * can never stand in for that person.
+ */
+export async function findTeamMember(teamId: string, key: string): Promise<MemberProfile | null> {
+  const byId = isUuid(key) ? await getMemberForTeamByUserId(teamId, key) : null;
+  return byId ?? getMemberForTeam(teamId, key);
 }
 
 export type LeadTeam = {

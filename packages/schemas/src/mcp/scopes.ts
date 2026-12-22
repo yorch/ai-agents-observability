@@ -46,7 +46,23 @@ export const SCOPE_TIER: Readonly<Record<Scope, Tier>> = {
   'team:transcripts': 2,
 };
 
-/** Plain-language meaning, shown on the consent screen. */
+/** Short plain name, the first thing a person reads next to the box on the consent screen. */
+export const SCOPE_TITLES: Readonly<Record<Scope, string>> = {
+  'admin:privilege': 'Change roles, access and security settings',
+  'admin:read': 'See admin settings',
+  'admin:write': 'Change ordinary admin settings',
+  'grants:request': 'Ask for access to other people\u2019s sessions',
+  'me:destructive': 'Revoke your CLI tokens or delete your data',
+  'me:privacy': 'Change what you share',
+  'me:read': 'Read your own data',
+  'me:write': 'Update your own profile and sessions',
+  'org:read': 'See organisation-wide totals',
+  'org:sessions': 'Read other people\u2019s sessions and transcripts',
+  'team:read': 'See the teams you lead, including each member',
+  'team:transcripts': 'Read your team members\u2019 transcripts',
+};
+
+/** Plain-language meaning, shown on the consent screen. Must name the most personal data it opens. */
 export const SCOPE_DESCRIPTIONS: Readonly<Record<Scope, string>> = {
   'admin:privilege':
     'Change roles, approve or revoke access grants, set retention, run sensitive jobs, manage alert destinations and security alert rules',
@@ -56,13 +72,15 @@ export const SCOPE_DESCRIPTIONS: Readonly<Record<Scope, string>> = {
   'grants:request': 'List your own access grants and request a new one',
   'me:destructive': 'Revoke a CLI token or request deletion of your account data',
   'me:privacy': 'Change your privacy settings and share or revoke a session share',
-  'me:read': 'Read your own sessions, usage, and settings',
+  'me:read':
+    'Read your sessions, full transcripts, transcript search, usage, settings and audit log',
   'me:write':
     'Make reversible changes to your own data (display name, feedback, pull request links)',
   'org:read': 'Read organisation-wide aggregates',
   'org:sessions':
-    "Read another user's session detail and transcript, where your role or an access grant allows",
-  'team:read': 'Read aggregates for teams you lead',
+    "Read another user's session detail and transcript, where your role or an access grant allows. Org admins also need it to list or search individual people's sessions",
+  'team:read':
+    "Read team totals, the named member list, and each member's sessions and usage, where they share them with the team",
   'team:transcripts': "Read a team member's transcript, where you lead the team and they opted in",
 };
 

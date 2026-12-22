@@ -96,14 +96,14 @@ export function limitInput(max: 20 | 50 | 100, def: number = 25) {
  * variant is accepted (`z.uuid()` is stricter than the column).
  */
 export function uuidOf(what: string) {
-  return z.string().max(36).regex(UUID_RE).describe(`${what} (a UUID).`);
+  return z.string().max(36).regex(UUID_RE, 'must be a UUID').describe(`${what} (a UUID).`);
 }
 export const sessionIdInput = uuidOf('Session id, as returned in session_id');
 /** A bigint id in decimal. Bounded so it always fits int64. */
 export const numericIdInput = z
   .string()
   .max(18)
-  .regex(/^\d{1,18}$/);
+  .regex(/^\d{1,18}$/, 'must be a whole number, sent as a string');
 export const slugInput = z
   .string()
   .min(1)
@@ -231,9 +231,10 @@ export function pageOf<T extends z.ZodType>(item: T) {
   });
 }
 
+/** `login` is null for an account without a GitHub login; `user_id` always identifies it. */
 export const PersonRef = z.object({
   display_name: untrustedOrNull(),
-  login: untrusted(),
+  login: untrustedOrNull(),
   user_id: idString(),
 });
 

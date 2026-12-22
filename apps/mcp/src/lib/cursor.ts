@@ -1,4 +1,4 @@
-import { McpToolError } from '../server/errors';
+import { invalidCursor, McpToolError } from '../server/errors';
 
 /**
  * Opaque, signed pagination cursors (docs/mcp/DESIGN.md 4.1).
@@ -79,7 +79,6 @@ export function createCursorCodec(rootSecret: string): CursorCodec {
     keyPromise ??= deriveKey(rootSecret, CURSOR_HKDF_INFO);
     return keyPromise;
   };
-  const invalid = () => new McpToolError('invalid_input', 'invalid or expired cursor');
 
   return {
     async decode<T>(token: string, bind: CursorBinding, now: Date = new Date()): Promise<T> {
@@ -112,7 +111,7 @@ export function createCursorCodec(rootSecret: string): CursorCodec {
         }
         return JSON.parse(decoder.decode(b64urlDecode(payloadB64))) as T;
       } catch {
-        throw invalid();
+        throw invalidCursor();
       }
     },
 

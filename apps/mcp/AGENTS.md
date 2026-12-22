@@ -61,11 +61,11 @@ with an opaque RFC 6749 `server_error`. The consent and approval pages are serve
   and `client_id_metadata_document_supported: false`.
 - **Public PKCE clients only.** No client secrets exist. Client ID Metadata Documents
   are not supported in v1.
-- **Redirect URIs**: `https://` (no fragment, no userinfo); loopback IP literals
-  `http://127.0.0.1:<port>/…` and `http://[::1]:<port>/…` (port ignored at authorize
-  time, path exact); custom schemes registered exactly, either reverse-DNS private-use
+- **Redirect URIs**: `https://` (no fragment, no userinfo); loopback
+  `http://127.0.0.1:<port>/…`, `http://[::1]:<port>/…` and `http://localhost:<port>/…` (port
+  ignored at authorize time but required for `localhost`, path exact, no match across hosts); custom schemes registered exactly, either reverse-DNS private-use
   schemes (lowercase, at least one dot) or one of three closed editor schemes (`cursor`,
-  `vscode`, `vscode-insiders`). **`localhost` is rejected** (RFC 8252 section 8.3). Matcher:
+  `vscode`, `vscode-insiders`). `*.localhost` and `https://localhost` are rejected. Matcher:
   `packages/oauth/src/redirect.ts`. The consent screen shows the host for `https` and
   loopback destinations and the full URI for custom schemes.
 - **Consent is never skipped.** There is no silent approval on GET. Remembered consent
@@ -133,6 +133,9 @@ catalogue entry (`ToolMeta` in `packages/schemas/src/mcp/tool-def.ts`); `options
 - `preview` is required for write tools; a write must have a required boolean `confirm`
   input (checked at definition time, along with default-deny of non-`untrusted()`
   strings in the output schema). Definition errors throw at boot.
+- Input objects are `z.strictObject` at every level (`tools.test.ts` walks them): an unknown
+  argument must fail, not be dropped. `src/server/input-issues.ts` writes the message.
+- Error text is fixed, says what to do next, and never repeats a caller's value.
 - `resolveAccess` is required when the access rule is `lead`, `lead_strict` or
   `org_session` (target-dependent; uses `packages/access`).
 - `resolveFacts` runs before the scope check; absent facts are treated as the dangerous

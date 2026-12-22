@@ -135,7 +135,10 @@ const updateBudget = defineTool(
     async preview(ctx, input) {
       const rule = await loadRule(ctx, input.rule_id);
       if (rule.ruleType !== 'budget_threshold') {
-        throw new McpToolError('invalid_input', 'This rule does not take a budget.');
+        throw new McpToolError(
+          'invalid_input',
+          'This rule has no budget. Use the id of a budget_threshold rule from admin_get_settings.',
+        );
       }
       const before = parseBudgetThresholdParams(rule.params);
       const after = BudgetThresholdParamsSchema.parse(input.params);

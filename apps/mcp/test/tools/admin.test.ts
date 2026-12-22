@@ -661,11 +661,11 @@ describe('confirmation integrity', () => {
       ({ consumedTier, principal: { channel: { scopes: new Set(scopes) } } }) as unknown as ToolCtx;
     // no scope
     expect(() => assertTierHeld(mk(['admin:write'], 2), 2)).toThrow(
-      'This change needs step-up approval.',
+      'needs the admin:privilege permission',
     );
     // scope held, but the consumed confirmation was only tier 1 (an unapproved token)
     expect(() => assertTierHeld(mk(['admin:privilege'], 1), 2)).toThrow(
-      'This change needs step-up approval.',
+      'needs approval in the web app',
     );
     expect(() => assertTierHeld(mk(['admin:privilege'], null), 2)).toThrow();
     expect(() => assertTierHeld(mk(['admin:write'], 1), 1)).not.toThrow();

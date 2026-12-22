@@ -11,7 +11,7 @@ type TeamRole = (typeof TEAM_ROLES)[number];
 export const meGetProfileTool = defineTool(meGetProfile, async (ctx) => {
   const profile = await getOwnProfile(ctx.principal.userId);
   if (!profile) {
-    throw new McpToolError('not_found', 'Not found.');
+    throw new McpToolError('not_found', 'Your account was not found. Reconnect.');
   }
   return {
     display_name: textOrNull(profile.displayName),

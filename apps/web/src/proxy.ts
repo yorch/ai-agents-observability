@@ -25,7 +25,9 @@ export const OAUTH_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   // next.config one, so anything less would drop the global directives (M3).
   'Content-Security-Policy': buildOAuthCsp(),
   Pragma: 'no-cache',
-  'Referrer-Policy': 'no-referrer',
+  // Not `no-referrer`: with it a browser sends `Origin: null` on the page's own form POST,
+  // and the decision routes refuse `null`. This still tells no other site anything.
+  'Referrer-Policy': 'same-origin',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
 };
