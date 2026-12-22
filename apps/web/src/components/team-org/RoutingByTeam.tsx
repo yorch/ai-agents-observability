@@ -22,21 +22,20 @@ export function RoutingByTeam({ rows }: RoutingByTeamProps) {
     <div className="space-y-3">
       <SectionHeader>Routing accountability by team</SectionHeader>
       <p className="text-xs text-text-2">
-        Observe-only — the platform never blocks a live tool call. This surfaces which teams are
-        spending downgradeable-model budget on retrieval-only work (file reads, search) so leads can
-        follow up; pair it with the <span className="font-mono text-text-2">routing_waste</span>{' '}
-        alert for proactive notice.
+        Cost of turns that only read files or searched, on models with a cheaper alternative.
+        Nothing is blocked. The <span className="font-mono text-text-2">routing_waste</span> alert
+        can tell you when a team&rsquo;s share gets high.
       </p>
 
       {rows.length === 0 ? (
         <EmptyState>
-          No team has premium-model cost on retrieval-only tool categories in this period.
+          No team ran read-only turns on a model with a cheaper alternative in this period.
         </EmptyState>
       ) : (
         <Table
           columns={[
             { label: 'Team' },
-            { align: 'right', label: 'Retrieval spend' },
+            { align: 'right', label: 'Read and search cost' },
             { align: 'right', label: 'Total on those models' },
             { align: 'right', label: 'Share' },
           ]}

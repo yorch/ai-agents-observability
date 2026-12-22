@@ -106,7 +106,7 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
     // land under a selection it was not computed for.
     <Card
       title="Routing simulator"
-      caption="What if you routed a fraction of one model's retrieval cost to a cheaper model? Uses the per-agent price table and observed retrieval-category spend."
+      caption="What would it save to send part of one model's read and search turns to a cheaper model?"
     >
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -244,9 +244,8 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
               />
             </div>
             <p className="text-xs text-text-3">
-              Based on {result.rangeDays}-day retrieval-category spend. Savings are a rate-ratio
-              estimate, not a guarantee — the target model may produce different output lengths or
-              quality.
+              Based on the read and search cost of the last {result.rangeDays} days and the prices
+              of the two models. An estimate: the other model may write more or less, or do worse.
             </p>
           </div>
         )}

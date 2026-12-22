@@ -116,7 +116,7 @@ export default async function OrgRoiPage({
         <Stat
           label="Reverted cost"
           value={fmtUsd(summary.revertedSpendUsd)}
-          sub={`${fmtPct(summary.revertedSpendShare)} of cost · ${summary.revertedPrs} PRs`}
+          sub={`${fmtPct(summary.revertedSpendShare)} of cost · ${summary.revertedPrs} ${summary.revertedPrs === 1 ? 'PR' : 'PRs'}`}
           accent={summary.revertedSpendShare > HIGH_REVERT_RATE ? 'crit' : undefined}
         />
         <Stat
@@ -141,13 +141,13 @@ export default async function OrgRoiPage({
               <Stat
                 label="Clean-CI merges"
                 value={ci.cleanAvgCost > 0 ? fmtUsd(ci.cleanAvgCost) : '—'}
-                sub={`avg cost · ${ci.cleanCount} PRs`}
+                sub={`avg cost · ${ci.cleanCount} ${ci.cleanCount === 1 ? 'PR' : 'PRs'}`}
                 accent="good"
               />
               <Stat
                 label="CI-failed merges"
                 value={ci.failedAvgCost > 0 ? fmtUsd(ci.failedAvgCost) : '—'}
-                sub={`avg cost · ${ci.failedCount} PRs`}
+                sub={`avg cost · ${ci.failedCount} ${ci.failedCount === 1 ? 'PR' : 'PRs'}`}
                 accent={ciCostMultiplier && ciCostMultiplier > 1 ? 'warn' : undefined}
               />
             </div>
@@ -332,8 +332,7 @@ export default async function OrgRoiPage({
               />
             </div>
             <p className="text-xs text-text-3">
-              A defensible effort-normalized cost — unlike lines-of-code metrics, it uses the team's
-              own sprint estimates. Only tickets carrying both a point estimate and agent cost
+              Uses the team&rsquo;s own estimates. Only tickets with both an estimate and agent cost
               count.
             </p>
           </>

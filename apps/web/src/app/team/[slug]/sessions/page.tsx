@@ -3,6 +3,7 @@ import { FilterChips } from '@/components/FilterChips';
 import { RangeProblem } from '@/components/RangeProblem';
 import { TeamSessionsTable } from '@/components/team/TeamSessionsTable';
 import { ActiveSessionStream } from '@/components/team-org/ActiveSessionStream';
+import { teamPopulation } from '@/components/team-org/PageHeader';
 import { TeamOverlapNote } from '@/components/team-org/TeamOverlapNote';
 import { Button, Card, Field, FilterPanel, Input, PageHeader, Select } from '@/components/ui';
 import { teamTitle } from '@/lib/page-title';
@@ -104,8 +105,8 @@ export default async function TeamSessionsPage({
         description={
           <>
             {total.toLocaleString()} {total === 1 ? 'session' : 'sessions'} ·{' '}
-            {from || to ? 'in the dates below' : 'all time'} · {visibleIds.length} of {totalCount}{' '}
-            members (those who share)
+            {from || to ? 'in the dates below' : 'all time'} ·{' '}
+            {teamPopulation(visibleIds.length, totalCount)}
           </>
         }
         title="Sessions"

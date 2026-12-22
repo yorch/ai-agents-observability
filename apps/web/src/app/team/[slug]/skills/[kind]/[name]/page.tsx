@@ -152,7 +152,7 @@ export default async function TeamSkillDetailPage({
       {topUsers.length > 0 && (
         <Card>
           <h3 className="mb-3 font-mono text-[10px] uppercase tracking-widest text-text-3">
-            Top users
+            Top developers
           </h3>
           <Table
             columns={[

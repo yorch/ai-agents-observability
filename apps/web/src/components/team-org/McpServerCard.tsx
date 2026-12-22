@@ -125,6 +125,7 @@ export function McpServerCard({
       </div>
 
       <Table
+        label={`Tools of ${server}`}
         columns={[
           { label: 'Tool' },
           { align: 'right', label: 'Calls' },

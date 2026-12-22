@@ -181,7 +181,7 @@ export function SubjectQualityPanel({
                   </span>
                 </Cell>
                 <Cell>
-                  <div className="flex flex-col items-start gap-1.5">
+                  <div className="flex min-w-max flex-col items-start gap-1.5">
                     {comparisons.map((c) =>
                       c.measurable && c.pValue !== null ? (
                         <Badge

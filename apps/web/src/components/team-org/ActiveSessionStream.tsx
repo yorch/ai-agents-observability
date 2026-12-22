@@ -161,6 +161,7 @@ export function ActiveSessionStream({ slug }: { slug: string }) {
         </p>
       )}
       <Table
+        label="Active sessions"
         columns={[
           { label: 'Member' },
           { label: 'Started' },

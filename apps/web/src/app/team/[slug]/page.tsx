@@ -151,10 +151,7 @@ export default async function TeamOverviewPage({
               caption="Turns that only read or searched, on a model that costs more than they need."
             >
               {routingRecs.length === 0 ? (
-                <div className="space-y-3">
-                  <CardEmpty>Nothing worth changing in this period.</CardEmpty>
-                  <CostAttributionNote coverage={coverage} />
-                </div>
+                <CardEmpty>Nothing worth changing in this period.</CardEmpty>
               ) : (
                 <div className="space-y-2">
                   <p className="text-xs text-text-2">

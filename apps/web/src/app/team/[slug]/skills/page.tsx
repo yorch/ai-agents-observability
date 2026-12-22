@@ -80,7 +80,7 @@ export default async function TeamSkillsPage({
       <div className="grid gap-4 sm:grid-cols-3">
         <Stat label="Unique skills" value={skills.length.toString()} />
         <Stat label="Total invocations" value={totalInvocations.toLocaleString()} />
-        <Stat label="Active adopters" value={adopters.toString()} />
+        <Stat label="Developers" value={adopters.toString()} />
       </div>
 
       <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />

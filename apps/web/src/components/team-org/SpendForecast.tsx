@@ -88,10 +88,14 @@ export function SpendForecast({
         <Stat
           label="Projected 30-day cost"
           value={fmtRange(rolling30dClaim)}
-          sub="trailing run rate vs month-to-date pace"
+          sub="from the last 7 days and from this month so far"
         />
         <Stat label="This month (projected)" value={fmtRange(monthClaim)} sub="to month end" />
-        <Stat label="Daily run rate" value={fmtUsd(dailyRunRate)} sub="avg / day, last 7d" />
+        <Stat
+          label="Daily run rate"
+          value={fmtUsd(dailyRunRate)}
+          sub="average per day, last 7 days"
+        />
       </div>
 
       {budgetClaim && (

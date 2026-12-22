@@ -123,7 +123,7 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
       {/* Mobile bar — the rail collapses to a single control below `lg`. Sticky,
           so the Menu button is reachable from anywhere down a long page. Its
           height (h-14) is what the open drawer is offset by. */}
-      <div className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-border bg-bg px-4 lg:hidden print:hidden">
+      <header className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-border bg-bg px-4 lg:hidden print:hidden">
         <Link href="/me" className="font-display text-sm font-semibold tracking-tight text-text">
           Observability
         </Link>
@@ -138,7 +138,7 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
             {open ? 'Close' : 'Menu'}
           </button>
         </div>
-      </div>
+      </header>
 
       <nav
         id={drawerId}

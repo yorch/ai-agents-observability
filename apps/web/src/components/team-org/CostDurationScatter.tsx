@@ -84,7 +84,7 @@ export function CostDurationScatter({
       caption={
         aggregate
           ? `Finished sessions, grouped by cost and duration. The number in a circle is how many sessions it stands for${suppressedNote}`
-          : 'Each dot is one finished session. Higher cost more; farther right ran longer.'
+          : 'Each dot is one finished session. Higher dots cost more; dots farther right ran longer.'
       }
     >
       <ChartHover>

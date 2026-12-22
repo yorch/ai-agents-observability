@@ -25,6 +25,7 @@ const MODE_LABEL: Record<string, string> = {
   dont_ask: "don't ask",
   normal: 'default',
   plan: 'plan',
+  unreported: 'not reported',
 };
 
 export function OversightPanel({
@@ -38,6 +39,16 @@ export function OversightPanel({
   if (data.totalSessions === 0) {
     return null;
   }
+
+  // Agents without permission modes report none. Left out, they are a blank
+  // stretch of bar and counts that do not add up to the total.
+  const reported = data.modeMix.reduce((sum, m) => sum + m.count, 0);
+  const mix = [
+    ...data.modeMix,
+    ...(reported < data.totalSessions
+      ? [{ count: data.totalSessions - reported, mode: 'unreported' }]
+      : []),
+  ];
 
   return (
     <div className="space-y-3">
@@ -62,7 +73,7 @@ export function OversightPanel({
         <div>
           <ShareBar
             total={data.totalSessions}
-            segments={data.modeMix.map((m) => ({
+            segments={mix.map((m) => ({
               className: MODE_COLOR[m.mode] ?? 'bg-series-none',
               key: m.mode,
               label: `${MODE_LABEL[m.mode] ?? m.mode}: ${m.count}`,
@@ -71,7 +82,7 @@ export function OversightPanel({
           />
         </div>
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
-          {data.modeMix.map((m) => (
+          {mix.map((m) => (
             <span key={m.mode} className="flex items-center gap-1.5 text-xs text-text-2">
               <span className={`h-2 w-2 rounded-full ${MODE_COLOR[m.mode] ?? 'bg-series-none'}`} />
               {MODE_LABEL[m.mode] ?? m.mode} ({m.count})

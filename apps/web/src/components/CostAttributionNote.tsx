@@ -69,7 +69,9 @@ function CoverageSentence({ coverage }: { coverage: AttributionCoverage }) {
       <span className="font-mono">
         {coverage.linkedSessions.toLocaleString()} of {coverage.totalSessions.toLocaleString()}
       </span>{' '}
-      sessions ({fmtPct(coverage.ratio)}). The rest read &ldquo;—&rdquo;: not measured, not zero.
+      sessions ({fmtPct(coverage.ratio)}).{' '}
+      {coverage.linkedSessions < coverage.totalSessions &&
+        ' The rest read \u201c\u2014\u201d: not measured, not zero.'}
     </>
   );
 }

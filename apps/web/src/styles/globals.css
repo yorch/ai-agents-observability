@@ -323,6 +323,14 @@ html {
     --c-grid: rgba(20, 20, 28, 0.08);
   }
 
+  @page {
+    margin: 12mm;
+  }
+  html,
+  body {
+    background: var(--c-surface);
+  }
+
   /* Bars, heat cells and status tints are backgrounds, which browsers drop. */
   * {
     print-color-adjust: exact;
@@ -336,7 +344,8 @@ html {
   /* A row or a chart cut in half by a page edge cannot be read. */
   tr,
   svg,
-  [data-chart] {
+  [data-chart],
+  [data-card]:has([data-chart]) {
     break-inside: avoid;
   }
   h1,

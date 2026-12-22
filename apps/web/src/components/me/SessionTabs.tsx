@@ -100,7 +100,9 @@ export function SkillsTab({ rows }: { rows: SessionSkillRow[] }) {
             <div className="min-w-0">
               <span className="text-sm text-text font-mono">/{r.skillName}</span>
               {r.skillPath && (
-                <span className="ml-2 text-xs text-text-3 truncate">{r.skillPath}</span>
+                <span className="ml-2 text-xs text-text-3 [overflow-wrap:anywhere]">
+                  {r.skillPath}
+                </span>
               )}
             </div>
             <span className="ml-4 shrink-0 rounded bg-surface-2 px-2 py-0.5 text-xs font-mono text-text-3">

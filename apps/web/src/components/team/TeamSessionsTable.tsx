@@ -47,6 +47,7 @@ export function TeamSessionsTable({
   return (
     <div className="space-y-4">
       <Table
+        label="All sessions"
         columns={[
           { label: 'Member' },
           { label: 'Started (UTC)' },
@@ -90,7 +91,7 @@ export function TeamSessionsTable({
               <Cell className="whitespace-nowrap text-text-2 text-xs">
                 {agentDisplayName(s.agentType)}
               </Cell>
-              <Cell className="text-text-2 max-w-[180px] truncate">{s.repoName ?? '—'}</Cell>
+              <Cell className="text-xs text-text-2 whitespace-nowrap">{s.repoName ?? '—'}</Cell>
               <Cell>
                 <ShapeBadge label={s.shapeLabel} />
               </Cell>

@@ -315,7 +315,7 @@ export default async function OrgModelsPage({
                 const costPct = totalCostUsd > 0 ? (m.totalCostUsd / totalCostUsd) * 100 : 0;
                 return (
                   <Row key={m.model}>
-                    <Cell className="text-text">{m.model}</Cell>
+                    <Cell className="whitespace-nowrap text-text">{m.model}</Cell>
                     <Cell>
                       <TierBadge tier={tier} />
                     </Cell>

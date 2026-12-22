@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { ArrowLeftIcon, CheckIcon } from '@/components/icons';
-import { Card, Cell, Row, Table } from '@/components/ui';
+import { Card, Cell, Row, ScrollX, Table } from '@/components/ui';
 import { Segmented, SegmentedLink } from '@/components/ui/Segmented';
 import { INSTALL_AGENTS } from '@/lib/install-agents';
 
@@ -160,7 +160,7 @@ aiot login`}
           could not detect, so you can wire them by hand.
         </p>
 
-        <div className="overflow-x-auto">
+        <ScrollX label="Agents">
           <Segmented label="Agent">
             {INSTALL_AGENTS.map((a) => (
               <SegmentedLink
@@ -172,7 +172,7 @@ aiot login`}
               </SegmentedLink>
             ))}
           </Segmented>
-        </div>
+        </ScrollX>
 
         <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-surface-2 px-4 py-3 text-sm font-mono text-text overflow-x-auto">
           {selected.flag === 'claude-code'
@@ -265,7 +265,7 @@ aiot import --agent ${selected.flag} --since 2026-01-01`}
           Run <code className="font-mono text-xs">aiot status</code> to check everything is healthy.
           Then start a session in your agent. After it ends, refresh your{' '}
           <Link href="/me" className="text-accent underline underline-offset-2 hover:no-underline">
-            My Agents
+            My agents
           </Link>{' '}
           page — you should see the session appear within a few seconds (in on-demand mode, once the
           drainer started by the session&apos;s last hook has run).

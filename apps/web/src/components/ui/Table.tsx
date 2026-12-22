@@ -26,11 +26,19 @@ export function Table({
 }: {
   children: ReactNode;
   columns: Column[];
-  /** Names the table for assistive tech when no heading does; defaults to its first column. */
+  /** Names the table for assistive tech when no heading does; defaults to its column names. */
   label?: string | undefined;
 }) {
   return (
-    <ScrollX label={label ?? `Table by ${columns[0]?.label.toLowerCase() || 'row'}`}>
+    <ScrollX
+      label={
+        label ??
+        `Table of ${columns
+          .map((c) => c.label.toLowerCase())
+          .filter(Boolean)
+          .join(', ')}`
+      }
+    >
       {/* Column gutters are imposed by the table rather than by each cell, so
           rows built from bare `<td>`s stay aligned with the header. */}
       <table className="w-full text-sm [&_td]:pr-6 [&_td:last-child]:pr-0 [&_th]:pr-6 [&_th:last-child]:pr-0">
