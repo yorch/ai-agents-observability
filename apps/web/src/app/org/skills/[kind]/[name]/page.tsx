@@ -20,6 +20,7 @@ import {
 import { paramPart, titleFrom } from '@/lib/page-title';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { type Held, held, shownRows } from '@/lib/small-groups';
 import { getSkillQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
 
@@ -68,23 +69,33 @@ export default async function OrgSkillDetailPage({
     getSkillQuality(visibleIds, since, undefined, canView),
     getAttributionCoverage(visibleIds, since),
   ]);
-  const subjectQuality = quality.filter((q) => q.name === name && q.kind === kind);
+  // Only what is hidden about this skill, or the page would speak of other skills.
+  const ofThis = <T,>(rows: Held<T>, isThis: (row: T) => boolean) =>
+    held(
+      shownRows(rows).filter(isThis),
+      rows.hidden?.names.includes(name) ? { count: 1, names: [`/${name}`] } : undefined,
+    );
+  const subjectQuality = ofThis(quality, (q) => q.name === name && q.kind === kind);
 
-  const stat = allSkills.find((s) => s.name === name && s.kind === kind);
-  if (!stat && trend.length === 0) {
+  const stat = shownRows(allSkills).find((s) => s.name === name && s.kind === kind);
+  if (!stat && shownRows(trend).length === 0) {
     if (allSkills.hidden || trend.hidden) {
       return <HiddenOrgView range={range} title={`/${name}`} />;
     }
     notFound();
   }
-  const withSkill = costRows.find((r) => r.hasSkill);
-  const withoutSkill = costRows.find((r) => !r.hasSkill);
-  const ciRows = roiRows.filter((r) => r.skillName === name && r.ciStatus != null);
+  // The trend can be shown while the skill's own row is not.
+  const missing = allSkills.hidden ? 'Hidden' : '0';
+  const costs = shownRows(costRows);
+  const withSkill = costs.find((r) => r.hasSkill);
+  const withoutSkill = costs.find((r) => !r.hasSkill);
+  const heldCi = ofThis(roiRows, (r) => r.skillName === name && r.ciStatus != null);
+  const ciRows = shownRows(heldCi);
   const ciTotal = ciRows.reduce((s, r) => s + r.sessionCount, 0);
 
   // The stored series behind the error-rate column (P13-013). Keyed the same
   // way `scores.subject_id` is, so the panel needs no id-shaping of its own.
-  const qualitySeries = await getSubjectScoreSeries('SKILL', subjectQuality);
+  const qualitySeries = await getSubjectScoreSeries('SKILL', shownRows(subjectQuality));
 
   return (
     <div className="space-y-6">
@@ -110,14 +121,18 @@ export default async function OrgSkillDetailPage({
           dollars — see the caption below. */}
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {[
-          { label: 'Invocations', value: (stat?.callCount ?? 0).toLocaleString() },
-          { label: 'Developers', value: (stat?.distinctUsers ?? 0).toString() },
+          { label: 'Invocations', value: stat ? stat.callCount.toLocaleString() : missing },
+          { label: 'Developers', value: stat ? stat.distinctUsers.toString() : missing },
           {
             label: 'Avg session cost',
-            value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
+            value: !stat
+              ? missing
+              : stat.avgSessionCostUsd != null
+                ? fmtUsdSession(stat.avgSessionCostUsd)
+                : '—',
           },
-          { label: 'Turn share', value: fmtUsdOrDash(stat?.attributedCostUsd ?? null) },
-          { label: 'Downstream', value: fmtUsdOrDash(stat?.downstreamCostUsd ?? null) },
+          { label: 'Turn share', value: stat ? fmtUsdOrDash(stat.attributedCostUsd) : missing },
+          { label: 'Downstream', value: stat ? fmtUsdOrDash(stat.downstreamCostUsd) : missing },
         ].map((c) => (
           <Card key={c.label}>
             <p className="text-xs text-text-3 uppercase tracking-wider">{c.label}</p>
@@ -128,8 +143,7 @@ export default async function OrgSkillDetailPage({
 
       <CostAttributionNote coverage={coverage} />
 
-      <HiddenNote noun="day" rows={trend} />
-      <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
+      <DailyTrendBars points={trend} />
 
       <SubjectQualityPanel
         caption={`Sessions that invoked /${name} against matched sessions that did not, over the last ${range} days.`}
@@ -144,24 +158,36 @@ export default async function OrgSkillDetailPage({
         <Card>
           <h3 className="text-xs text-text-3 uppercase tracking-widest mb-4">Cost impact</h3>
           <HiddenNote noun="group" rows={costRows} />
-          {costRows.length > 0 ? (
+          {costs.length > 0 ? (
             <div className="space-y-3">
               <div className="flex justify-between items-center">
                 <span className="text-sm text-text-2">Sessions using /{name}</span>
                 <span className="font-mono text-sm text-text">
-                  {withSkill ? fmtUsdSession(withSkill.avgCostUsd) : '—'}
-                  <span className="text-text-3 text-xs ml-2">
-                    ({withSkill?.sessionCount ?? 0} sessions)
-                  </span>
+                  {withSkill
+                    ? fmtUsdSession(withSkill.avgCostUsd)
+                    : costRows.hidden
+                      ? 'hidden'
+                      : '—'}
+                  {(withSkill || !costRows.hidden) && (
+                    <span className="text-text-3 text-xs ml-2">
+                      ({withSkill?.sessionCount ?? 0} sessions)
+                    </span>
+                  )}
                 </span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-sm text-text-2">Sessions without</span>
                 <span className="font-mono text-sm text-text-2">
-                  {withoutSkill ? fmtUsdSession(withoutSkill.avgCostUsd) : '—'}
-                  <span className="text-text-3 text-xs ml-2">
-                    ({withoutSkill?.sessionCount ?? 0} sessions)
-                  </span>
+                  {withoutSkill
+                    ? fmtUsdSession(withoutSkill.avgCostUsd)
+                    : costRows.hidden
+                      ? 'hidden'
+                      : '—'}
+                  {(withoutSkill || !costRows.hidden) && (
+                    <span className="text-text-3 text-xs ml-2">
+                      ({withoutSkill?.sessionCount ?? 0} sessions)
+                    </span>
+                  )}
                 </span>
               </div>
               {withSkill && withoutSkill && (
@@ -175,16 +201,17 @@ export default async function OrgSkillDetailPage({
               )}
             </div>
           ) : (
-            <CardEmpty>No cost data in this period.</CardEmpty>
+            !costRows.hidden && <CardEmpty>No cost data in this period.</CardEmpty>
           )}
         </Card>
 
         {/* CI correlation */}
-        {ciRows.length > 0 && (
+        {(ciRows.length > 0 || heldCi.hidden) && (
           <Card>
             <h3 className="text-xs text-text-3 uppercase tracking-widest mb-4">
               CI outcome correlation
             </h3>
+            <HiddenNote noun="skill" rows={heldCi} />
             <div className="space-y-2">
               {ciRows.map((r) => (
                 <div key={r.ciStatus ?? 'unknown'} className="flex justify-between items-center">

@@ -90,6 +90,7 @@ export async function getRepoExposure(
       write_calls: bigint;
     }[]
   >(Prisma.sql`
+    -- Work outside a repo is part of the calls per category on the same page.
     SELECT
       r.github_owner || '/' || r.github_name                     AS repo_name,
       ARRAY_AGG(DISTINCT e.user_id::text)                        AS user_ids,
@@ -101,10 +102,9 @@ export async function getRepoExposure(
     `)} e
     ${ORG_VISIBLE}
     JOIN interactive_sessions s ON s.session_id = e.session_id
-    JOIN repos r    ON r.id = s.repo_id
+    LEFT JOIN repos r ON r.id = s.repo_id
     WHERE ${ORG_VISIBLE_FILTER}
     GROUP BY r.github_owner, r.github_name
-    HAVING COUNT(*) FILTER (WHERE e.tool_category IN ('exec', 'web')) > 0
     ORDER BY (COUNT(*) FILTER (WHERE e.tool_category = 'exec')
               + COUNT(*) FILTER (WHERE e.tool_category = 'web')) DESC
   `);
@@ -117,7 +117,11 @@ export async function getRepoExposure(
       webCalls: Number(r.web_calls),
       writeCalls: Number(r.write_calls),
     }),
-    { limit, name: (r) => r.repo_name ?? 'unknown' },
+    {
+      isRest: (r) => r.repo_name === null || Number(r.exec_calls) + Number(r.web_calls) === 0,
+      limit,
+      name: (r) => r.repo_name ?? '',
+    },
   );
 }
 

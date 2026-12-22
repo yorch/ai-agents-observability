@@ -1,7 +1,7 @@
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { ArrowRightIcon } from '@/components/icons';
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HeldStat, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import {
   BarChart,
@@ -42,6 +42,7 @@ import {
   type ToolStatRow,
 } from '@/lib/org-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { type Held, shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 import { toolCategoryLabel } from '@/lib/tool-category-labels';
 
@@ -92,13 +93,15 @@ export default async function OrgToolsPage({
 
   // Totals come from the full-window category breakdown, not the capped Top-20
   // table (which would understate them); unique tools is its own uncapped count.
-  const totalCalls = categories.reduce((s, c) => s + c.callCount, 0);
-  const totalDenials = categories.reduce((s, c) => s + c.denyCount, 0);
+  // With a category hidden they are not totals, which `HeldStat` says.
+  const shownCategories = shownRows(categories);
+  const totalCalls = shownCategories.reduce((s, c) => s + c.callCount, 0);
+  const totalDenials = shownCategories.reduce((s, c) => s + c.denyCount, 0);
   const overallDenyRate = totalCalls > 0 ? totalDenials / totalCalls : 0;
   // Per call, over every tool. A mean of per-tool means lets one rare slow tool
   // set the headline.
-  const timedCalls = categories.reduce((s, c) => s + c.timedCallCount, 0);
-  const totalDurationMs = categories.reduce((s, c) => s + c.totalDurationMs, 0);
+  const timedCalls = shownCategories.reduce((s, c) => s + c.timedCallCount, 0);
+  const totalDurationMs = shownCategories.reduce((s, c) => s + c.totalDurationMs, 0);
   const overallAvgDuration = timedCalls > 0 ? Math.round(totalDurationMs / timedCalls) : null;
 
   return (
@@ -112,42 +115,58 @@ export default async function OrgToolsPage({
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label="Tool calls" value={totalCalls.toLocaleString()} sub="in this period" />
+        <HeldStat
+          label="Tool calls"
+          noun="category"
+          rows={categories}
+          sub="in this period"
+          value={() => totalCalls.toLocaleString()}
+        />
         <Stat
           label="Unique tools"
           value={uniqueTools.toLocaleString()}
           sub="called at least once"
         />
-        <Stat
+        <HeldStat
           label="Denial rate"
+          noun="category"
+          rows={categories}
           sub="tool calls that were refused"
-          value={totalCalls > 0 ? `${(overallDenyRate * 100).toFixed(1)}%` : '—'}
-          accent={overallDenyRate > 0.05 ? 'warn' : undefined}
+          value={() => (totalCalls > 0 ? `${(overallDenyRate * 100).toFixed(1)}%` : '—')}
+          accent={() => (overallDenyRate > 0.05 ? 'warn' : undefined)}
         />
-        <Stat label="Avg duration" value={fmtDurationOrDash(overallAvgDuration)} sub="per call" />
+        <HeldStat
+          label="Avg duration"
+          noun="category"
+          rows={categories}
+          sub="per call"
+          value={() => fmtDurationOrDash(overallAvgDuration)}
+        />
       </div>
 
       {/* Daily volume trend */}
-      {dailyVolume.length > 0 && (
+      {(shownRows(dailyVolume).length > 0 || dailyVolume.hidden) && (
         <Card title="Daily tool calls">
-          <DailyVolumeBars volume={dailyVolume} />
-          <HiddenNote noun="day" rows={dailyVolume} />
+          <HeldRows empty={null} noun="day" rows={dailyVolume}>
+            {(shown) => <DailyVolumeBars volume={shown} />}
+          </HeldRows>
         </Card>
       )}
 
       {/* Top tools table */}
       <Card title="Top 20 tools" contentClassName="space-y-3">
-        <HiddenNote noun="tool" rows={tools} />
-        {tools.length === 0 ? (
-          tools.hidden ? null : (
-            <CardEmpty>No tool activity in this period.</CardEmpty>
-          )
-        ) : (
-          <>
-            <ToolsTable tools={tools} />
-            <CostAttributionNote coverage={coverage} />
-          </>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No tool activity in this period.</CardEmpty>}
+          noun="tool"
+          rows={tools}
+        >
+          {(shown) => (
+            <>
+              <ToolsTable tools={shown} />
+              <CostAttributionNote coverage={coverage} />
+            </>
+          )}
+        </HeldRows>
       </Card>
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -157,79 +176,88 @@ export default async function OrgToolsPage({
           caption="Without the calls that start a subagent. Calls with no category count as Other."
           contentClassName="space-y-3"
         >
-          <HiddenNote noun="category" rows={categories} />
-          {categories.length === 0 ? (
-            categories.hidden ? null : (
-              <CardEmpty>No tool activity in this period.</CardEmpty>
-            )
-          ) : (
-            <CategoryBreakdown categories={categories} />
-          )}
+          <HeldRows
+            empty={<CardEmpty>No tool activity in this period.</CardEmpty>}
+            noun="category"
+            rows={categories}
+          >
+            {(shown) => <CategoryBreakdown categories={shown} />}
+          </HeldRows>
         </Card>
 
         {/* MCP servers */}
         <Card title="MCP servers" contentClassName="space-y-3">
-          <HiddenNote noun="server" rows={mcpServers} />
-          {mcpServers.length === 0 ? (
-            mcpServers.hidden ? null : (
-              <CardEmpty>No MCP usage in this period.</CardEmpty>
-            )
-          ) : (
-            <McpTable servers={mcpServers} />
-          )}
+          <HeldRows
+            empty={<CardEmpty>No MCP usage in this period.</CardEmpty>}
+            noun="server"
+            rows={mcpServers}
+          >
+            {(shown) => <McpTable anyHidden={mcpServers.hidden !== undefined} servers={shown} />}
+          </HeldRows>
         </Card>
       </div>
 
       {/* Skills & slash commands — always rendered so the section is visible even before data */}
       <Card title="Skills & slash commands" contentClassName="space-y-3">
-        <HiddenNote noun="skill" rows={skills} />
-        {skills.length === 0 ? (
-          skills.hidden ? null : (
+        <HeldRows
+          empty={
             <CardEmpty>
               No skill or slash command invocations in this period. Skills are captured when the{' '}
               <span className="font-mono text-text-2">Skill</span> tool fires (e.g.{' '}
               <span className="font-mono text-text-2">/code-review</span>,{' '}
               <span className="font-mono text-text-2">/commit</span>).
             </CardEmpty>
-          )
-        ) : (
-          <>
-            <SkillsTable skills={skills} adoption={skillAdoption} />
-            <CostAttributionNote coverage={coverage} />
-          </>
-        )}
+          }
+          noun="skill"
+          rows={skills}
+        >
+          {(shown) => (
+            <>
+              <SkillsTable skills={shown} adoption={skillAdoption} />
+              <CostAttributionNote coverage={coverage} />
+            </>
+          )}
+        </HeldRows>
       </Card>
 
       {/* Team skill matrix */}
-      {teamSkillMatrix.length > 0 && (
+      {(shownRows(teamSkillMatrix).length > 0 || teamSkillMatrix.hidden) && (
         <Card
           title="Skill adoption by team"
           caption="Which skills each team uses most"
           contentClassName="space-y-3"
         >
-          <TeamSkillMatrix rows={teamSkillMatrix} />
+          <HeldRows empty={null} noun="count" rows={teamSkillMatrix}>
+            {(shown) => (
+              <TeamSkillMatrix hidden={new Set(teamSkillMatrix.hidden?.names)} rows={shown} />
+            )}
+          </HeldRows>
         </Card>
       )}
 
       {/* Skill workflows */}
-      {skillSequences.length > 0 && (
+      {(shownRows(skillSequences).length > 0 || skillSequences.hidden) && (
         <Card
           title="Skill workflows"
           caption="Most common consecutive skill pairs within sessions"
           contentClassName="space-y-3"
         >
-          <SkillSequences rows={skillSequences} />
+          <HeldRows empty={null} noun="sequence" rows={skillSequences}>
+            {(shown) => <SkillSequences rows={shown} />}
+          </HeldRows>
         </Card>
       )}
 
       {/* Skill ROI */}
-      {skillRoi.length > 0 && (
+      {(shownRows(skillRoi).length > 0 || skillRoi.hidden) && (
         <Card
           title="Skill × PR CI status"
           caption="Sessions using each skill, broken down by PR CI outcome"
           contentClassName="space-y-3"
         >
-          <SkillRoiTable rows={skillRoi} />
+          <HeldRows empty={null} noun="skill" rows={skillRoi}>
+            {(shown) => <SkillRoiTable rows={shown} />}
+          </HeldRows>
         </Card>
       )}
     </div>
@@ -379,7 +407,7 @@ function CategoryBreakdown({ categories }: { categories: CategoryStatRow[] }) {
   );
 }
 
-function McpTable({ servers }: { servers: McpServerRow[] }) {
+function McpTable({ anyHidden, servers }: { anyHidden: boolean; servers: McpServerRow[] }) {
   const grouped = new Map<
     string,
     { tools: McpServerRow[]; totalCalls: number; users: Set<number> }
@@ -402,7 +430,9 @@ function McpTable({ servers }: { servers: McpServerRow[] }) {
         <div key={server} className="space-y-2">
           <div className="flex justify-between items-baseline">
             <span className="font-mono text-xs font-semibold text-text">{server}</span>
-            <span className="text-xs text-text-3">{data.totalCalls.toLocaleString()} calls</span>
+            <span className="text-xs text-text-3">
+              {data.totalCalls.toLocaleString()} calls{anyHidden && ', without hidden tools'}
+            </span>
           </div>
           <div className="pl-3 space-y-1 border-l border-border">
             {data.tools.map((t) => (
@@ -424,9 +454,15 @@ function McpTable({ servers }: { servers: McpServerRow[] }) {
   );
 }
 
-function SkillsTable({ adoption, skills }: { adoption: SkillAdoptionRow[]; skills: SkillRow[] }) {
+function SkillsTable({
+  adoption,
+  skills,
+}: {
+  adoption: Held<SkillAdoptionRow>;
+  skills: SkillRow[];
+}) {
   const maxCalls = Math.max(...skills.map((s) => s.callCount), 1);
-  const adoptionByName = new Map(adoption.map((a) => [a.name, a]));
+  const adoptionByName = new Map(shownRows(adoption).map((a) => [a.name, a]));
 
   return (
     <Table
@@ -491,6 +527,8 @@ function SkillsTable({ adoption, skills }: { adoption: SkillAdoptionRow[]; skill
                   {' / '}
                   <span>{adp.returningUsers}</span>
                 </span>
+              ) : adoption.hidden?.names.includes(s.name) ? (
+                'hidden'
               ) : (
                 '—'
               )}
@@ -502,7 +540,14 @@ function SkillsTable({ adoption, skills }: { adoption: SkillAdoptionRow[]; skill
   );
 }
 
-function TeamSkillMatrix({ rows }: { rows: TeamSkillRow[] }) {
+function TeamSkillMatrix({
+  hidden,
+  rows,
+}: {
+  /** The names of the hidden counts, `skill (team)`. */
+  hidden: Set<string>;
+  rows: TeamSkillRow[];
+}) {
   // Group skills by name, collect teams
   const bySkill = new Map<string, { kind: string; teams: Map<string, number> }>();
   for (const r of rows) {
@@ -546,7 +591,9 @@ function TeamSkillMatrix({ rows }: { rows: TeamSkillRow[] }) {
                 {count != null ? (
                   <span className="text-text-2">{count.toLocaleString()}</span>
                 ) : (
-                  <span className="text-text-3">—</span>
+                  <span className="text-text-3">
+                    {hidden.has(`${name} (${t})`) ? 'hidden' : '—'}
+                  </span>
                 )}
               </Cell>
             );

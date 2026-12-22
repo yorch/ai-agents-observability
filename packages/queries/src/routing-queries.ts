@@ -10,6 +10,7 @@ import {
 } from '@ai-agents-observability/schemas';
 import { addNullable } from './attribution-coverage';
 import type { OrgModelRoutingRow } from './org-queries';
+import { type HiddenGroups, hiddenNote } from './small-groups';
 
 // Pure recommendation logic layered on top of getOrgModelRoutingBreakdown's
 // already-visibility-scoped rows (see org-queries.ts). No DB/network access here —
@@ -39,6 +40,21 @@ export const MIN_ROUTING_CHEAP_SPEND_USD = 5;
 // Above these a recommendation is called high-confidence rather than medium.
 const HIGH_CONFIDENCE_SPEND_USD = 20;
 const HIGH_CONFIDENCE_CALLS = 100;
+
+/**
+ * What to say about a simulation of `model` when rows it would add up are hidden, or null.
+ * Without it a sum over the visible rows reads as all of the model's spend, or as none.
+ */
+export function hiddenRoutingNote(
+  hidden: HiddenGroups | undefined,
+  model: string,
+  cheapCategories: readonly string[],
+): string | null {
+  const names = (hidden?.names ?? []).filter((name) =>
+    cheapCategories.some((category) => name === `${model} / ${category}`),
+  );
+  return hiddenNote({ count: names.length, names });
+}
 
 export type RoutingRecommendation = {
   agentType: string;

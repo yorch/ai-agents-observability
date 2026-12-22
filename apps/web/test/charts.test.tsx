@@ -4,6 +4,8 @@ import { ActivityCalendar } from '../src/components/team-org/ActivityCalendar';
 import { CostDurationScatter, durationTicks } from '../src/components/team-org/CostDurationScatter';
 import { BarChart, HBars } from '../src/components/ui';
 import { axisMoney, axisTicks, labelStep, niceMax } from '../src/components/ui/chart/scale';
+import { held } from '../src/lib/small-groups';
+import type { ScopedTrendPoint } from '../src/lib/trend-queries';
 
 const text = (html: string) =>
   html
@@ -91,7 +93,7 @@ describe('ActivityCalendar', () => {
           end: new Date('2026-12-10T12:00:00Z'),
           start: new Date('2026-12-02T00:00:00Z'),
         }}
-        points={[]}
+        points={held<ScopedTrendPoint>([])}
       />,
     );
     const tips = [...html.matchAll(/data-tip="([^"|]+)\|/g)].map((m) => m[1]);

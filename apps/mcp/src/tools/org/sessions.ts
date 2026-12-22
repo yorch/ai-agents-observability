@@ -10,15 +10,21 @@ import {
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { countDistinctToolCalls } from '@ai-agents-observability/queries/audit-queries';
 import {
+  orgViewIsHidden,
   type SessionSearchFilters,
   searchSessions,
   searchTranscripts,
 } from '@ai-agents-observability/queries/org-queries';
-import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
+import { getOrgSearchCounts } from '@ai-agents-observability/queries/page-queries/org';
 import {
   getSessionOrgContext,
   type SessionOrgContext,
 } from '@ai-agents-observability/queries/sessions-queries';
+import {
+  hiddenBecause,
+  hiddenNote,
+  shownRows,
+} from '@ai-agents-observability/queries/small-groups';
 import {
   asUntrusted,
   orgCompareSessions,
@@ -31,7 +37,7 @@ import {
 
 import { defineTool, McpToolError, type ToolCtx } from '../registry';
 import { type Include, loadSessionDetail, type OwnerInfo } from './session-detail';
-import { hydrateSummaries, isUuid, pageBy, personRef, toPanel } from './shared';
+import { emptyPanel, hydrateSummaries, isUuid, pageBy, personRef, toPanel } from './shared';
 import { transcriptPage } from './transcripts';
 
 type SessionAccess = 'admin' | 'grant';
@@ -278,25 +284,20 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
           : 'Filters apply to individual sessions, which only an org admin can list. Call without filters for org totals.',
       );
     }
-    const facets = await getOrgSearchFacets();
+    const reason = admin ? 'Individual sessions need the org:sessions permission.' : undefined;
+    // These counts have no period, so neither has the question who is behind them.
+    if (await orgViewIsHidden(new Date(0), false)) {
+      const hint = [hiddenBecause('have recorded sessions'), reason].filter(Boolean).join(' ');
+      return { aggregates: emptyPanel('search_facets', hint), mode: 'aggregate' as const };
+    }
+    const { agents, shapes } = await getOrgSearchCounts(false);
     const rows = [
-      ...facets.agentFacets.map((f) => ({
-        facet: 'agent',
-        sessions: f._count._all,
-        value: f.agentType,
-      })),
-      ...facets.shapeFacets.map((f) => ({
-        facet: 'shape',
-        sessions: f._count._all,
-        value: f.shapeLabel,
-      })),
+      ...shownRows(agents).map((f) => ({ facet: 'agent', sessions: f.count, value: f.name })),
+      ...shownRows(shapes).map((f) => ({ facet: 'shape', sessions: f.count, value: f.name })),
     ];
+    const notes = [reason, hiddenNote(agents.hidden, 'agent'), hiddenNote(shapes.hidden, 'shape')];
     return {
-      aggregates: toPanel(
-        'search_facets',
-        rows,
-        admin ? 'Individual sessions need the org:sessions permission.' : undefined,
-      ),
+      aggregates: toPanel('search_facets', rows, notes.filter(Boolean).join(' ') || undefined),
       mode: 'aggregate' as const,
     };
   }

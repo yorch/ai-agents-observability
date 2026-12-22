@@ -21,7 +21,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
-import { dayRangeProblem } from '@/lib/reporting-range';
+import { dayFilterLabel, dayInputValue, dayRangeProblem } from '@/lib/reporting-range';
 import { agentParam, textParam } from '@/lib/route-params';
 import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
 import { type FrictionBand, listDistinctRepos, listSessions } from '@/lib/sessions-queries';
@@ -149,6 +149,9 @@ export default async function SessionsPage({
     if (key === 'agent') {
       return agentDisplayName(value);
     }
+    if (key === 'from' || key === 'to') {
+      return dayFilterLabel(value);
+    }
     return key === 'status' || key === 'mode' || key === 'band' ? enumLabel(value) : value;
   };
   const chips = Object.entries(filters)
@@ -248,11 +251,16 @@ export default async function SessionsPage({
           )}
 
           <Field label="From" htmlFor="from-filter">
-            <Input id="from-filter" type="date" name="from" defaultValue={from ?? ''} />
+            <Input
+              id="from-filter"
+              type="date"
+              name="from"
+              defaultValue={dayInputValue(dateFrom)}
+            />
           </Field>
 
           <Field label="To" htmlFor="to-filter">
-            <Input id="to-filter" type="date" name="to" defaultValue={to ?? ''} />
+            <Input id="to-filter" type="date" name="to" defaultValue={dayInputValue(dateTo)} />
           </Field>
         </div>
 

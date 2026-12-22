@@ -8,7 +8,7 @@ import { parseReportRange } from '@/lib/reporting-range';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { textParam } from '@/lib/route-params';
 import { getOrgCostDuration } from '@/lib/scatter-queries';
-import { VIEW_HIDDEN } from '@/lib/small-groups';
+import { shownRows, VIEW_HIDDEN } from '@/lib/small-groups';
 import {
   getOrgActivityHeatmap,
   getOrgConcurrency,
@@ -71,7 +71,7 @@ export default async function OrgTrendsPage({
       )}
       {isHidden ? (
         <EmptyState>{VIEW_HIDDEN}</EmptyState>
-      ) : points.length === 0 ? (
+      ) : shownRows(points).length === 0 ? (
         points.hidden ? null : (
           <EmptyState title="No activity in this period">
             No developer who shares activity with the org ran a session in this period. Try a longer

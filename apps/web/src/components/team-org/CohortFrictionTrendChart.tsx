@@ -1,6 +1,8 @@
 import { AreaLine, Card, CardEmpty } from '@/components/ui';
 import type { FrictionTrendBucket } from '@/lib/effectiveness-queries';
 import { fmtDayShort, fmtFriction } from '@/lib/fmt';
+import type { Held } from '@/lib/small-groups';
+import { HeldRows } from './HiddenGroups';
 
 const day = (date: string | undefined) => (date ? fmtDayShort(new Date(date)) : '');
 
@@ -10,28 +12,35 @@ export function CohortFrictionTrendChart({
   points,
   title,
 }: {
-  points: FrictionTrendBucket[];
+  points: Held<FrictionTrendBucket>;
   title: string;
 }) {
   return (
     <Card
       title={title}
+      contentClassName="space-y-3"
       caption="How often sessions got stuck, median per week. 0 is smooth, 1 is stuck."
     >
-      {points.length === 0 ? (
-        <CardEmpty>
-          Too few scored sessions per week. A trend from so few could point to one person.
-        </CardEmpty>
-      ) : (
-        <AreaLine
-          ariaLabel="Weekly median friction score"
-          points={points.map((p) => p.median)}
-          pointLabels={points.map((p) => `Week of ${day(p.weekStart)}`)}
-          startLabel={day(points[0]?.weekStart)}
-          midLabel={`Week starting (UTC) · latest ${fmtFriction(points[points.length - 1]?.median ?? 0)}`}
-          endLabel={day(points[points.length - 1]?.weekStart)}
-        />
-      )}
+      <HeldRows
+        empty={
+          <CardEmpty>
+            Too few scored sessions per week. A trend from so few could point to one person.
+          </CardEmpty>
+        }
+        noun="week"
+        rows={points}
+      >
+        {(shown) => (
+          <AreaLine
+            ariaLabel="Weekly median friction score"
+            points={shown.map((p) => p.median)}
+            pointLabels={shown.map((p) => `Week of ${day(p.weekStart)}`)}
+            startLabel={day(shown[0]?.weekStart)}
+            midLabel={`Week starting (UTC) · latest ${fmtFriction(shown[shown.length - 1]?.median ?? 0)}`}
+            endLabel={day(shown[shown.length - 1]?.weekStart)}
+          />
+        )}
+      </HeldRows>
     </Card>
   );
 }

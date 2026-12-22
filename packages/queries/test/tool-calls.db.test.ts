@@ -10,6 +10,7 @@ import { getJiraSpend } from '../src/roi-queries';
 import * as security from '../src/security-queries';
 import { getSessionOutcome } from '../src/session-compare-queries';
 import * as sessions from '../src/sessions-queries';
+import { shownRows } from '../src/small-groups';
 import * as quality from '../src/subject-quality-queries';
 import * as team from '../src/team-queries';
 import { getOrgConcurrency, getTeamConcurrency } from '../src/trend-queries';
@@ -180,11 +181,11 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     expect(mine).toMatchObject([expected]);
     const forTeam = await team.getTeamMcpDetails(users, since);
     expect(forTeam.filter((r) => r.mcpServer === SERVER)).toMatchObject([expected]);
-    const forOrg = await org.getMcpServerDetails(since, true);
+    const forOrg = shownRows(await org.getMcpServerDetails(since, true));
     expect(forOrg.filter((r) => r.mcpServer === SERVER)).toMatchObject([expected]);
-    const usage = await org.getMcpServerUsage(since, true);
+    const usage = shownRows(await org.getMcpServerUsage(since, true));
     expect(usage.filter((r) => r.mcpServer === SERVER)).toMatchObject([{ callCount: 4 }]);
-    const egress = await security.getEgressServers(since, true);
+    const egress = shownRows(await security.getEgressServers(since, true));
     expect(egress.find((r) => r.server === SERVER)).toMatchObject({ totalCalls: 4 });
     const split = await quality.getMcpFailureSplit(users, since);
     expect(split).toMatchObject([{ calls: 4, knownCalls: 2, toolErrors: 0, unavailable: 1 }]);
@@ -208,13 +209,13 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const slash = await insights.getSlashCommands(USER, since);
     expect(slash.find((r) => r.command === COMMAND)).toMatchObject({ useCount: 1 });
     for (const rows of [
-      await org.getSkillUsage(since, true),
+      shownRows(await org.getSkillUsage(since, true)),
       await team.getTeamSkillUsage(users, since),
     ]) {
       expect(rows.find((r) => r.name === SKILL)).toMatchObject({ callCount: 1 });
       expect(rows.find((r) => r.name === COMMAND)).toMatchObject({ callCount: 1 });
     }
-    const matrix = await org.getTeamSkillMatrix(since, true);
+    const matrix = shownRows(await org.getTeamSkillMatrix(since, true));
     expect(matrix.find((r) => r.name === SKILL)).toMatchObject({ callCount: 1 });
     expect(await sessions.getSessionSkills(USER, CLAUDE)).toMatchObject([
       { skillName: SKILL, useCount: 1 },
@@ -227,7 +228,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const mine = await insights.getSubagentUsage(USER, since);
     expect(mine).toMatchObject([{ subagentType: AGENT, useCount: 1 }]);
     for (const rows of [
-      await org.getOrgSubagentStats(since, true),
+      shownRows(await org.getOrgSubagentStats(since, true)),
       await team.getTeamSubagentStats(users, since),
     ]) {
       expect(rows.find((r) => r.subagentType === AGENT)).toMatchObject({ spawnCount: 1 });
@@ -256,7 +257,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const categories = await team.getTeamToolCategoryBreakdown(users, since);
     // The tools surfaces leave subagent spawns to their own table.
     expect(categories.reduce((n, r) => n + r.callCount, 0)).toBe(6);
-    const orgTools = await org.getToolStats(since, true, 10_000);
+    const orgTools = shownRows(await org.getToolStats(since, true, 10_000));
     expect(orgTools.find((r) => r.toolName === CODEX_TOOL)).toMatchObject({ callCount: 1 });
   });
 
@@ -300,7 +301,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
 
   it('ticket spend leaves out a developer who opted out of org sharing', async () => {
     const { tickets } = await getJiraSpend(since, true, { ticketLimit: 10_000 });
-    expect(tickets.find((r) => r.jiraKey === JIRA)).toMatchObject({
+    expect(shownRows(tickets).find((r) => r.jiraKey === JIRA)).toMatchObject({
       sessionCostUsd: 2,
       sessionCount: 2,
     });
@@ -324,7 +325,7 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
     const window = { until: at(45) };
     const points = await getTeamConcurrency(users, at(30), window);
     expect(points.at(-1)).toMatchObject({ peakConcurrent: 2, sessionCount: 2 });
-    const orgPoints = await getOrgConcurrency(at(30), true, window);
+    const orgPoints = shownRows(await getOrgConcurrency(at(30), true, window));
     expect(orgPoints.at(-1)?.sessionCount).toBeGreaterThanOrEqual(2);
     // A window that ended before now stops there.
     const past = { until: new Date(since.getTime() + 60_000) };

@@ -1,6 +1,7 @@
 import { Card, Cell, ChartHover, cx, Row, ScrollX, Table } from '@/components/ui';
 import { fmtDate, fmtDayShort, fmtUsd } from '@/lib/fmt';
-import type { ScopedTrendPoint } from '@/lib/trend-queries';
+import { type Held, MIN_GROUP_USERS, shownRows } from '@/lib/small-groups';
+import { type ScopedTrendPoint, trendDayName } from '@/lib/trend-queries';
 
 /** The days a view covers, as passed to the queries that produced its points. */
 export type TrendPeriod = { end: Date; start: Date };
@@ -10,13 +11,44 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 /** Epoch day 0 was a Thursday. */
 const mondayIndex = (epochDay: number) => (epochDay + 3) % 7;
 
+const HIDDEN_CELL = 'rounded-sm border border-dashed border-text-3';
+
 /** Fill strength of a day or hour cell, shared with its scale. */
 export function heat(value: number, max: number): number {
   return value > 0 ? 0.2 + 0.8 * Math.sqrt(value / max) : 0.08;
 }
 
+/**
+ * One day or hour. A hidden one is an outline: a pale fill would say "no sessions", and
+ * there were some.
+ */
+export function HeatCell({
+  isHidden,
+  max,
+  name,
+  sessions,
+}: {
+  isHidden: boolean;
+  max: number;
+  name: string;
+  sessions: number;
+}) {
+  return isHidden ? (
+    <span
+      className={cx('h-5', HIDDEN_CELL)}
+      data-tip={`${name}|Hidden: fewer than ${MIN_GROUP_USERS} developers`}
+    />
+  ) : (
+    <span
+      className="h-5 rounded-sm bg-accent-muted"
+      data-tip={`${name}|${sessions.toLocaleString()} ${sessions === 1 ? 'session' : 'sessions'}`}
+      style={{ opacity: heat(sessions, max) }}
+    />
+  );
+}
+
 /** What a light and a dark cell stand for. */
-export function HeatScale({ max }: { max: number }) {
+export function HeatScale({ anyHidden, max }: { anyHidden: boolean; max: number }) {
   const steps = [...new Set([0, 1, Math.round(max / 4), max])].sort((a, b) => a - b);
   return (
     <ul className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-text-2">
@@ -31,6 +63,12 @@ export function HeatScale({ max }: { max: number }) {
           {n.toLocaleString()}
         </li>
       ))}
+      {anyHidden && (
+        <li className="flex items-center gap-1.5">
+          <span aria-hidden="true" className={cx(HIDDEN_CELL, 'h-3 w-3')} />
+          hidden
+        </li>
+      )}
     </ul>
   );
 }
@@ -42,12 +80,14 @@ export function HeatScale({ max }: { max: number }) {
  */
 export function ActivityCalendar({
   period,
-  points,
+  points: rows,
 }: {
   period: TrendPeriod;
-  points: ScopedTrendPoint[];
+  points: Held<ScopedTrendPoint>;
 }) {
-  const byDay = new Map(points.map((point) => [point.day.toISOString().slice(0, 10), point]));
+  const points = shownRows(rows);
+  const hiddenDays = new Set(rows.hidden?.names);
+  const byDay = new Map(points.map((point) => [trendDayName(point.day), point]));
   const first = Math.floor(period.start.getTime() / DAY_MS);
   const last = Math.max(first, Math.floor(period.end.getTime() / DAY_MS));
   const firstMonday = first - mondayIndex(first);
@@ -91,13 +131,14 @@ export function ActivityCalendar({
                     return <span key={epochDay} />;
                   }
                   const day = new Date(epochDay * DAY_MS);
-                  const sessions = byDay.get(day.toISOString().slice(0, 10))?.sessionCount ?? 0;
+                  const sessions = byDay.get(trendDayName(day))?.sessionCount ?? 0;
                   return (
-                    <span
-                      className="h-5 rounded-sm bg-accent-muted"
-                      data-tip={`${weekday}, ${fmtDate(day)}|${sessions.toLocaleString()} ${sessions === 1 ? 'session' : 'sessions'}`}
+                    <HeatCell
+                      isHidden={hiddenDays.has(trendDayName(day))}
                       key={epochDay}
-                      style={{ opacity: heat(sessions, max) }}
+                      max={max}
+                      name={`${weekday}, ${fmtDate(day)}`}
+                      sessions={sessions}
                     />
                   );
                 })}
@@ -106,7 +147,7 @@ export function ActivityCalendar({
           </div>
         </ScrollX>
       </ChartHover>
-      <HeatScale max={max} />
+      <HeatScale anyHidden={hiddenDays.size > 0} max={max} />
       <details className="mt-4 text-sm text-text-2">
         <summary className="cursor-pointer text-text-3">View calendar data</summary>
         <Table

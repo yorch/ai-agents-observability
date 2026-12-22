@@ -5,7 +5,7 @@ import { AdoptionFunnel } from '@/components/team-org/AdoptionFunnel';
 import { CohortFrictionTable } from '@/components/team-org/CohortFrictionTable';
 import { CohortFrictionTrendChart } from '@/components/team-org/CohortFrictionTrendChart';
 import { DateRangePicker } from '@/components/team-org/DateRangePicker';
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { ModelGovernanceTable } from '@/components/team-org/ModelGovernanceTable';
 import { ORG_POPULATION } from '@/components/team-org/PageHeader';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
@@ -41,11 +41,16 @@ import {
   getTeamSpendForecast,
   getWeeklyCostTrend,
   orgViewIsHidden,
+  type TeamModelGovernanceRow,
 } from '@/lib/org-queries';
 import { getGuardMetrics, getSpendActuals } from '@/lib/projection-queries';
-import { listClosedProjections, realizeProjection } from '@/lib/projections';
+import {
+  listClosedProjections,
+  type RegisteredProjection,
+  realizeProjection,
+} from '@/lib/projections';
 import { canViewIndividuals, isOrgAdmin, requireOrgViewer } from '@/lib/roles';
-import { VIEW_HIDDEN } from '@/lib/small-groups';
+import { held, hiddenBecause, shownRows } from '@/lib/small-groups';
 import { teamHref } from '@/lib/team-path';
 import { daysAgo } from '@/lib/time';
 
@@ -102,7 +107,9 @@ export default async function OrgDashboardPage({
     getOrgEffectiveness(since, canView),
     getOrgFrictionTrend(since, canView),
     getOrgAdoptionFunnel(range),
-    isAdmin ? getTeamModelGovernance(since, canView) : Promise.resolve([]),
+    isAdmin
+      ? getTeamModelGovernance(since, canView)
+      : Promise.resolve(held<TeamModelGovernanceRow>([])),
     getSpendForecast(monthStart, last7Start, canView),
     getTeamSpendForecast(last7Start, canView),
     getActiveBudget(),
@@ -110,8 +117,6 @@ export default async function OrgDashboardPage({
   ]);
 
   const { current: summary, deltas } = summaryWithDelta;
-
-  const modelTotalCost = modelCost.reduce((s, r) => s + r.costUsd, 0);
 
   // Registration is what makes these claims checkable later; `SpendForecast` renders from
   // the registered objects, so a forecast that reaches the screen is on the record by
@@ -124,11 +129,11 @@ export default async function OrgDashboardPage({
     monthStart,
     now,
   });
-  const forecastIsHidden =
-    forecast.last7Spend === null ||
-    forecast.mtdSpend === null ||
-    [claims.month, claims.rolling30d].some((c) => c && !claimIsShown(c, canView));
-  const teamClaims = teamForecast.flatMap((t) => {
+  // Current numbers decide about the card. A claim is kept as first recorded, so one from the
+  // quiet first day of a month hides itself and not the card for the rest of that month.
+  const forecastIsHidden = forecast.last7Spend === null || forecast.mtdSpend === null;
+  const shownClaim = (claim: RegisteredProjection) => (claimIsShown(claim, canView) ? claim : null);
+  const teamClaims = shownRows(teamForecast).flatMap((t) => {
     const projection = claims.teams.get(t.teamSlug);
     return projection && claimIsShown(projection, canView)
       ? [{ projection, teamName: t.teamName, teamSlug: t.teamSlug }]
@@ -211,23 +216,26 @@ export default async function OrgDashboardPage({
       </div>
 
       {/* Weekly cost trend */}
-      {trend.length > 0 && (
+      {(shownRows(trend).length > 0 || trend.hidden) && (
         <Card
           title="Weekly cost trend"
           caption="Cost of the sessions that started each week, last twelve weeks."
         >
-          <BarChart
-            data={trend.map((t) => ({
-              label: fmtDayShort(new Date(t.day)),
-              values: [t.costUsd],
-            }))}
-            axisFormat={axisMoney}
-            format={fmtUsd}
-            series={['Cost']}
-            xTitle="Week starting (UTC)"
-            yTitle="Cost (USD)"
-          />
-          <HiddenNote noun="week" rows={trend} />
+          <HeldRows empty={null} noun="week" rows={trend}>
+            {(shown) => (
+              <BarChart
+                data={shown.map((t) => ({
+                  label: fmtDayShort(new Date(t.day)),
+                  values: [t.costUsd],
+                }))}
+                axisFormat={axisMoney}
+                format={fmtUsd}
+                series={['Cost']}
+                xTitle="Week starting (UTC)"
+                yTitle="Cost (USD)"
+              />
+            )}
+          </HeldRows>
         </Card>
       )}
 
@@ -246,15 +254,15 @@ export default async function OrgDashboardPage({
               : null
           }
           dailyRunRate={(forecast.last7Spend ?? 0) / 7}
-          monthClaim={claims.month}
-          rolling30dClaim={claims.rolling30d}
+          monthClaim={shownClaim(claims.month)}
+          rolling30dClaim={shownClaim(claims.rolling30d)}
           teamClaims={teamClaims}
         />
       )}
 
       {forecastIsHidden && (
-        <Card title="Spend forecast">
-          <CardEmpty>{VIEW_HIDDEN}</CardEmpty>
+        <Card title="Cost forecast">
+          <CardEmpty>{hiddenBecause('were active in the last 7 days or this month')}</CardEmpty>
         </Card>
       )}
       <HiddenNote noun="team" rows={teamForecast} />
@@ -262,7 +270,12 @@ export default async function OrgDashboardPage({
       {/* …and how the closed months actually came out. */}
       <ProjectionRealization
         caption="Each month's cost projection is recorded when it is shown, then compared against what the month actually cost. A month with too few sessions is marked as not measurable."
-        realizations={monthRealizations}
+        realizations={held(
+          monthRealizations,
+          closedMonths.length > monthRealizations.length
+            ? { count: closedMonths.length - monthRealizations.length, names: [] }
+            : undefined,
+        )}
         title="Cost forecast vs actual"
       />
 
@@ -276,110 +289,116 @@ export default async function OrgDashboardPage({
           caption="A person who is in two teams counts in both, so the teams can add up to more than the total."
           contentClassName="space-y-3"
         >
-          <HiddenNote noun="team" rows={teamCost} />
-          {teamCost.length === 0 ? (
-            teamCost.hidden ? null : (
-              <CardEmpty>No team activity in this period.</CardEmpty>
-            )
-          ) : (
-            <Table
-              columns={[
-                { label: 'Team' },
-                { align: 'right', label: 'Developers' },
-                { align: 'right', label: 'Sessions' },
-                { align: 'right', label: 'Cost' },
-              ]}
-            >
-              {teamCost.slice(0, 10).map((t) => (
-                <Row key={t.teamSlug}>
-                  <Cell>
-                    {isAdmin ? (
-                      <a href={teamHref(t.teamSlug)} className="text-accent hover:underline">
-                        {t.teamName}
-                      </a>
-                    ) : (
-                      t.teamName
-                    )}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {t.userCount}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {t.sessionCount}
-                  </Cell>
-                  <Cell num>{fmtUsd(t.costUsd)}</Cell>
-                </Row>
-              ))}
-            </Table>
-          )}
+          <HeldRows
+            empty={<CardEmpty>No team activity in this period.</CardEmpty>}
+            noun="team"
+            rows={teamCost}
+          >
+            {(shown) => (
+              <Table
+                columns={[
+                  { label: 'Team' },
+                  { align: 'right', label: 'Developers' },
+                  { align: 'right', label: 'Sessions' },
+                  { align: 'right', label: 'Cost' },
+                ]}
+              >
+                {shown.slice(0, 10).map((t) => (
+                  <Row key={t.teamSlug}>
+                    <Cell>
+                      {isAdmin ? (
+                        <a href={teamHref(t.teamSlug)} className="text-accent hover:underline">
+                          {t.teamName}
+                        </a>
+                      ) : (
+                        t.teamName
+                      )}
+                    </Cell>
+                    <Cell num className="text-text-2">
+                      {t.userCount}
+                    </Cell>
+                    <Cell num className="text-text-2">
+                      {t.sessionCount}
+                    </Cell>
+                    <Cell num>{fmtUsd(t.costUsd)}</Cell>
+                  </Row>
+                ))}
+              </Table>
+            )}
+          </HeldRows>
         </Card>
 
         {/* Cost by repo */}
         <Card title="Cost by repo (top 10)" contentClassName="space-y-3">
-          <HiddenNote noun="repo" rows={repoCost} />
-          {repoCost.length === 0 ? (
-            repoCost.hidden ? null : (
-              <CardEmpty>No repo activity in this period.</CardEmpty>
-            )
-          ) : (
-            <Table
-              columns={[
-                { label: 'Repo' },
-                { align: 'right', label: 'Sessions' },
-                { align: 'right', label: 'Cost' },
-              ]}
-            >
-              {repoCost.slice(0, 10).map((r) => (
-                <Row key={`${r.repoOwner}/${r.repoName}`}>
-                  <Cell className="text-xs">
-                    {r.repoOwner}/{r.repoName}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {r.sessionCount}
-                  </Cell>
-                  <Cell num>{fmtUsd(r.costUsd)}</Cell>
-                </Row>
-              ))}
-            </Table>
-          )}
+          <HeldRows
+            empty={<CardEmpty>No repo activity in this period.</CardEmpty>}
+            noun="repo"
+            rows={repoCost}
+          >
+            {(shown) => (
+              <Table
+                columns={[
+                  { label: 'Repo' },
+                  { align: 'right', label: 'Sessions' },
+                  { align: 'right', label: 'Cost' },
+                ]}
+              >
+                {shown.slice(0, 10).map((r) => (
+                  <Row key={`${r.repoOwner}/${r.repoName}`}>
+                    <Cell className="text-xs">
+                      {r.repoOwner}/{r.repoName}
+                    </Cell>
+                    <Cell num className="text-text-2">
+                      {r.sessionCount}
+                    </Cell>
+                    <Cell num>{fmtUsd(r.costUsd)}</Cell>
+                  </Row>
+                ))}
+              </Table>
+            )}
+          </HeldRows>
         </Card>
       </div>
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Model mix */}
         <Card title="Cost by model" contentClassName="space-y-3">
-          <HiddenNote noun="model" rows={modelCost} />
-          {modelCost.length === 0 ? (
-            modelCost.hidden ? null : (
-              <CardEmpty>No model usage in this period.</CardEmpty>
-            )
-          ) : (
-            <div className="space-y-2">
-              {modelCost.map((m) => {
-                const pct = modelTotalCost > 0 ? (m.costUsd / modelTotalCost) * 100 : 0;
-                return (
-                  <div key={m.model} className="space-y-1">
-                    <div className="flex justify-between text-sm">
-                      <span className="font-mono text-xs text-text">{m.model}</span>
-                      <span className="text-text-2">{fmtUsd(m.costUsd)}</span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-surface-2">
-                      <div
-                        className="h-full rounded-full bg-accent"
-                        style={{ width: `${pct.toFixed(1)}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <HeldRows
+            empty={<CardEmpty>No model usage in this period.</CardEmpty>}
+            noun="model"
+            rows={modelCost}
+          >
+            {(shown) => {
+              const maxCost = Math.max(...shown.map((m) => m.costUsd));
+              return (
+                <div className="space-y-2">
+                  {shown.map((m) => {
+                    // Against the largest one: a share of what is shown is not a share of the cost.
+                    const pct = maxCost > 0 ? (m.costUsd / maxCost) * 100 : 0;
+                    return (
+                      <div key={m.model} className="space-y-1">
+                        <div className="flex justify-between text-sm">
+                          <span className="font-mono text-xs text-text">{m.model}</span>
+                          <span className="text-text-2">{fmtUsd(m.costUsd)}</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-surface-2">
+                          <div
+                            className="h-full rounded-full bg-accent"
+                            style={{ width: `${pct.toFixed(1)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            }}
+          </HeldRows>
         </Card>
 
         {/* Top tools */}
         <div className="space-y-2">
           <TopTools title="Top tools" tools={tools} />
-          <HiddenNote noun="tool" rows={tools} />
         </div>
       </div>
 
@@ -389,12 +408,10 @@ export default async function OrgDashboardPage({
       {/* Effectiveness — aggregate only, visibility-scoped */}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         <FrictionDistributionChart distribution={effectiveness} title="Friction distribution" />
-        <ShapeDistributionChart histogram={effectiveness.shapeMix} />
+        <ShapeDistributionChart histogram={effectiveness.shapeMix} shapes={effectiveness.shapes} />
       </div>
 
       <CohortFrictionTrendChart points={frictionTrend} title="Friction trend" />
-      <HiddenNote noun="week" rows={frictionTrend} />
-
       <CohortFrictionTable rows={cohortFriction} />
 
       {!isAdmin && (

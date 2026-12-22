@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { orgViewIsHidden } from '@/lib/org-queries';
 import { getOrgReport, getOrgReportAnalytics } from '@/lib/reporting-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const metadata = { title: 'Report · Org' };
@@ -39,10 +40,13 @@ export default async function OrgReportPage({
   ]);
   report.notes.push(...notes);
   report.analytics = {
-    concurrency: concurrency.map((p) => ({ ...p, day: p.day.toISOString().slice(0, 10) })),
-    heatmap,
+    concurrency: shownRows(concurrency).map((p) => ({
+      ...p,
+      day: p.day.toISOString().slice(0, 10),
+    })),
+    heatmap: shownRows(heatmap),
     scatter,
-    trends: trends.map((p) => ({
+    trends: shownRows(trends).map((p) => ({
       costUsd: p.costUsd,
       day: p.day.toISOString().slice(0, 10),
       sessionCount: p.sessionCount,

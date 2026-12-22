@@ -21,6 +21,7 @@ import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { computeRoutingRecommendations } from '@/lib/routing-queries';
+import { held } from '@/lib/small-groups';
 import {
   getTeamModelMix,
   getTeamRoutingBreakdown,
@@ -199,14 +200,14 @@ export default async function TeamOverviewPage({
             </Card>
           </div>
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-            <TopTools title="Top tools" tools={tools} />
+            <TopTools title="Top tools" tools={held(tools)} />
             <ModelMixChart models={models} />
           </div>
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
             <FrictionDistributionChart distribution={effectiveness} />
             <ShapeDistributionChart histogram={effectiveness.shapeMix} />
           </div>
-          <CohortFrictionTrendChart points={frictionTrend} title="Friction trend" />
+          <CohortFrictionTrendChart points={held(frictionTrend)} title="Friction trend" />
         </>
       )}
     </div>

@@ -23,7 +23,7 @@ import { fmtDateTime, fmtUsdSession } from '@/lib/fmt';
 import { searchSessions, searchTranscripts } from '@/lib/org-queries';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
-import { dayRangeProblem } from '@/lib/reporting-range';
+import { dayFilterLabel, dayInputValue, dayRangeProblem } from '@/lib/reporting-range';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { agentParam, textParam, uuidParam } from '@/lib/route-params';
 
@@ -130,6 +130,8 @@ export default async function OrgSearchPage({
         display = `${value.slice(0, 8)}…`;
       } else if (key === 'agent') {
         display = agentDisplayName(value);
+      } else if (key === 'from' || key === 'to') {
+        display = dayFilterLabel(value);
       }
       return {
         href: buildUrl(params, { [key]: '', page: '' }),
@@ -220,17 +222,12 @@ export default async function OrgSearchPage({
                   id="filter-from"
                   type="date"
                   name="from"
-                  defaultValue={dateFrom?.toISOString().split('T')[0] ?? ''}
+                  defaultValue={dayInputValue(dateFrom)}
                 />
               </Field>
 
               <Field label="To" htmlFor="filter-to">
-                <Input
-                  id="filter-to"
-                  type="date"
-                  name="to"
-                  defaultValue={dateTo?.toISOString().split('T')[0] ?? ''}
-                />
+                <Input id="filter-to" type="date" name="to" defaultValue={dayInputValue(dateTo)} />
               </Field>
 
               <Field label="Session shape" htmlFor="filter-shape">

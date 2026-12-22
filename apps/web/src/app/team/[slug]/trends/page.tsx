@@ -7,6 +7,7 @@ import { parseReportRange } from '@/lib/reporting-range';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams, textParam } from '@/lib/route-params';
 import { getTeamCostDuration } from '@/lib/scatter-queries';
+import { held } from '@/lib/small-groups';
 import { teamHref } from '@/lib/team-path';
 import { resolveTeamVisibility } from '@/lib/team-queries';
 import {
@@ -75,10 +76,10 @@ export default async function TeamTrendsPage({
       ) : (
         <ScopedTrendCharts
           aggregateScatter
-          concurrency={concurrency}
-          heatmap={heatmap}
+          concurrency={held(concurrency)}
+          heatmap={held(heatmap)}
           period={window}
-          points={points}
+          points={held(points)}
           scatter={scatter}
           timezone={window.timezone}
         />

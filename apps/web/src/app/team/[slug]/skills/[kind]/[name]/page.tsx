@@ -10,6 +10,7 @@ import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { paramPart, teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { held } from '@/lib/small-groups';
 import { teamHref } from '@/lib/team-path';
 import {
   getTeamSkillCostComparison,
@@ -109,7 +110,7 @@ export default async function TeamSkillDetailPage({
 
       <CostAttributionNote coverage={coverage} />
 
-      <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
+      <DailyTrendBars points={held(trend)} />
 
       {/* Cost impact */}
       <Card>

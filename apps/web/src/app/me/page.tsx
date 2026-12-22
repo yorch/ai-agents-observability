@@ -12,6 +12,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getUserEffectiveness } from '@/lib/effectiveness-queries';
 import { getModelMix, getRecentSessions, getTopTools, getUsageSummary } from '@/lib/me-queries';
 import { getUserOversight } from '@/lib/oversight-queries';
+import { held } from '@/lib/small-groups';
 
 export const metadata = { title: 'My agents' };
 
@@ -34,7 +35,7 @@ async function ToolsAndModels({
 }) {
   return (
     <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-      <TopTools tools={await tools} />
+      <TopTools tools={held(await tools)} />
       <ModelMixChart models={await models} />
     </div>
   );

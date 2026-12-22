@@ -9,6 +9,7 @@ vi.mock('next/navigation', () => ({
 
 import { OversightPanel } from '../src/components/me/OversightPanel';
 import { PageHeader, teamPopulation } from '../src/components/team-org/PageHeader';
+import { held } from '../src/lib/small-groups';
 
 describe('a page says what its numbers cover', () => {
   it('names the period and, on org pages, who is counted', () => {
@@ -29,7 +30,7 @@ describe('a page says what its numbers cover', () => {
           denyRate: 0,
           interruptCount: 1,
           lowOversightShare: 0,
-          modeMix: [{ count: 3, mode: 'normal' }],
+          modeMix: held([{ count: 3, mode: 'normal' }]),
           notificationCount: 0,
           permissionDenyCount: 0,
           permissionPromptCount: 1,

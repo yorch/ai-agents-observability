@@ -1,12 +1,12 @@
 import { JiraLink } from '@/components/JiraLink';
-import { HiddenNote } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HiddenNote } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, Cell, Method, Row, Table } from '@/components/ui';
 import { getJiraBase } from '@/lib/config';
 import { fmtDate, fmtPct, fmtUsd } from '@/lib/fmt';
 import { getDefectAttributions, getOutcomesByFrictionBand } from '@/lib/quality-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
-import { PR_COST_NOTE } from '@/lib/small-groups';
+import { heldTotal, PR_COST_NOTE, shownRows } from '@/lib/small-groups';
 import type { BandOutcomeKey } from '@/lib/stats';
 import { compareBandsToBaseline, fmtPValue } from '@/lib/stats';
 import { daysAgo } from '@/lib/time';
@@ -47,12 +47,12 @@ export default async function OrgQualityPage({
   ]);
   const jiraBase = getJiraBase();
 
-  const totalPrs = bands.reduce((sum, b) => sum + b.mergedPrs, 0);
+  const { value: totalPrs } = heldTotal(bands, (b) => b.mergedPrs);
 
   // Fisher's exact p-values for each medium/high rate vs the low baseline —
   // exact at any n, so small bands honestly come back "not significant".
   const pValues = new Map(
-    compareBandsToBaseline(bands).map((c) => [`${c.band}:${c.outcome}`, c.pValue]),
+    compareBandsToBaseline(shownRows(bands)).map((c) => [`${c.band}:${c.outcome}`, c.pValue]),
   );
 
   return (
@@ -71,7 +71,7 @@ export default async function OrgQualityPage({
           PR outcomes by session friction
         </h2>
         <HiddenNote noun="band" rows={bands} />
-        {totalPrs === 0 ? (
+        {!totalPrs ? (
           bands.hidden ? null : (
             <CardEmpty>
               No merged PRs with friction-scored contributing sessions in this period. Friction
@@ -89,7 +89,7 @@ export default async function OrgQualityPage({
               { align: 'right', label: 'Avg cost / PR' },
             ]}
           >
-            {bands.map((b) => {
+            {shownRows(bands).map((b) => {
               const smallSample = b.mergedPrs < MIN_SAMPLE;
               const rateCls = smallSample ? 'text-text-3' : 'text-text';
               const rateCell = (outcome: BandOutcomeKey, count: number) => {
@@ -151,52 +151,57 @@ export default async function OrgQualityPage({
         <h2 className="font-display text-sm font-semibold text-text">
           Bugs linked to tracked work
         </h2>
-        <HiddenNote noun="ticket" rows={defects} />
-        {defects.length === 0 && defects.hidden ? null : defects.length === 0 ? (
-          <p className="text-sm text-text-3">
-            No Bug-type issues linked to tracked tickets. Attribution needs the Jira sync
-            (JIRA_BASE_URL + JIRA_API_TOKEN) and Jira issue links between bugs and the work that
-            introduced them.
-          </p>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Bug' },
-              { label: 'Link' },
-              { label: 'Origin ticket' },
-              { align: 'right', label: 'Origin merged PRs' },
-              { align: 'right', label: 'Origin cost' },
-              { align: 'right', label: 'Bug created' },
-            ]}
-          >
-            {defects.map((d) => (
-              <Row key={`${d.bugKey}-${d.originKey}-${d.linkPhrase ?? ''}`}>
-                <Cell>
-                  <span className="font-mono text-xs">
-                    <JiraLink jiraBase={jiraBase} jiraKey={d.bugKey} />
-                  </span>
-                  {d.bugSummary && (
-                    <span className="ml-2 text-xs text-text-2">
-                      {d.bugSummary.length > 50 ? `${d.bugSummary.slice(0, 50)}…` : d.bugSummary}
+        <HeldRows
+          empty={
+            <p className="text-sm text-text-3">
+              No Bug-type issues linked to tracked tickets. Attribution needs the Jira sync
+              (JIRA_BASE_URL + JIRA_API_TOKEN) and Jira issue links between bugs and the work that
+              introduced them.
+            </p>
+          }
+          noun="ticket"
+          rows={defects}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Bug' },
+                { label: 'Link' },
+                { label: 'Origin ticket' },
+                { align: 'right', label: 'Origin merged PRs' },
+                { align: 'right', label: 'Origin cost' },
+                { align: 'right', label: 'Bug created' },
+              ]}
+            >
+              {shown.map((d) => (
+                <Row key={`${d.bugKey}-${d.originKey}-${d.linkPhrase ?? ''}`}>
+                  <Cell>
+                    <span className="font-mono text-xs">
+                      <JiraLink jiraBase={jiraBase} jiraKey={d.bugKey} />
                     </span>
-                  )}
-                  {d.bugStatus && <span className="ml-2 text-xs text-text-3">{d.bugStatus}</span>}
-                </Cell>
-                <Cell className="text-xs text-text-2">{d.linkPhrase ?? 'linked'}</Cell>
-                <Cell className="text-xs">
-                  <JiraLink jiraBase={jiraBase} jiraKey={d.originKey} />
-                </Cell>
-                <Cell num className="text-text-2">
-                  {d.originMergedPrs}
-                </Cell>
-                <Cell num>{fmtUsd(d.originSpendUsd)}</Cell>
-                <Cell num className="text-xs text-text-2">
-                  {fmtDate(d.bugCreatedAt)}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+                    {d.bugSummary && (
+                      <span className="ml-2 text-xs text-text-2">
+                        {d.bugSummary.length > 50 ? `${d.bugSummary.slice(0, 50)}…` : d.bugSummary}
+                      </span>
+                    )}
+                    {d.bugStatus && <span className="ml-2 text-xs text-text-3">{d.bugStatus}</span>}
+                  </Cell>
+                  <Cell className="text-xs text-text-2">{d.linkPhrase ?? 'linked'}</Cell>
+                  <Cell className="text-xs">
+                    <JiraLink jiraBase={jiraBase} jiraKey={d.originKey} />
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {d.originMergedPrs}
+                  </Cell>
+                  <Cell num>{fmtUsd(d.originSpendUsd)}</Cell>
+                  <Cell num className="text-xs text-text-2">
+                    {fmtDate(d.bugCreatedAt)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
         <p className="text-xs text-text-3">
           A bug appears here when a Jira issue link connects it (either direction) to a ticket whose
           PRs we track. The link phrase is shown verbatim — "is caused by" carries more weight than

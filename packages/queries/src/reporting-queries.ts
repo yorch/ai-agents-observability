@@ -7,10 +7,17 @@ import {
 } from './org-queries';
 import type { ReportDigest } from './reporting';
 import { getOrgCostDuration } from './scatter-queries';
-import { hiddenNote, VIEW_HIDDEN } from './small-groups';
+import { held, hiddenNote, shownRows, VIEW_HIDDEN } from './small-groups';
 import { getTeamModelMix, getTeamSummaryWithDelta, getTeamTopTools } from './team-queries';
 import { daysAgo } from './time';
-import { getOrgActivityHeatmap, getOrgConcurrency, getOrgTrends } from './trend-queries';
+import {
+  type ActivityHeatmapCell,
+  type ConcurrencyPoint,
+  getOrgActivityHeatmap,
+  getOrgConcurrency,
+  getOrgTrends,
+  type ScopedTrendPoint,
+} from './trend-queries';
 
 const date = (value: Date) => value.toISOString().slice(0, 10);
 
@@ -181,12 +188,20 @@ export async function getOrgReport(
         hiddenNote(tools.hidden, 'tool'),
       ].filter((note) => note !== null),
     ],
-    topModels: models.slice(0, 5).map((model) => ({
-      costUsd: model.costUsd,
-      model: model.model,
-      sessions: model.sessionCount,
-    })),
-    topTools: tools.map((tool) => ({ calls: tool.callCount, name: tool.toolName })),
+    ...((models.hidden || tools.hidden) && {
+      hidden: {
+        ...(models.hidden && { models: models.hidden }),
+        ...(tools.hidden && { tools: tools.hidden }),
+      },
+    }),
+    topModels: shownRows(models)
+      .slice(0, 5)
+      .map((model) => ({
+        costUsd: model.costUsd,
+        model: model.model,
+        sessions: model.sessionCount,
+      })),
+    topTools: shownRows(tools).map((tool) => ({ calls: tool.callCount, name: tool.toolName })),
   };
 }
 
@@ -195,7 +210,13 @@ export async function getOrgReportAnalytics(days: number, canViewIndividuals: bo
   const since = daysAgo(days);
   const until = new Date();
   if (await orgViewIsHidden(since, canViewIndividuals)) {
-    return { concurrency: [], heatmap: [], notes: [], scatter: [], trends: [] };
+    return {
+      concurrency: held<ConcurrencyPoint>([]),
+      heatmap: held<ActivityHeatmapCell>([]),
+      notes: [],
+      scatter: [],
+      trends: held<ScopedTrendPoint>([]),
+    };
   }
   const [trends, scatter, concurrency, heatmap] = await Promise.all([
     getOrgTrends(since, canViewIndividuals, { until }),
@@ -206,6 +227,7 @@ export async function getOrgReportAnalytics(days: number, canViewIndividuals: bo
   const notes = [
     hiddenNote(trends.hidden, 'day'),
     hiddenNote(heatmap.hidden, 'weekly hour'),
+    concurrency.hidden ? `Parallel sessions: ${hiddenNote(concurrency.hidden, 'day')}` : null,
   ].filter((note) => note !== null);
   return { concurrency, heatmap, notes, scatter, trends };
 }

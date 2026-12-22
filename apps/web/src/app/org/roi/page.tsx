@@ -1,5 +1,5 @@
 import { JiraLink } from '@/components/JiraLink';
-import { HiddenNote } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HiddenNote } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { getConfig, getJiraBase } from '@/lib/config';
@@ -13,7 +13,7 @@ import {
   getRoiByRepo,
 } from '@/lib/roi-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
-import { PR_COST_NOTE, VIEW_HIDDEN } from '@/lib/small-groups';
+import { hiddenBecause, PR_COST_NOTE, shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const metadata = { title: 'ROI · Org' };
@@ -24,6 +24,9 @@ export const dynamic = 'force-dynamic';
 // single policy change can't leave the two views disagreeing.
 const HIGH_REVERT_RATE = 0.05;
 const LOW_CI_CLEAN_RATE = 0.8;
+
+/** Null: about too few developers for this reader. */
+const avgCost = (usd: number | null) => (usd === null ? 'Hidden' : usd > 0 ? fmtUsd(usd) : '—');
 
 export default async function OrgRoiPage({
   searchParams,
@@ -36,12 +39,13 @@ export default async function OrgRoiPage({
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
   const since = daysAgo(range);
 
+  const canView = canViewIndividuals(orgRole);
   const [summary, ci, jira, commits, repoRoi] = await Promise.all([
-    getOrgRoiSummary(since),
-    getCiCostCorrelation(since),
-    getJiraSpend(since, canViewIndividuals(orgRole)),
+    getOrgRoiSummary(since, canView),
+    getCiCostCorrelation(since, canView),
+    getJiraSpend(since, canView),
     getCommitProvenance(since),
-    getRoiByRepo(since),
+    getRoiByRepo(since, canView),
   ]);
   const { epics: epicSpend, issueTypes, projects: projectSpend, tickets: jiraSpend } = jira;
   // Null: about too few developers for this reader. The cards then say so.
@@ -65,7 +69,7 @@ export default async function OrgRoiPage({
   // Bug-work share: spend on Bug/Defect-type tickets over all *classified*
   // ticket spend (Unclassified is excluded from the denominator so an unsynced
   // Jira doesn't masquerade as "0% bug work").
-  const classified = issueTypes.filter((t) => t.issueType !== 'Unclassified');
+  const classified = shownRows(issueTypes).filter((t) => t.issueType !== 'Unclassified');
   const classifiedSpend = classified.reduce((sum, t) => sum + t.sessionCostUsd, 0);
   const bugSpend = classified
     .filter((t) => BUG_ISSUE_TYPES.has(t.issueType.toLowerCase()))
@@ -73,7 +77,7 @@ export default async function OrgRoiPage({
   const bugShare = classifiedSpend > 0 ? bugSpend / classifiedSpend : null;
   // Multiplier of how much more a CI-failed merge cost vs a clean one.
   const ciCostMultiplier =
-    ci.cleanAvgCost > 0 && ci.failedAvgCost > 0 ? ci.failedAvgCost / ci.cleanAvgCost : null;
+    ci.cleanAvgCost && ci.failedAvgCost ? ci.failedAvgCost / ci.cleanAvgCost : null;
 
   // The proxy is built from the estimates, so it goes with them.
   const valueIsHidden =
@@ -103,9 +107,9 @@ export default async function OrgRoiPage({
         />
         <Stat
           label="Reverted cost"
-          value={fmtUsd(summary.revertedSpendUsd)}
-          sub={`${fmtPct(summary.revertedSpendShare)} of cost · ${summary.revertedPrs} ${summary.revertedPrs === 1 ? 'PR' : 'PRs'}`}
-          accent={summary.revertedSpendShare > HIGH_REVERT_RATE ? 'crit' : undefined}
+          value={summary.revertedSpendUsd === null ? 'Hidden' : fmtUsd(summary.revertedSpendUsd)}
+          sub={`${summary.revertedSpendShare === null ? 'to protect individuals' : `${fmtPct(summary.revertedSpendShare)} of cost`} · ${summary.revertedPrs} ${summary.revertedPrs === 1 ? 'PR' : 'PRs'}`}
+          accent={(summary.revertedSpendShare ?? 0) > HIGH_REVERT_RATE ? 'crit' : undefined}
         />
         <Stat
           label="CI-clean merge rate"
@@ -128,17 +132,22 @@ export default async function OrgRoiPage({
             <div className="grid grid-cols-2 gap-4">
               <Stat
                 label="Clean-CI merges"
-                value={ci.cleanAvgCost > 0 ? fmtUsd(ci.cleanAvgCost) : '—'}
+                value={avgCost(ci.cleanAvgCost)}
                 sub={`avg cost · ${ci.cleanCount} ${ci.cleanCount === 1 ? 'PR' : 'PRs'}`}
                 accent="good"
               />
               <Stat
                 label="CI-failed merges"
-                value={ci.failedAvgCost > 0 ? fmtUsd(ci.failedAvgCost) : '—'}
+                value={avgCost(ci.failedAvgCost)}
                 sub={`avg cost · ${ci.failedCount} ${ci.failedCount === 1 ? 'PR' : 'PRs'}`}
                 accent={ciCostMultiplier && ciCostMultiplier > 1 ? 'warn' : undefined}
               />
             </div>
+            {(ci.cleanAvgCost === null || ci.failedAvgCost === null) && (
+              <p className="text-xs text-text-3">
+                {hiddenBecause('worked on one of these two groups of pull requests')}
+              </p>
+            )}
             {ciCostMultiplier && ciCostMultiplier > 1 && (
               <p className="text-sm text-text-2">
                 PRs that hit a failing check before merging cost{' '}
@@ -153,55 +162,60 @@ export default async function OrgRoiPage({
       {/* Spend by Jira ticket */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">Cost by Jira ticket</h2>
-        <HiddenNote noun="ticket" rows={jiraSpend} />
-        {jiraSpend.length === 0 && jiraSpend.hidden ? null : jiraSpend.length === 0 ? (
-          <CardEmpty>
-            No PRs or sessions with a Jira key in this period. Jira keys are extracted from branch
-            names, PR titles, and PR bodies.
-          </CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Ticket' },
-              { label: 'Status' },
-              { align: 'right', label: 'PRs' },
-              { align: 'right', label: 'Merged' },
-              { align: 'right', label: 'Sessions' },
-              { align: 'right', label: 'Session cost' },
-              { align: 'right', label: 'PR cost' },
-            ]}
-          >
-            {jiraSpend.map((j) => (
-              <Row key={j.jiraKey}>
-                <Cell>
-                  <span className="font-mono text-xs">
-                    <JiraLink jiraBase={jiraBase} jiraKey={j.jiraKey} />
-                  </span>
-                  {j.summary && (
-                    <span className="ml-2 text-xs text-text-2">
-                      {j.summary.length > 60 ? `${j.summary.slice(0, 60)}…` : j.summary}
+        <HeldRows
+          empty={
+            <CardEmpty>
+              No PRs or sessions with a Jira key in this period. Jira keys are extracted from branch
+              names, PR titles, and PR bodies.
+            </CardEmpty>
+          }
+          noun="ticket"
+          rows={jiraSpend}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Ticket' },
+                { label: 'Status' },
+                { align: 'right', label: 'PRs' },
+                { align: 'right', label: 'Merged' },
+                { align: 'right', label: 'Sessions' },
+                { align: 'right', label: 'Session cost' },
+                { align: 'right', label: 'PR cost' },
+              ]}
+            >
+              {shown.map((j) => (
+                <Row key={j.jiraKey}>
+                  <Cell>
+                    <span className="font-mono text-xs">
+                      <JiraLink jiraBase={jiraBase} jiraKey={j.jiraKey} />
                     </span>
-                  )}
-                </Cell>
-                <Cell className="text-xs text-text-2">
-                  {j.status ?? '—'}
-                  {j.issueType ? ` · ${j.issueType}` : ''}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {j.prCount}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {j.mergedPrs}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {j.sessionCount}
-                </Cell>
-                <Cell num>{fmtUsd(j.sessionCostUsd)}</Cell>
-                <Cell num>{fmtUsd(j.totalCostUsd)}</Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+                    {j.summary && (
+                      <span className="ml-2 text-xs text-text-2">
+                        {j.summary.length > 60 ? `${j.summary.slice(0, 60)}…` : j.summary}
+                      </span>
+                    )}
+                  </Cell>
+                  <Cell className="text-xs text-text-2">
+                    {j.status ?? '—'}
+                    {j.issueType ? ` · ${j.issueType}` : ''}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {j.prCount}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {j.mergedPrs}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {j.sessionCount}
+                  </Cell>
+                  <Cell num>{fmtUsd(j.sessionCostUsd)}</Cell>
+                  <Cell num>{fmtUsd(j.totalCostUsd)}</Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
         <p className="text-xs text-text-3">
           Session cost counts every session on the ticket's branch — including work that never
           reached a PR. PR cost is the rollup of sessions linked to the ticket's PRs. Ticket
@@ -212,40 +226,45 @@ export default async function OrgRoiPage({
       {/* Spend by project */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">Cost by Jira project</h2>
-        <HiddenNote noun="project" rows={projectSpend} />
-        {projectSpend.length === 0 && projectSpend.hidden ? null : projectSpend.length === 0 ? (
-          <CardEmpty>
-            No tickets with a Jira key in this period. Project cost groups tickets by their key
-            prefix (PLAT-123 → PLAT).
-          </CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Project' },
-              { align: 'right', label: 'Tickets' },
-              { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Session cost' },
-            ]}
-          >
-            {projectSpend.map((p) => (
-              <Row key={p.projectKey}>
-                <Cell>
-                  <span className="font-mono text-xs text-text">{p.projectKey}</span>
-                  {p.projectName && (
-                    <span className="ml-2 text-xs text-text-2">{p.projectName}</span>
-                  )}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {p.ticketCount}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {p.mergedPrs}
-                </Cell>
-                <Cell num>{fmtUsd(p.sessionCostUsd)}</Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={
+            <CardEmpty>
+              No tickets with a Jira key in this period. Project cost groups tickets by their key
+              prefix (PLAT-123 → PLAT).
+            </CardEmpty>
+          }
+          noun="project"
+          rows={projectSpend}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Project' },
+                { align: 'right', label: 'Tickets' },
+                { align: 'right', label: 'Merged PRs' },
+                { align: 'right', label: 'Session cost' },
+              ]}
+            >
+              {shown.map((p) => (
+                <Row key={p.projectKey}>
+                  <Cell>
+                    <span className="font-mono text-xs text-text">{p.projectKey}</span>
+                    {p.projectName && (
+                      <span className="ml-2 text-xs text-text-2">{p.projectName}</span>
+                    )}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {p.ticketCount}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {p.mergedPrs}
+                  </Cell>
+                  <Cell num>{fmtUsd(p.sessionCostUsd)}</Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
         <p className="text-xs text-text-3">
           Grouped by the ticket key's project prefix — works before the Jira sync has run; project
           display names appear once issues are synced.
@@ -255,51 +274,58 @@ export default async function OrgRoiPage({
       {/* Spend by epic */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">Cost by epic</h2>
-        <HiddenNote noun="epic" rows={epicSpend} />
-        {epicSpend.length === 0 && epicSpend.hidden ? null : epicSpend.length === 0 ? (
-          <CardEmpty>
-            No epic-level data recorded yet. Epics require the Jira sync job (JIRA_BASE_URL +
-            JIRA_API_TOKEN) to have resolved ticket metadata.
-          </CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Epic' },
-              { align: 'right', label: 'Tickets' },
-              { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Session cost' },
-            ]}
-          >
-            {epicSpend.map((e) => (
-              <Row key={e.epicKey}>
-                <Cell>
-                  <span className="font-mono text-xs">
-                    <JiraLink jiraBase={jiraBase} jiraKey={e.epicKey} />
-                  </span>
-                  {e.epicSummary && (
-                    <span className="ml-2 text-xs text-text-2">
-                      {e.epicSummary.length > 60 ? `${e.epicSummary.slice(0, 60)}…` : e.epicSummary}
+        <HeldRows
+          empty={
+            <CardEmpty>
+              No epic-level data recorded yet. Epics require the Jira sync job (JIRA_BASE_URL +
+              JIRA_API_TOKEN) to have resolved ticket metadata.
+            </CardEmpty>
+          }
+          noun="epic"
+          rows={epicSpend}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Epic' },
+                { align: 'right', label: 'Tickets' },
+                { align: 'right', label: 'Merged PRs' },
+                { align: 'right', label: 'Session cost' },
+              ]}
+            >
+              {shown.map((e) => (
+                <Row key={e.epicKey}>
+                  <Cell>
+                    <span className="font-mono text-xs">
+                      <JiraLink jiraBase={jiraBase} jiraKey={e.epicKey} />
                     </span>
-                  )}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {e.ticketCount}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {e.mergedPrs}
-                </Cell>
-                <Cell num>{fmtUsd(e.sessionCostUsd)}</Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+                    {e.epicSummary && (
+                      <span className="ml-2 text-xs text-text-2">
+                        {e.epicSummary.length > 60
+                          ? `${e.epicSummary.slice(0, 60)}…`
+                          : e.epicSummary}
+                      </span>
+                    )}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {e.ticketCount}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {e.mergedPrs}
+                  </Cell>
+                  <Cell num>{fmtUsd(e.sessionCostUsd)}</Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       {/* Cost per story point */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">Cost per story point</h2>
         {storyPoints === null ? (
-          <CardEmpty>{VIEW_HIDDEN}</CardEmpty>
+          <CardEmpty>{hiddenBecause('worked on the estimated tickets')}</CardEmpty>
         ) : storyPoints.totalStoryPoints === 0 ? (
           <p className="text-sm text-text-3">
             No estimated tickets with agent cost in this window. Story points come from the Jira
@@ -338,7 +364,13 @@ export default async function OrgRoiPage({
           delivered, so it stands in for the full proxy-availability check. */}
       {valueIsHidden && (
         <Card title={`Business value delivered (${range}d)`}>
-          <CardEmpty>{VIEW_HIDDEN}</CardEmpty>
+          <CardEmpty>
+            {hiddenBecause(
+              bizValue === null
+                ? 'worked on the tickets with a value'
+                : 'worked on the estimated tickets',
+            )}
+          </CardEmpty>
         </Card>
       )}
       {!valueIsHidden && (hasRealValue || businessValue > 0) && (
@@ -424,7 +456,7 @@ export default async function OrgRoiPage({
                 { align: 'right', label: 'Session cost' },
               ]}
             >
-              {issueTypes.map((t) => (
+              {shownRows(issueTypes).map((t) => (
                 <Row key={t.issueType}>
                   <Cell className="py-2 text-xs text-text">{t.issueType}</Cell>
                   <Cell num className="text-text-2">
@@ -465,45 +497,49 @@ export default async function OrgRoiPage({
 
       {/* ROI by repo */}
       <Card title="ROI by repo" contentClassName="space-y-3">
-        {repoRoi.length === 0 ? (
-          <CardEmpty>No merged PRs in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Repo' },
-              { align: 'right', label: 'Merged' },
-              { align: 'right', label: 'Cost' },
-              { align: 'right', label: 'Cost / PR' },
-              { align: 'right', label: 'Revert rate' },
-              { align: 'right', label: 'CI-clean' },
-            ]}
-          >
-            {repoRoi.map((r) => (
-              <Row key={`${r.repoOwner}/${r.repoName}`}>
-                <Cell className="text-xs text-text">
-                  {r.repoOwner}/{r.repoName}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.mergedPrs}
-                </Cell>
-                <Cell num>{fmtUsd(r.mergedSpendUsd)}</Cell>
-                <Cell num>{fmtUsd(r.costPerMergedPr)}</Cell>
-                <Cell
-                  num
-                  className={`py-2 text-right font-mono ${r.revertRate > HIGH_REVERT_RATE ? 'text-warn' : 'text-text-2'}`}
-                >
-                  {fmtPct(r.revertRate)}
-                </Cell>
-                <Cell
-                  num
-                  className={`py-2 text-right font-mono ${r.ciCleanRate < LOW_CI_CLEAN_RATE ? 'text-warn' : 'text-text-2'}`}
-                >
-                  {fmtPct(r.ciCleanRate)}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No merged PRs in this period.</CardEmpty>}
+          noun="repo"
+          rows={repoRoi}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Repo' },
+                { align: 'right', label: 'Merged' },
+                { align: 'right', label: 'Cost' },
+                { align: 'right', label: 'Cost / PR' },
+                { align: 'right', label: 'Revert rate' },
+                { align: 'right', label: 'CI-clean' },
+              ]}
+            >
+              {shown.map((r) => (
+                <Row key={`${r.repoOwner}/${r.repoName}`}>
+                  <Cell className="text-xs text-text">
+                    {r.repoOwner}/{r.repoName}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {r.mergedPrs}
+                  </Cell>
+                  <Cell num>{fmtUsd(r.mergedSpendUsd)}</Cell>
+                  <Cell num>{fmtUsd(r.costPerMergedPr)}</Cell>
+                  <Cell
+                    num
+                    className={`py-2 text-right font-mono ${r.revertRate > HIGH_REVERT_RATE ? 'text-warn' : 'text-text-2'}`}
+                  >
+                    {fmtPct(r.revertRate)}
+                  </Cell>
+                  <Cell
+                    num
+                    className={`py-2 text-right font-mono ${r.ciCleanRate < LOW_CI_CLEAN_RATE ? 'text-warn' : 'text-text-2'}`}
+                  >
+                    {fmtPct(r.ciCleanRate)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
         <p className="text-xs text-text-3">
           Highlighted when the revert rate is above {fmtPct(HIGH_REVERT_RATE)} or the CI-clean rate
           is below {fmtPct(LOW_CI_CLEAN_RATE)}.

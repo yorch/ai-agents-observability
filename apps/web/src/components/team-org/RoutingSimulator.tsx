@@ -17,6 +17,8 @@ import { fmtUsd } from '@/lib/fmt';
 type SimulatorProps = {
   /** Per agent: source models (with retrieval spend) and target models (all priced). */
   agents: { agentType: string; sourceModels: string[]; targetModels: string[] }[];
+  /** Some cost is hidden to protect individuals, so a missing model is not an unused one. */
+  anyHidden?: boolean;
   /** The selected lookback range (days). */
   range: 7 | 30 | 90;
 };
@@ -24,6 +26,8 @@ type SimulatorProps = {
 type SimResponse = {
   eligible: boolean;
   message?: string;
+  /** Said next to a result that leaves hidden cost out. */
+  note?: string;
   rangeDays?: number;
   result?: {
     estimatedSavingUsd: number;
@@ -41,7 +45,7 @@ type SimResponse = {
   };
 };
 
-export function RoutingSimulator({ agents, range }: SimulatorProps) {
+export function RoutingSimulator({ agents, anyHidden = false, range }: SimulatorProps) {
   const [agentType, setAgentType] = useState(agents[0]?.agentType ?? '');
   const [sourceModel, setSourceModel] = useState('');
   const [targetModel, setTargetModel] = useState('');
@@ -96,7 +100,11 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
         title="Routing simulator"
         caption="What if you routed a fraction of one model's retrieval cost to a cheaper model?"
       >
-        <CardEmpty>No models with retrieval cost in this period.</CardEmpty>
+        <CardEmpty>
+          {anyHidden
+            ? 'The cost of read and search turns is hidden to protect individuals.'
+            : 'No models with retrieval cost in this period.'}
+        </CardEmpty>
       </Card>
     );
   }
@@ -244,6 +252,7 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
               />
             </div>
             <p className="text-xs text-text-3">
+              {result.note && `${result.note} `}
               Based on the read and search cost of the last {result.rangeDays} days and the prices
               of the two models. An estimate: the other model may write more or less, or do worse.
             </p>

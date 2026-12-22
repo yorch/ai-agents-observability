@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureQueries } from './db';
+import { shownRows } from './small-groups';
 
 beforeEach(() => {
   configureQueries({ databaseUrl: 'postgresql://test:test@x:5432/x' });
@@ -59,7 +60,7 @@ describe('getOutcomesByFrictionBand', () => {
     ]);
 
     const { getOutcomesByFrictionBand } = await import('./quality-queries');
-    const rows = await getOutcomesByFrictionBand(new Date('2026-01-01'), true);
+    const rows = shownRows(await getOutcomesByFrictionBand(new Date('2026-01-01'), true));
 
     expect(rows.map((r) => r.band)).toEqual(['low', 'medium', 'high']);
     expect(rows[2]).toEqual({

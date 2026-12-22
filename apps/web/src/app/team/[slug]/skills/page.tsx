@@ -12,6 +12,7 @@ import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { held, shownRows } from '@/lib/small-groups';
 import {
   getDeprecationCandidates,
   getSkillQuality,
@@ -65,7 +66,7 @@ export default async function TeamSkillsPage({
 
   // The stored series behind the error-rate column (P13-013). Keyed the same
   // way `scores.subject_id` is, so the panel needs no id-shaping of its own.
-  const qualitySeries = await getSubjectScoreSeries('SKILL', quality);
+  const qualitySeries = await getSubjectScoreSeries('SKILL', shownRows(quality));
 
   return (
     <div className="space-y-6">
@@ -83,7 +84,7 @@ export default async function TeamSkillsPage({
         <Stat label="Developers" value={adopters.toString()} />
       </div>
 
-      <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
+      <DailyTrendBars points={held(trend)} />
 
       <SubjectQualityPanel
         caption={`How sessions that invoked each skill compare with matched sessions that did not, over the last ${range} days.`}

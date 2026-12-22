@@ -7,6 +7,7 @@ import { fmtUsdOrDash } from '@/lib/fmt';
 import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { held } from '@/lib/small-groups';
 import { getTeamSubagentStats, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
 
@@ -72,7 +73,7 @@ export default async function TeamAgentsPage({
       {agents.length === 0 ? (
         <EmptyState>No subagent activity recorded in the last {range} days.</EmptyState>
       ) : (
-        <AgentsTable agents={agents} totalSpawns={totalSpawns} />
+        <AgentsTable agents={held(agents)} />
       )}
     </div>
   );

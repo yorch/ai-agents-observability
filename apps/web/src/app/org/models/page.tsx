@@ -4,7 +4,7 @@ import {
   resolveModelTier,
 } from '@ai-agents-observability/schemas';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HeldStat, HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
 import { RoutingByTeam } from '@/components/team-org/RoutingByTeam';
@@ -20,6 +20,7 @@ import {
   getOrgModelDetail,
   getOrgModelRoutingBreakdown,
   getRoutingSpendByTeam,
+  type OrgModelDetailRow,
   orgViewIsHidden,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
@@ -27,6 +28,7 @@ import { getGuardMetrics, getRoutingActuals } from '@/lib/projection-queries';
 import { listClosedProjections, realizeProjection } from '@/lib/projections';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { computeRoutingRecommendations } from '@/lib/routing-queries';
+import { held, shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const metadata = { title: 'Models · Org' };
@@ -108,13 +110,16 @@ export default async function OrgModelsPage({
     getAttributionCoverage(visibleIds, since),
   ]);
 
-  const routing = canView ? registered.rows : await getOrgModelRoutingBreakdown(since, false);
+  const heldRouting = canView ? registered.rows : await getOrgModelRoutingBreakdown(since, false);
+  const routing = shownRows(heldRouting);
 
   // Resolve policy once per agent that actually has routing spend, then reuse it
   // for the recommendations, the team accountability table, and the tier labels.
   // Sequenced after the breakdown rather than folded into the Promise.all above
-  // because both consumers need the agent list it returns.
-  const policies = await getModelPolicies(routing.map((r) => r.agentType));
+  // because both consumers need the agent list it returns. The agents come from
+  // everybody's rows: with the reader's own, a team whose rows are all hidden would
+  // read as a team that ran nothing.
+  const policies = await getModelPolicies(shownRows(registered.rows).map((r) => r.agentType));
   const routingByTeam = await getRoutingSpendByTeam(since, policies, canView);
 
   // C4: Build the agent → model list for the routing simulator. Source models
@@ -143,10 +148,12 @@ export default async function OrgModelsPage({
     }))
     .filter((a) => a.sourceModels.length > 0);
 
-  const totalCostUsd = models.reduce((s, m) => s + m.totalCostUsd, 0);
-  const totalInput = models.reduce((s, m) => s + m.inputTokens + m.cacheReadTokens, 0);
-  const totalCacheRead = models.reduce((s, m) => s + m.cacheReadTokens, 0);
-  const orgCacheEfficiency = totalInput > 0 ? totalCacheRead / totalInput : 0;
+  const costOf = (rows: OrgModelDetailRow[]) => rows.reduce((s, m) => s + m.totalCostUsd, 0);
+  /** Null without any input. */
+  const cacheRateOf = (rows: OrgModelDetailRow[]) => {
+    const input = rows.reduce((s, m) => s + m.inputTokens + m.cacheReadTokens, 0);
+    return input > 0 ? rows.reduce((s, m) => s + m.cacheReadTokens, 0) / input : null;
+  };
 
   // Tiers, cheap categories and savings ranges all come from each agent's own
   // resolved policy — never a substring of the model id. An agent whose price
@@ -184,17 +191,27 @@ export default async function OrgModelsPage({
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat
+        <HeldStat
           label="Cost"
-          value={totalCostUsd > 0 ? fmtUsd(totalCostUsd) : '—'}
-          sub="all models, this period"
+          noun="model"
+          rows={models}
+          sub={models.hidden ? 'this period' : 'all models, this period'}
+          value={(shown) => (costOf(shown) > 0 ? fmtUsd(costOf(shown)) : '—')}
         />
-        <Stat
+        <HeldStat
+          accent={(shown) => {
+            const rate = cacheRateOf(shown) ?? 0;
+            return rate < 0.2 ? 'crit' : rate < 0.4 ? 'warn' : 'good';
+          }}
           label="Cache hit rate"
-          value={totalInput > 0 ? `${(orgCacheEfficiency * 100).toFixed(1)}%` : '—'}
-          sub="input reused at a lower price"
           note="good: 40–60%"
-          accent={orgCacheEfficiency < 0.2 ? 'crit' : orgCacheEfficiency < 0.4 ? 'warn' : 'good'}
+          noun="model"
+          rows={models}
+          sub="input reused at a lower price"
+          value={(shown) => {
+            const rate = cacheRateOf(shown);
+            return rate === null ? '—' : `${(rate * 100).toFixed(1)}%`;
+          }}
         />
         <Stat
           label="Est. cache savings"
@@ -205,23 +222,22 @@ export default async function OrgModelsPage({
               : "vs. each model's input price"
           }
         />
-        <Stat
+        <HeldStat
           label="Models used"
-          value={models.length > 0 ? models.length.toString() : '—'}
+          noun="model"
+          rows={models}
           sub="as the main model of a session"
+          value={(shown) => (shown.length > 0 ? shown.length.toString() : '—')}
         />
       </div>
 
-      <HiddenNote noun="model" rows={models} />
-      <HiddenNote noun="routing row" rows={routing} />
-      {models.length === 0 ? (
-        models.hidden ? null : (
-          <EmptyState>No model usage recorded in the last {range} days.</EmptyState>
-        )
+      <HiddenNote noun="routing row" rows={heldRouting} />
+      {shownRows(models).length === 0 && !models.hidden ? (
+        <EmptyState>No model usage recorded in the last {range} days.</EmptyState>
       ) : (
         <>
           {/* Routing recommendations */}
-          {(routingClaims.length > 0 || hiddenClaims === 0) && (
+          {(routingClaims.length > 0 || (hiddenClaims === 0 && !heldRouting.hidden)) && (
             <RoutingRecommendations
               belowConfidenceThreshold={belowConfidenceThreshold}
               claims={routingClaims}
@@ -235,73 +251,93 @@ export default async function OrgModelsPage({
           <CostAttributionNote coverage={coverage} />
 
           {/* C4: Routing simulator — what if X% of model A's retrieval spend went to model B? */}
-          <RoutingSimulator agents={simulatorAgents} range={range} />
+          <RoutingSimulator
+            agents={simulatorAgents}
+            anyHidden={heldRouting.hidden !== undefined}
+            range={range}
+          />
 
           {/* Did the recommendations work? (P13-006, supersedes P10-006) */}
           <ProjectionRealization
             caption="Each recommendation is recorded when it is shown and later compared with the real cost. A saving that came with more friction, tool errors or reverts is flagged."
             emptyText="No routing recommendations have been recorded yet. They are compared with actual cost once the period they cover has closed."
-            realizations={realizations}
+            realizations={held(
+              realizations,
+              closed.length > realizations.length
+                ? { count: closed.length - realizations.length, names: [] }
+                : undefined,
+            )}
             title="Recommendations vs what happened"
           />
 
           {/* Routing accountability by team */}
           <RoutingByTeam rows={routingByTeam} />
-          <HiddenNote noun="team" rows={routingByTeam} />
 
           {/* Model breakdown table */}
           <div className="space-y-3">
             <SectionHeader>Cost by model</SectionHeader>
-            <Table
-              columns={[
-                { label: 'Model' },
-                { label: 'Tier' },
-                { align: 'right', label: 'Sessions' },
-                { align: 'right', label: 'Cost' },
-                { align: 'right', label: 'Cost %' },
-                { align: 'right', label: 'Cache hit' },
-                { align: 'right', label: 'Input tokens' },
-                { align: 'right', label: 'Cache read' },
-                { align: 'right', label: 'Output tokens' },
-              ]}
+            <HeldRows
+              empty={<EmptyState>No model usage recorded in the last {range} days.</EmptyState>}
+              noun="model"
+              rows={models}
             >
-              {models.map((m) => {
-                const tier = tierAcrossAgents(policies, m.model);
-                const costPct = totalCostUsd > 0 ? (m.totalCostUsd / totalCostUsd) * 100 : 0;
-                return (
-                  <Row key={m.model}>
-                    <Cell className="whitespace-nowrap text-text">{m.model}</Cell>
-                    <Cell>
-                      <TierBadge tier={tier} />
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {m.sessionCount.toLocaleString()}
-                    </Cell>
-                    <Cell num className="text-text">
-                      {fmtUsd(m.totalCostUsd)}
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {costPct.toFixed(1)}%
-                    </Cell>
-                    <Cell
-                      num
-                      className={`px-4 py-3 text-right font-mono font-medium ${cacheEfficiencyClass(m.cacheEfficiency)}`}
-                    >
-                      {(m.cacheEfficiency * 100).toFixed(1)}%
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {fmtTokens(m.inputTokens)}
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {fmtTokens(m.cacheReadTokens)}
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {fmtTokens(m.outputTokens)}
-                    </Cell>
-                  </Row>
-                );
-              })}
-            </Table>
+              {(shown) => (
+                <Table
+                  columns={[
+                    { label: 'Model' },
+                    { label: 'Tier' },
+                    { align: 'right', label: 'Sessions' },
+                    { align: 'right', label: 'Cost' },
+                    // A share of the shown models is not a share of the cost.
+                    ...(models.hidden ? [] : [{ align: 'right' as const, label: 'Cost %' }]),
+                    { align: 'right', label: 'Cache hit' },
+                    { align: 'right', label: 'Input tokens' },
+                    { align: 'right', label: 'Cache read' },
+                    { align: 'right', label: 'Output tokens' },
+                  ]}
+                >
+                  {shown.map((m) => {
+                    const tier = tierAcrossAgents(policies, m.model);
+                    const totalCostUsd = costOf(shown);
+                    const costPct = totalCostUsd > 0 ? (m.totalCostUsd / totalCostUsd) * 100 : 0;
+                    return (
+                      <Row key={m.model}>
+                        <Cell className="whitespace-nowrap text-text">{m.model}</Cell>
+                        <Cell>
+                          <TierBadge tier={tier} />
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {m.sessionCount.toLocaleString()}
+                        </Cell>
+                        <Cell num className="text-text">
+                          {fmtUsd(m.totalCostUsd)}
+                        </Cell>
+                        {!models.hidden && (
+                          <Cell num className="text-text-2">
+                            {costPct.toFixed(1)}%
+                          </Cell>
+                        )}
+                        <Cell
+                          num
+                          className={`px-4 py-3 text-right font-mono font-medium ${cacheEfficiencyClass(m.cacheEfficiency)}`}
+                        >
+                          {(m.cacheEfficiency * 100).toFixed(1)}%
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {fmtTokens(m.inputTokens)}
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {fmtTokens(m.cacheReadTokens)}
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {fmtTokens(m.outputTokens)}
+                        </Cell>
+                      </Row>
+                    );
+                  })}
+                </Table>
+              )}
+            </HeldRows>
           </div>
 
           {/* Cache guidance */}

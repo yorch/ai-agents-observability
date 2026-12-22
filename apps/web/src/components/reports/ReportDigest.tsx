@@ -1,8 +1,10 @@
+import { HeldRows } from '@/components/team-org/HiddenGroups';
 import { ScopedTrendCharts, type TrendPeriod } from '@/components/team-org/ScopedTrendCharts';
-import { ButtonLink, Card, Cell, Row, Table } from '@/components/ui';
+import { ButtonLink, Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { fmtUsd } from '@/lib/fmt';
 import { type ReportDigest as Digest, formatReportDelta } from '@/lib/reporting';
 import type { CostDurationPoint } from '@/lib/scatter-queries';
+import { type Held, held, shownRows } from '@/lib/small-groups';
 import { toolLabel } from '@/lib/tool-category-labels';
 import type { ActivityHeatmapCell, ConcurrencyPoint, ScopedTrendPoint } from '@/lib/trend-queries';
 
@@ -22,21 +24,21 @@ function value(value: number, unit: Digest['metrics'][number]['unit']): string {
 export function ReportDigest({
   apiHref,
   report,
-  trends = [],
+  trends = held<ScopedTrendPoint>([]),
   scatter,
   aggregateScatter = false,
-  concurrency = [],
-  heatmap = [],
+  concurrency = held<ConcurrencyPoint>([]),
+  heatmap = held<ActivityHeatmapCell>([]),
   drilldownHref,
   trendPeriod,
 }: {
   apiHref: string;
   report: Digest;
-  trends?: ScopedTrendPoint[];
+  trends?: Held<ScopedTrendPoint>;
   scatter?: CostDurationPoint[];
   aggregateScatter?: boolean;
-  concurrency?: ConcurrencyPoint[];
-  heatmap?: ActivityHeatmapCell[];
+  concurrency?: Held<ConcurrencyPoint>;
+  heatmap?: Held<ActivityHeatmapCell>;
   drilldownHref?: string | undefined;
   /** The window `trends` was queried for. */
   trendPeriod: TrendPeriod;
@@ -44,6 +46,8 @@ export function ReportDigest({
   const topModelCost = report.topModels.reduce((sum, row) => sum + row.costUsd, 0);
   const leadModel = report.topModels[0];
   const leadShare = topModelCost > 0 && leadModel ? leadModel.costUsd / topModelCost : 0;
+  const topModels = held(report.topModels, report.hidden?.models);
+  const topTools = held(report.topTools, report.hidden?.tools);
   const largestChange = report.metrics
     .map((metric) => ({ delta: metric.current - (metric.prior ?? metric.current), metric }))
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
@@ -101,8 +105,10 @@ export function ReportDigest({
               <p className="text-xs uppercase tracking-wider text-text-3">Model concentration</p>
               <p className="mt-1 text-text">
                 {leadModel && topModelCost > 0
-                  ? `${leadModel.model} accounts for ${(leadShare * 100).toFixed(0)}% of the cost of the top models.`
-                  : 'No model cost is recorded in this period.'}
+                  ? `${leadModel.model} accounts for ${(leadShare * 100).toFixed(0)}% of the cost of the ${topModels.hidden ? 'models shown' : 'top models'}.`
+                  : topModels.hidden
+                    ? 'Hidden to protect individuals.'
+                    : 'No model cost is recorded in this period.'}
               </p>
             </div>
           </div>
@@ -110,7 +116,7 @@ export function ReportDigest({
           <p className="text-sm text-text-2">No changes are available for this period.</p>
         )}
       </Card>
-      {trends.length > 0 && (
+      {(shownRows(trends).length > 0 || trends.hidden) && (
         <ScopedTrendCharts
           aggregateScatter={aggregateScatter}
           concurrency={concurrency}
@@ -123,31 +129,47 @@ export function ReportDigest({
       )}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         <Card title="Top models">
-          <Table
-            columns={[
-              { label: 'Model' },
-              { align: 'right', label: 'Sessions' },
-              { align: 'right', label: 'Cost' },
-            ]}
+          <HeldRows
+            empty={<CardEmpty>No model usage in this period.</CardEmpty>}
+            noun="model"
+            rows={topModels}
           >
-            {report.topModels.map((model) => (
-              <Row key={model.model}>
-                <Cell>{model.model}</Cell>
-                <Cell num>{model.sessions.toLocaleString()}</Cell>
-                <Cell num>{fmtUsd(model.costUsd)}</Cell>
-              </Row>
-            ))}
-          </Table>
+            {(shown) => (
+              <Table
+                columns={[
+                  { label: 'Model' },
+                  { align: 'right', label: 'Sessions' },
+                  { align: 'right', label: 'Cost' },
+                ]}
+              >
+                {shown.map((model) => (
+                  <Row key={model.model}>
+                    <Cell>{model.model}</Cell>
+                    <Cell num>{model.sessions.toLocaleString()}</Cell>
+                    <Cell num>{fmtUsd(model.costUsd)}</Cell>
+                  </Row>
+                ))}
+              </Table>
+            )}
+          </HeldRows>
         </Card>
         <Card title="Top tools">
-          <Table columns={[{ label: 'Tool' }, { align: 'right', label: 'Tool calls' }]}>
-            {report.topTools.map((tool) => (
-              <Row key={tool.name}>
-                <Cell>{toolLabel(tool.name)}</Cell>
-                <Cell num>{tool.calls.toLocaleString()}</Cell>
-              </Row>
-            ))}
-          </Table>
+          <HeldRows
+            empty={<CardEmpty>No tool calls in this period.</CardEmpty>}
+            noun="tool"
+            rows={topTools}
+          >
+            {(shown) => (
+              <Table columns={[{ label: 'Tool' }, { align: 'right', label: 'Tool calls' }]}>
+                {shown.map((tool) => (
+                  <Row key={tool.name}>
+                    <Cell>{toolLabel(tool.name)}</Cell>
+                    <Cell num>{tool.calls.toLocaleString()}</Cell>
+                  </Row>
+                ))}
+              </Table>
+            )}
+          </HeldRows>
         </Card>
       </div>
       <Card title="Report notes">

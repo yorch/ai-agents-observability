@@ -1,3 +1,5 @@
+import type { HiddenGroups } from './small-groups';
+
 /**
  * Pure report model and renderers. Query code supplies only aggregate rows, so
  * the Markdown, JSON, CSV, and UI representations cannot disagree about a
@@ -17,6 +19,8 @@ export type ReportDigest = {
   notes: string[];
   period: { days: number; end: string; start: string };
   scope: { label: string; type: 'me' | 'org' | 'team' };
+  /** What was left out of `topModels` and `topTools` to protect individuals. */
+  hidden?: { models?: HiddenGroups; tools?: HiddenGroups };
   topModels: { costUsd: number; model: string; sessions: number }[];
   topTools: { calls: number; name: string }[];
   analytics?: {

@@ -6,7 +6,7 @@ import {
 } from '@ai-agents-observability/schemas';
 
 import { getPrisma } from './db';
-import { type Held, holdBack } from './small-groups';
+import { type Held, held, holdBack, shownRows } from './small-groups';
 
 // Quality-correlation queries (org scope, §3.5 of OPPORTUNITIES): join agent
 // session characteristics to PR outcome signals. Everything here is
@@ -112,8 +112,10 @@ export async function getOutcomesByFrictionBand(
     }),
     { name: (r) => `${r.band} friction` },
   );
-  // In place, to keep `hidden`.
-  return outcomes.sort((a, b) => bandOrder.indexOf(a.band) - bandOrder.indexOf(b.band));
+  return held(
+    shownRows(outcomes).sort((a, b) => bandOrder.indexOf(a.band) - bandOrder.indexOf(b.band)),
+    outcomes.hidden,
+  );
 }
 
 export type DefectAttributionRow = {

@@ -5,7 +5,7 @@ import {
   type PermissionMode,
 } from '@ai-agents-observability/schemas';
 import { getPrisma } from './db';
-import { type Held, holdBack } from './small-groups';
+import { groupIsShown, type Held, held, holdBack, peopleIn, shownRows } from './small-groups';
 
 // Human-in-the-loop "Oversight & Autonomy" summary (R4/R5). Built from the
 // session-level signals captured in R1–R3: autonomy mode mix, approval friction,
@@ -18,7 +18,8 @@ export type OversightSummary = {
   avgResponseMs: number | null;
   denyRate: number;
   interruptCount: number;
-  lowOversightShare: number;
+  /** Null: hidden, because the modes it adds up include one or two developers' sessions. */
+  lowOversightShare: number | null;
   modeMix: Held<ModeMixEntry>;
   notificationCount: number;
   permissionDenyCount: number;
@@ -101,7 +102,7 @@ async function oversightForWhere(input: Prisma.SessionWhereInput): Promise<Overs
     denyRate,
     interruptCount: agg._sum.interruptCount ?? 0,
     lowOversightShare,
-    modeMix,
+    modeMix: held(modeMix),
     notificationCount: agg._sum.notificationCount ?? 0,
     permissionDenyCount,
     permissionPromptCount: agg._sum.permissionPromptCount ?? 0,
@@ -147,12 +148,33 @@ export async function getOrgOversight(
     oversightForWhere(where),
     getPrisma().session.groupBy({ by: ['mode', 'userId'], where }),
   ]);
-  const mix = summary.modeMix.map((m) => ({
-    ...m,
-    user_ids: byUser.filter((g) => g.mode === m.mode).map((g) => g.userId),
-  }));
-  const modeMix = holdBack(mix, canViewIndividuals, ({ count, mode }) => ({ count, mode }), {
-    name: (m) => m.mode,
-  });
-  return { ...summary, modeMix };
+  const usersOf = (mode: string | null) =>
+    byUser.filter((g) => g.mode === mode).map((g) => g.userId);
+  const mix = [
+    ...shownRows(summary.modeMix).map((m) => ({ ...m, user_ids: usersOf(m.mode) })),
+    // Sessions without a mode are part of the total the panel shows.
+    { count: 0, mode: null, user_ids: usersOf(null) },
+  ];
+  const modeMix = holdBack(
+    mix,
+    canViewIndividuals,
+    ({ count, mode }) => ({ count, mode: mode ?? '' }),
+    {
+      isRest: (m) => m.mode === null,
+      name: (m) => m.mode ?? '',
+    },
+  );
+  // The share of low-oversight modes minus the visible ones is the hidden ones.
+  const visible = new Set(shownRows(modeMix).map((m) => m.mode));
+  const hiddenLow = mix.filter(
+    (m) => m.mode !== null && isLowOversightMode(m.mode) && !visible.has(m.mode),
+  );
+  const lowIsShown = groupIsShown(peopleIn(hiddenLow).size, canViewIndividuals);
+  return {
+    ...summary,
+    lowOversightShare: lowIsShown ? summary.lowOversightShare : null,
+    modeMix,
+    // It says that most sessions ran unchecked, which is that share again.
+    rubberStamp: lowIsShown && summary.rubberStamp,
+  };
 }
