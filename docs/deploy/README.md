@@ -74,7 +74,7 @@ front of Traefik, configure its CIDRs with `forwardedHeaders.trustedIPs` instead
 
 ### 2. Build from source
 
-Clone the repo at a pinned tag and build all four images locally. No external image trust required.
+Clone the repo at a pinned tag and build all five images locally. No external image trust required.
 
 ```bash
 just prod-source-up
@@ -90,7 +90,7 @@ See [air-gapped.md](./air-gapped.md).
 
 ### 4. Kubernetes (Helm chart)
 
-A Helm chart packages all four services + TimescaleDB + a bundled Garage object store. Supports internal registries, external DB/S3, ingress, and air-gapped deployments.
+A Helm chart packages all five services + TimescaleDB + a bundled Garage object store. Supports internal registries, external DB/S3, ingress, and air-gapped deployments.
 
 ```bash
 helm install ai-agents-observability deploy/helm/ai-agents-observability/ -f my-values.yaml
@@ -193,7 +193,7 @@ TAG=$1
 INTERNAL_REGISTRY="harbor.internal.corp.com"
 REPO="ai-agents-observability"
 
-for COMPONENT in web ingest github-app migrations-runner; do
+for COMPONENT in web ingest github-app mcp migrations-runner; do
   SRC="ghcr.io/yorch/ai-agents-observability/${COMPONENT}:${TAG}"
   DST="${INTERNAL_REGISTRY}/${REPO}/${COMPONENT}:${TAG}"
 

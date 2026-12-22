@@ -154,6 +154,7 @@ Create the secret via External Secrets Operator pointing at Vault, AWS Secrets M
    docker load -i web-v1.0.0.tar
    docker load -i ingest-v1.0.0.tar
    docker load -i github-app-v1.0.0.tar
+   docker load -i mcp-v1.0.0.tar
    docker load -i migrations-runner-v1.0.0.tar
    ```
 

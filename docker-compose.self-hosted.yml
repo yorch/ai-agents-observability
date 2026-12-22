@@ -4,7 +4,7 @@
 # This overlay replaces the pre-built image references in docker-compose.prod.yml
 # with local builds from source. Use it when org policy forbids running images
 # from public external registries (GHCR). The org clones the repo at a pinned
-# tag, runs the command above, and the stack builds all four images locally.
+# tag, runs the command above, and the stack builds all five images locally.
 #
 # No outbound image pulls happen — pull_policy is set to "never" and image
 # references are cleared. The only network access needed is for the base images

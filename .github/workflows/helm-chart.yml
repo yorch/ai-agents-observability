@@ -130,9 +130,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
-          # Chart version and appVersion are stamped from the release tag, so the
-          # in-tree values (0.1.0) never ship. appVersion is the default image tag
-          # and must match a tag docker.yml publishes (X.Y.Z).
+          # Chart version and appVersion are stamped from the release tag.
+          # appVersion is the default image tag and must match a tag docker.yml
+          # publishes (X.Y.Z). scripts/release-version.ts keeps the in-tree
+          # values at the same release for installs from a clone.
           helm lint "${CHART_DIR}"
           helm package "${CHART_DIR}" \
             --version "${VERSION}" \

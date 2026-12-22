@@ -18,7 +18,9 @@ Push to main (feat/fix/perf/refactor)
 release.yml: prepare-release job
   → scripts/prepare-release.sh analyzes conventional commits since last tag
   → determines next version (semver: breaking → major, feat → minor, fix → patch)
-  → updates root + release-managed workspace package.json versions and bun.lock
+  → updates root + release-managed workspace package.json versions and bun.lock,
+    the image pins in .env.production.example, and the Helm chart's
+    version + appVersion
   → generates CHANGELOG.md entry
   → opens/updates "chore: release vX.Y.Z" PR
         ↓
@@ -51,8 +53,8 @@ Versions follow [semver](https://semver.org/), derived from [conventional commit
 
 1. **Write conventional commits** — `feat:`, `fix:`, `refactor:`, etc. with optional scope.
 2. **Push to main** — the `prepare-release` job opens a `chore: release vX.Y.Z` PR automatically.
-3. **Review the PR** — check the synchronized versions in the root and every release-managed workspace `package.json`, the matching `bun.lock` update, and the changelog entries in `CHANGELOG.md`. Workspaces with `"release": false` are deployed independently and excluded from version synchronization.
-4. **Merge the PR** — this triggers `publish-release`, which verifies every package version matches the tag, runs quality gates, creates the tag and draft release, dispatches all artifact workflows, verifies their assets, and publishes the completed release.
+3. **Review the PR** — check the synchronized versions in the root and every release-managed workspace `package.json`, the matching `bun.lock` update, the `APP_IMAGE_*` pins in `.env.production.example`, the chart's `version`/`appVersion`, and the changelog entries in `CHANGELOG.md`. Workspaces with `"release": false` are deployed independently and excluded from version synchronization.
+4. **Merge the PR** — this triggers `publish-release`, which verifies every package version, image pin and chart version matches the tag, runs quality gates, creates the tag and draft release, dispatches all artifact workflows, verifies their assets, and publishes the completed release.
 
 ## What gets published
 
@@ -98,5 +100,5 @@ The repair run validates the existing tag and its synchronized package versions,
 |---|---|
 | `.github/workflows/release.yml` | The two-phase release workflow |
 | `scripts/prepare-release.sh` | Conventional commits → version + changelog |
-| `scripts/release-version.ts` | Set and validate synchronized package versions |
+| `scripts/release-version.ts` | Set and validate synchronized package versions, `.env.production.example` image pins and `Chart.yaml` |
 | `CHANGELOG.md` | Generated changelog (one entry per release) |
