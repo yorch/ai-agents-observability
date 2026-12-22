@@ -329,6 +329,31 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     expect(res.raw).not.toContain('canary-echo-91c3');
   });
 
+  it('never resolves to an investigation grant an administrator approved', async () => {
+    const r = await ready();
+    r.h.addUser(USER_B);
+    seedSession(r.h, SESSION_A, USER_A);
+    const id = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    r.h.db.rows('accessGrant').push({
+      expiresAt: new Date('2027-01-01'),
+      grantedAt: new Date('2025-12-31'),
+      grantedByUserId: USER_B,
+      granteeUserId: USER_B,
+      id,
+      revokedAt: null,
+      targetSessionId: SESSION_A,
+    });
+    for (const target of [{ grant_id: id }, { grantee_user_id: USER_B }]) {
+      const res = await callTool(r, 'me_revoke_session_share', {
+        confirm: false,
+        session_id: SESSION_A,
+        ...target,
+      });
+      expect(code(res)).toBe('not_found');
+    }
+    expect(r.h.db.one('accessGrant').revokedAt).toBeNull();
+  });
+
   it('revokes by grantee user id; refuses another user session and ambiguous input', async () => {
     const r = await ready();
     r.h.addUser(USER_B);
@@ -336,6 +361,7 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     r.h.db.rows('accessGrant').push({
       expiresAt: new Date('2027-01-01'),
       grantedAt: new Date('2025-12-31'),
+      grantedByUserId: USER_A,
       granteeUserId: USER_B,
       id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       revokedAt: null,

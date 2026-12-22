@@ -17,6 +17,26 @@ async function liveUserId(
   return row ? id : undefined;
 }
 
+/**
+ * The owner of the session a grant names. Single-session grants carry only the session id, and the
+ * audit feed is filtered by target user, so without this the person being investigated never sees
+ * the grant being requested, approved or ended.
+ */
+async function sessionOwner(
+  tx: Parameters<Parameters<typeof inTransaction>[1]>[0],
+  sessionId: string | null,
+): Promise<string | undefined> {
+  if (!sessionId) {
+    return undefined;
+  }
+  const session = await tx.session.findFirst({
+    select: { userId: true },
+    // run-kind-exempt: one session by id. A grant can name a CI or eval session too.
+    where: { runKind: { in: ['INTERACTIVE', 'CI', 'EVAL'] }, sessionId },
+  });
+  return session?.userId;
+}
+
 const DANGLING_TARGET_MESSAGE = 'The requested target no longer exists; the request was closed.';
 
 /** Default grant lifetime when an approver doesn't specify one (P9-003). */
@@ -72,7 +92,9 @@ export async function requestGrant(
     // deactivated or live target all return the same success and the same row shape. Only
     // the audit row's target differs: it is left null when the user does not exist (an FK
     // insert would fail, which was an existence oracle). Approval re-checks the target.
-    const auditTargetUserId = await liveUserId(tx, targetUserId);
+    // A session id gets the same treatment: one read, and no trace of its result in the answer.
+    const auditTargetUserId =
+      (await sessionOwner(tx, targetSessionId)) ?? (await liveUserId(tx, targetUserId));
     const row = await tx.accessGrant.create({
       data: {
         granteeUserId: ctx.actor.userId,
@@ -137,6 +159,8 @@ export async function approveGrant(
       return actionFail('conflict', DANGLING_TARGET_MESSAGE);
     }
 
+    const auditTargetUserId = (await sessionOwner(tx, grant.targetSessionId)) ?? liveTarget;
+
     if (!ctx.policy.allowSelfApproval && grant.granteeUserId === ctx.actor.userId) {
       // The denial is data, not an exception: returning (not throwing) commits the row.
       await auditInTx(
@@ -146,7 +170,7 @@ export async function approveGrant(
           actorUserId: ctx.actor.userId,
           justification: 'Refused: self-approval of an access grant',
           targetSessionId: grant.targetSessionId ?? undefined,
-          targetUserId: grant.targetUserId ?? undefined,
+          targetUserId: auditTargetUserId,
         },
         ctx.meta,
         ctx.actor.channel,
@@ -168,7 +192,7 @@ export async function approveGrant(
         actorUserId: ctx.actor.userId,
         justification: `Approved grant, expires ${expiresAt.toISOString()}`,
         targetSessionId: grant.targetSessionId ?? undefined,
-        targetUserId: grant.targetUserId ?? undefined,
+        targetUserId: auditTargetUserId,
       },
       ctx.meta,
       ctx.actor.channel,
@@ -256,7 +280,7 @@ export async function approveAllPending(
           actorUserId: ctx.actor.userId,
           justification: `Bulk-approved, expires ${expiresAt.toISOString()}`,
           targetSessionId: g.targetSessionId ?? undefined,
-          targetUserId: g.targetUserId ?? undefined,
+          targetUserId: (await sessionOwner(tx, g.targetSessionId)) ?? g.targetUserId ?? undefined,
         },
         ctx.meta,
         ctx.actor.channel,
@@ -302,7 +326,9 @@ export async function revokeGrant(
         action: 'GRANT_REVOKED',
         actorUserId: ctx.actor.userId,
         targetSessionId: grant.targetSessionId ?? undefined,
-        targetUserId: await liveUserId(tx, grant.targetUserId),
+        targetUserId:
+          (await sessionOwner(tx, grant.targetSessionId)) ??
+          (await liveUserId(tx, grant.targetUserId)),
       },
       ctx.meta,
       ctx.actor.channel,

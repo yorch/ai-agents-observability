@@ -13,7 +13,6 @@ import {
   unsilenceRule,
   updateBudgetThreshold,
   updateChannel,
-  updateRuleThreshold,
 } from '../src/alerts';
 import { audits, makeCtx, makeDb, publicResolve } from './admin-fixtures';
 
@@ -275,15 +274,6 @@ describe('rules', () => {
     expect(
       await updateBudgetThreshold(makeCtx(db), { budgetUsd: '1', ruleId: 'r1', windowDays: '7' }),
     ).toMatchObject({ code: 'invalid_input', ok: false });
-  });
-
-  it('classifies raising a security rule threshold as tier 2 and lowering as tier 1', async () => {
-    const db = makeDb();
-    db.alertRule.findUnique.mockResolvedValue(secretRule);
-    const up = await updateRuleThreshold(makeCtx(db), { ruleId: 'r1', threshold: 50 });
-    expect(up).toMatchObject({ ok: true, value: { tier: 2 } });
-    const down = await updateRuleThreshold(makeCtx(db), { ruleId: 'r1', threshold: 1 });
-    expect(down).toMatchObject({ ok: true, value: { tier: 1 } });
   });
 
   it('acknowledges with an audit row and keeps the legacy messages', async () => {

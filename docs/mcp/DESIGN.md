@@ -460,7 +460,7 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 | `me_revoke_cli_token` | `{token_id, confirm...}` | `me:destructive` | 2 | owner | **destructive** (kills the CLI's telemetry) | W `HOOK_TOKEN_REVOKED` |
 | `me_request_account_deletion` | `{reason<=500?, confirm_phrase: "DELETE MY DATA", confirm...}` | `me:destructive` | 2 | any | **destructive**, irreversible (queues erasure) | W `DELETE_REQUEST` |
 
-`me_update_email` is **dropped** (F20): the email is the password-login identifier and the key `shareSession` resolves recipients by, and web's `saveProfile` changes it with no verification, so exposing it over MCP would be an account-takeover and share-hijack primitive. It is listed in the capability manifest as `{excluded: "identity change requires web + verification"}`. (Web's `saveProfile` is unchanged by this design.)
+`me_update_email` is **dropped** (F20): the email is the password-login identifier and the key `shareSession` resolves recipients by, so an unverified edit is an account-takeover and share-hijack primitive. It is listed in the capability manifest as `{excluded: "identity change requires web + verification"}`. Web has no self-service email edit either: the address comes from GitHub at sign-in or from `scripts/create-password-user.ts`.
 
 **team**, scope `team:read` unless noted, role `lead(T)` (`team` arg = GitHub slug). Every query takes `visibleIds` from `resolveTeamVisibility` (privacy boundary).
 

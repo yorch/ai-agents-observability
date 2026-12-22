@@ -33,6 +33,7 @@ type Opts = {
 
 const ACTOR = '00000000-0000-4000-8000-0000000000a1';
 const OTHER = '00000000-0000-4000-8000-0000000000b2';
+const SESSION = '00000000-0000-4000-8000-0000000000c3';
 const LIVE = [ACTOR, OTHER, 'u9'];
 
 function harness(opts: Opts = {}, policy = webActionPolicy()) {
@@ -69,6 +70,11 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
       }),
     },
     deletionRequest: { create: vi.fn(async () => ({})) },
+    session: {
+      findFirst: vi.fn(async (a: { where: { sessionId: string } }) =>
+        a.where.sessionId === SESSION ? { userId: OTHER } : null,
+      ),
+    },
     team: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
     teamMember: { updateMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })) },
     user: {
@@ -302,6 +308,42 @@ describe('grant approval', () => {
     const h = harness({ grant: pendingGrant });
     expect(await revokeGrant(h.ctx, { id: 'g1' })).toMatchObject({ ok: true });
     expect(h.audits[0]).toMatchObject({ action: 'GRANT_REVOKED' });
+  });
+});
+
+describe('single-session grants name the session owner in the audit log', () => {
+  const single = { granteeUserId: 'u9', id: 'g1', targetSessionId: SESSION, targetUserId: null };
+
+  it('on request, with the same answer when the session does not exist', async () => {
+    const input = (targetSessionId: string) => ({
+      justification: 'audit',
+      scope: 'SINGLE_SESSION' as const,
+      targetSessionId,
+    });
+    const real = harness();
+    const fake = harness();
+    const a = await requestGrant(real.ctx, input(SESSION));
+    const b = await requestGrant(fake.ctx, input('00000000-0000-4000-8000-0000000000ff'));
+    expect(b).toEqual(a);
+    expect(real.audits[0]).toMatchObject({ targetSessionId: SESSION, targetUserId: OTHER });
+    expect(fake.audits[0]).toMatchObject({ targetUserId: null });
+  });
+
+  it('on approve, bulk approve, refusal and revoke', async () => {
+    const approve = harness({ grant: single });
+    await approveGrant(approve.ctx, { id: 'g1' });
+    const bulk = harness({ pending: [single] });
+    await approveAllPending(bulk.ctx, {});
+    const refused = harness({ grant: { ...single, granteeUserId: ACTOR } });
+    await approveGrant(refused.ctx, { id: 'g1' });
+    const revoked = harness({ grant: single });
+    await revokeGrant(revoked.ctx, { id: 'g1' });
+    expect([approve, bulk, refused, revoked].map((h) => h.audits[0])).toMatchObject([
+      { action: 'GRANT_APPROVED', targetUserId: OTHER },
+      { action: 'GRANT_APPROVED', targetUserId: OTHER },
+      { action: 'GRANT_DENIED', targetUserId: OTHER },
+      { action: 'GRANT_REVOKED', targetUserId: OTHER },
+    ]);
   });
 });
 

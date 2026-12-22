@@ -16,7 +16,9 @@ import { webActionCtx } from '@/lib/web-action-ctx';
 const ALLOWED_DAYS = [1, 7, 30];
 const DEFAULT_DAYS = 7;
 
-export type ShareResult = { error: string } | { email: string; ok: true; sessionId: string };
+export type ShareResult =
+  | { error: string }
+  | { email: string; ok: true; recipientLogin: string | null; sessionId: string };
 
 export async function shareSession(formData: FormData): Promise<ShareResult> {
   const user = await currentUser();
@@ -40,7 +42,12 @@ export async function shareSession(formData: FormData): Promise<ShareResult> {
     return { error: out.message };
   }
   revalidatePath(`/me/sessions/${sessionId}`);
-  return { email: out.value.email, ok: true, sessionId };
+  return {
+    email: out.value.email,
+    ok: true,
+    recipientLogin: out.value.recipientLogin,
+    sessionId,
+  };
 }
 
 /**
@@ -114,7 +121,7 @@ export async function unlinkSessionPR(formData: FormData): Promise<PRLinkResult>
 }
 
 /**
- * Lets the session owner revoke any active share on their own session. Every
+ * Lets the session owner revoke a share they made on their own session. Every
  * rejection names what went wrong; the stale-share rejections also revalidate
  * because the row the owner just clicked is stale either way.
  */
