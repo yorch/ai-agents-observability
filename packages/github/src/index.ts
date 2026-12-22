@@ -5,7 +5,6 @@ export {
   getAuthenticatedUserTeams,
   getCurrentUser,
   getOrgTeams,
-  getPRDetails,
   getRepo,
   getTeamMembers,
   listPRCommitShas,

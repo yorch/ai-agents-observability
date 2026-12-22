@@ -1,12 +1,13 @@
-import { importPKCS8, SignJWT } from 'jose';
+import type { KeyObject } from 'node:crypto';
+import { resolveApiBase } from '@ai-agents-observability/github';
+import { SignJWT } from 'jose';
 
 type TokenCache = { token: string; expiresAt: number };
 const cache = new Map<number, TokenCache>();
 const inflight = new Map<number, Promise<string>>();
 
-export async function getAppJwt(appId: number, privateKeyPem: string): Promise<string> {
+export async function getAppJwt(appId: number, privateKey: KeyObject): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const privateKey = await importPKCS8(privateKeyPem, 'RS256');
   return new SignJWT({})
     .setProtectedHeader({ alg: 'RS256' })
     .setIssuedAt(now - 60)
@@ -18,21 +19,21 @@ export async function getAppJwt(appId: number, privateKeyPem: string): Promise<s
 async function fetchInstallationToken(
   installationId: number,
   appId: number,
-  privateKeyPem: string,
+  privateKey: KeyObject,
   githubHost: string,
 ): Promise<string> {
-  const jwt = await getAppJwt(appId, privateKeyPem);
-  const apiBase =
-    githubHost === 'https://github.com' ? 'https://api.github.com' : `${githubHost}/api/v3`;
-
-  const res = await fetch(`${apiBase}/app/installations/${installationId}/access_tokens`, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${jwt}`,
-      'X-GitHub-Api-Version': '2022-11-28',
+  const jwt = await getAppJwt(appId, privateKey);
+  const res = await fetch(
+    `${resolveApiBase(githubHost)}/app/installations/${installationId}/access_tokens`,
+    {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${jwt}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      method: 'POST',
     },
-    method: 'POST',
-  });
+  );
 
   if (!res.ok) {
     throw new Error(`Failed to get installation token: ${res.status} ${await res.text()}`);
@@ -47,7 +48,7 @@ async function fetchInstallationToken(
 export async function getInstallationToken(
   installationId: number,
   appId: number,
-  privateKeyPem: string,
+  privateKey: KeyObject,
   githubHost: string,
 ): Promise<string> {
   const cached = cache.get(installationId);
@@ -62,7 +63,7 @@ export async function getInstallationToken(
     return existing;
   }
 
-  const promise = fetchInstallationToken(installationId, appId, privateKeyPem, githubHost).finally(
+  const promise = fetchInstallationToken(installationId, appId, privateKey, githubHost).finally(
     () => {
       inflight.delete(installationId);
     },

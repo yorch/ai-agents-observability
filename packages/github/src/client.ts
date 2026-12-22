@@ -10,14 +10,16 @@ const GITHUB_COM_API = 'https://api.github.com';
  * the single source of truth so services don't re-derive it inline.
  */
 export function resolveApiBase(host: string): string {
-  if (host === GITHUB_COM_HOST) {
-    return GITHUB_COM_API;
-  }
-  return `${host.replace(/\/$/, '')}/api/v3`;
+  const origin = stripTrailingSlash(host);
+  return isGhes(origin) ? `${origin}/api/v3` : GITHUB_COM_API;
 }
 
-function isGhes(host: string): boolean {
-  return host !== GITHUB_COM_HOST;
+function stripTrailingSlash(host: string): string {
+  return host.replace(/\/+$/, '');
+}
+
+function isGhes(origin: string): boolean {
+  return origin !== GITHUB_COM_HOST;
 }
 
 export type CreateGitHubClientOptions = {
@@ -30,7 +32,7 @@ export type CreateGitHubClientOptions = {
 export type GitHubClient = Octokit;
 
 export function createGitHubClient(options: CreateGitHubClientOptions): GitHubClient {
-  const host = (options.host ?? process.env.GITHUB_HOST ?? GITHUB_COM_HOST).replace(/\/$/, '');
+  const host = stripTrailingSlash(options.host ?? process.env.GITHUB_HOST ?? GITHUB_COM_HOST);
   const baseUrl = resolveApiBase(host);
   const ghes = isGhes(host);
 

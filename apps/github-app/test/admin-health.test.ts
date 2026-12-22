@@ -38,6 +38,14 @@ describe('GET /admin/health', () => {
     expect(res.status).toBe(401);
   });
 
+  it('returns 401 for a wrong secret of any length', async () => {
+    const app = createApp(makeConfig('s3cr3t'), stubDb, logger);
+    for (const secret of ['s3cr3T', 'x', 's3cr3t-and-more']) {
+      const res = await app.request('/admin/health', { headers: { 'x-admin-secret': secret } });
+      expect(res.status).toBe(401);
+    }
+  });
+
   it('returns metrics when the secret header matches', async () => {
     const app = createApp(makeConfig('s3cr3t'), stubDb, logger);
     const res = await app.request('/admin/health', { headers: { 'x-admin-secret': 's3cr3t' } });
