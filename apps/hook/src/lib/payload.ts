@@ -137,11 +137,12 @@ export function claudeFailureExitStatus(error: unknown): number {
 /**
  * PostToolUse fires only for a call that succeeded, PostToolUseFailure only for one
  * that failed, and PreToolUse before there is an outcome. The hook kind is therefore
- * the whole signal: a success is a measured 0, not an unknown.
+ * the whole signal: a success is a measured 0, not an unknown. A call the developer
+ * interrupted did not fail; it never ended, so it has no status (`was_interrupted` says why).
  */
 function exitStatusFor(kind: string, raw: ClaudeCodeHookPayload): number | null {
   if (kind === 'post-tool-use-failure') {
-    return claudeFailureExitStatus(raw.error);
+    return raw.is_interrupt === true ? null : claudeFailureExitStatus(raw.error);
   }
   return kind === 'post-tool-use' ? 0 : null;
 }

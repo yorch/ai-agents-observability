@@ -95,6 +95,28 @@ export function codexExitStatus(output: unknown): number | null {
   return typeof output.isError === 'boolean' ? Number(output.isError) : null;
 }
 
+/**
+ * Whether an output is Codex saying that the call was not run: refused by the user or by
+ * policy. The words Codex puts there itself, at the start:
+ *
+ *   exec command rejected by user | patch rejected by user | rejected by user
+ *   exec command rejected: <reason> | `<command>` rejected: blocked by policy
+ *   user rejected MCP tool call | user cancelled MCP tool call
+ *   approval policy is Never; reject command ...
+ *
+ * An output with an exit status is from a call that ran, whatever it printed.
+ */
+const REFUSAL =
+  /^(?:(?:(?:exec )?command |patch )?rejected(?: by (?:the )?user\b|: )|`[^`]*` rejected: |user (?:rejected|cancelled) MCP tool call\b|approval policy is \w+; reject)/i;
+
+function isCodexRefusal(output: unknown): boolean {
+  return (
+    typeof output === 'string' &&
+    codexExitStatus(output) === null &&
+    REFUSAL.test(output.trimStart())
+  );
+}
+
 // Unwrap a rollout line into { type, body }. Newer Codex wraps the real record in
 // a `{ type, payload }` envelope; older versions are flat. Tolerate both.
 function unwrap(rec: Record<string, unknown>): { type: string; body: Record<string, unknown> } {
@@ -164,8 +186,7 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
       if (call) {
         call.exitStatus = codexExitStatus(body.output ?? body.result) ?? call.exitStatus;
         call.outputBytes += fieldBytes(body.output ?? body.result);
-        const out = typeof body.output === 'string' ? body.output : '';
-        if (/declin|reject|denied|not allowed/i.test(out)) {
+        if (isCodexRefusal(body.output)) {
           call.wasDenied = true;
         }
       }

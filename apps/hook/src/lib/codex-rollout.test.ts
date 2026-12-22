@@ -34,6 +34,27 @@ describe('parseRolloutRecords', () => {
     expect(toolCalls[0]?.wasDenied).toBe(true);
   });
 
+  it.each([
+    ['exec command rejected by user', true],
+    ['patch rejected by user', true],
+    ['`rm -rf /` rejected: blocked by policy', true],
+    ['user rejected MCP tool call', true],
+    // The command ran: its exit status says so, whatever it printed.
+    ['Exit code: 1\nWall time: 0 seconds\nOutput:\ncat: x: Permission denied', false],
+    ['Exit code: 0\nWall time: 0 seconds\nOutput:\nrejected by user', false],
+    ['{"output":"rejected by user","metadata":{"exit_code":0}}', false],
+    // No status, but the words are the command's own.
+    ['cat: /etc/shadow: Permission denied', false],
+    ['3 connections were rejected by user agents', false],
+    ['method not allowed', false],
+  ])('denied is what Codex says, not what a command printed: %s', (output, denied) => {
+    const { toolCalls } = parseRolloutRecords([
+      { arguments: '{}', call_id: 'c', name: 'shell', type: 'function_call' },
+      { call_id: 'c', output, type: 'function_call_output' },
+    ]);
+    expect(toolCalls[0]?.wasDenied).toBe(denied);
+  });
+
   it('reads cumulative usage + model from a token_count event (info.total_token_usage)', () => {
     const { cumulativeUsage } = parseRolloutRecords([
       { model: 'gpt-5-codex', type: 'turn_context' },
