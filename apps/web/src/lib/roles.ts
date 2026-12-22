@@ -6,6 +6,7 @@ import {
   hasActiveGrant as hasActiveGrantDecision,
   isLeadOrAbove,
   isOrgAdmin,
+  isOrgViewer,
   type OrgRoleNeed,
   type Principal,
   LEAD_ROLES as PURE_LEAD_ROLES,
@@ -36,7 +37,7 @@ export type TeamContext = {
 
 export const LEAD_ROLES: TeamRole[] = [...PURE_LEAD_ROLES];
 
-export { canRequestGrants, canViewIndividuals, isLeadOrAbove, isOrgAdmin };
+export { canRequestGrants, canViewIndividuals, isLeadOrAbove, isOrgAdmin, isOrgViewer };
 
 function principalOf(user: Pick<User, 'id' | 'orgRole'>): Principal {
   return { channel: WEB_CHANNEL, orgRole: user.orgRole, userId: user.id };

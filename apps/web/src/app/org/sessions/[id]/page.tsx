@@ -5,7 +5,7 @@ import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
-import { resolveOrgSessionAccess } from '@/lib/roles';
+import { canViewIndividuals, isOrgViewer, resolveOrgSessionAccess } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
@@ -85,21 +85,29 @@ export default async function OrgSessionDetailPage({
 
   return (
     <div className="space-y-6">
-      <Link
-        href="/org/search"
-        className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
-      >
-        <ArrowLeftIcon /> Search
-      </Link>
+      {/* A share recipient or grant holder may be a plain member, for whom
+          search and compare are 404s. */}
+      <div className="flex flex-wrap gap-4 empty:hidden">
+        {isOrgViewer(user.orgRole) && (
+          <Link
+            href="/org/search"
+            className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
+          >
+            <ArrowLeftIcon /> Search
+          </Link>
+        )}
 
-      {/* The comparison view had no inbound link anywhere in the app; a session
-          detail is the natural place to start one. */}
-      <Link
-        href={`/org/sessions/compare?left=${id}`}
-        className="ml-4 inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
-      >
-        Compare with another session
-      </Link>
+        {/* The comparison view had no inbound link anywhere in the app; a session
+            detail is the natural place to start one. */}
+        {canViewIndividuals(user.orgRole) && (
+          <Link
+            href={`/org/sessions/compare?left=${id}`}
+            className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
+          >
+            Compare with another session
+          </Link>
+        )}
+      </div>
 
       <SessionDetailHeader
         ownerLabel={owner}

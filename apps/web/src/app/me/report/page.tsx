@@ -53,6 +53,7 @@ export default async function MyReportPage({
         title="My report"
       />
       <ReportDigest
+        trendPeriod={{ end: until, start: since }}
         apiHref={`/api/me/report?range=${range}`}
         report={report}
         trends={trends}

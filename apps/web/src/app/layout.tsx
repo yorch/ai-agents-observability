@@ -20,15 +20,15 @@ const ibmMono = localFont({
   variable: '--font-ibm-mono',
 });
 
+import { listActiveTeamMemberships } from '@ai-agents-observability/queries/page-queries/org';
 import { SessionRefresher } from '@/components/SessionRefresher';
-import { Rail, type RailTeam } from '@/components/shell/Rail';
+import { Rail } from '@/components/shell/Rail';
+import { type RailTeam, railTeams } from '@/components/shell/rail-teams';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { currentUser } from '@/lib/auth';
 import { getPrisma } from '@/lib/prisma';
-import { canRequestGrants } from '@/lib/roles';
-
-/** Lower sorts first: the team a viewer leads is their home team. */
-const ROLE_RANK: Record<string, number> = { LEAD: 0, MAINTAINER: 1, MEMBER: 2 };
+import '@/lib/queries-config';
+import { canRequestGrants, isOrgAdmin, isOrgViewer } from '@/lib/roles';
 
 export const metadata = {
   description: 'Self-hosted observability for AI coding agents.',
@@ -37,41 +37,24 @@ export const metadata = {
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const user = await currentUser();
-  const canViewOrg = Boolean(user && user.orgRole !== 'MEMBER');
+  const canViewOrg = Boolean(user && isOrgViewer(user.orgRole));
+  const isAdmin = Boolean(user && isOrgAdmin(user.orgRole));
 
   let teams: RailTeam[] = [];
   if (user) {
-    // The viewer's own teams come first, leads before members, so the rail's
-    // TEAM scope (which opens `teams[0]`) lands on the team they run rather
-    // than whichever sorts first alphabetically. The rank is explicit: the
-    // TeamRole enum declares MEMBER before LEAD, so `orderBy: roleInTeam`
-    // would put members first.
-    const memberships = await getPrisma().teamMember.findMany({
-      select: { roleInTeam: true, team: { select: { githubSlug: true, name: true } } },
-      take: 100,
-      where: { leftAt: null, userId: user.id },
-    });
-    const own = memberships
-      .sort(
-        (a, b) =>
-          (ROLE_RANK[a.roleInTeam] ?? 9) - (ROLE_RANK[b.roleInTeam] ?? 9) ||
-          a.team.name.localeCompare(b.team.name),
-      )
-      .map((m) => m.team);
-    if (canViewOrg) {
-      const all = await getPrisma().team.findMany({
-        orderBy: { name: 'asc' },
-        select: { githubSlug: true, name: true },
-        // Bounded: this list ships in the RSC payload of every page, and is
-        // only read by the rail's team picker.
-        take: 100,
-      });
-      const ownSlugs = new Set(own.map((t) => t.githubSlug));
-      teams = [...own, ...all.filter((t) => !ownSlugs.has(t.githubSlug))].slice(0, 100);
-    } else {
-      // A member-only viewer's rail opens one team: the one they rank highest in.
-      teams = own.slice(0, 1);
-    }
+    const [memberships, all] = await Promise.all([
+      listActiveTeamMemberships(user.id),
+      isAdmin
+        ? getPrisma().team.findMany({
+            orderBy: { name: 'asc' },
+            select: { githubSlug: true, name: true },
+            // Bounded: this list ships in the RSC payload of every page, and is
+            // only read by the rail's team picker.
+            take: 100,
+          })
+        : [],
+    ]);
+    teams = railTeams(memberships, all);
   }
 
   return (
@@ -106,7 +89,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <SessionRefresher />
             <Rail
               canViewOrg={canViewOrg}
-              isAdmin={user.orgRole === 'ORG_ADMIN'}
+              isAdmin={isAdmin}
               showGrants={canRequestGrants(user.orgRole)}
               teams={teams}
               userLabel={user.displayName ?? user.githubLogin ?? user.email ?? 'User'}

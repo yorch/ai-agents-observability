@@ -251,7 +251,7 @@ const EMPTY_ARM: SubjectArm = {
 async function subjectQuality(
   visibleIds: string[],
   since: Date,
-  invocations: Prisma.Sql,
+  invocationsFor: (visibleIds: string[], since: Date) => Prisma.Sql,
   limit: number,
 ): Promise<SubjectQualityRow[]> {
   if (visibleIds.length === 0) {
@@ -259,6 +259,8 @@ async function subjectQuality(
   }
   const prisma = getPrisma();
   const scoped = scopedSessions(visibleIds, since);
+  // Built after the empty check: `Prisma.join([])` throws.
+  const invocations = invocationsFor(visibleIds, since);
 
   // Profile: volume plus the downstream tool-error rate — calls made in the same
   // session at or after the subject's first invocation. "Downstream" is the
@@ -374,7 +376,7 @@ export async function getSkillQuality(
   since: Date,
   limit = 25,
 ): Promise<SubjectQualityRow[]> {
-  return subjectQuality(visibleIds, since, skillInvocations(visibleIds, since), limit);
+  return subjectQuality(visibleIds, since, skillInvocations, limit);
 }
 
 export async function getMcpQuality(
@@ -382,7 +384,7 @@ export async function getMcpQuality(
   since: Date,
   limit = 25,
 ): Promise<SubjectQualityRow[]> {
-  return subjectQuality(visibleIds, since, mcpInvocations(visibleIds, since), limit);
+  return subjectQuality(visibleIds, since, mcpInvocations, limit);
 }
 
 // ── MCP failure split ────────────────────────────────────────────────────────

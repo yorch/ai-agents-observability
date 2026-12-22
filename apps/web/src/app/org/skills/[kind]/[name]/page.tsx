@@ -6,7 +6,7 @@ import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtUsdOrDash } from '@/lib/fmt';
+import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import {
   getOrgSkillCostComparison,
   getOrgSkillDailyTrend,
@@ -15,7 +15,7 @@ import {
   getSkillUsage,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getSkillQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
@@ -29,7 +29,7 @@ export default async function OrgSkillDetailPage({
   params: Promise<{ kind: string; name: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
   const { kind: rawKind, name } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
@@ -44,7 +44,8 @@ export default async function OrgSkillDetailPage({
   const [allSkills, trend, topUsers, costRows, roiRows, quality, coverage] = await Promise.all([
     getSkillUsage(since),
     getOrgSkillDailyTrend(name, kind, since),
-    getOrgSkillTopUsers(name, kind, since),
+    // Names people, so it is not read at all for an aggregate-only viewer.
+    canViewIndividuals(orgRole) ? getOrgSkillTopUsers(name, kind, since) : [],
     getOrgSkillCostComparison(name, kind, since),
     getSkillRoi(since),
     // The org-wide profile, filtered to this subject below: one query definition
@@ -95,7 +96,7 @@ export default async function OrgSkillDetailPage({
           { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
-            value: stat?.avgSessionCostUsd != null ? `$${stat.avgSessionCostUsd.toFixed(3)}` : '—',
+            value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
           },
           { label: 'Turn share', value: fmtUsdOrDash(stat?.attributedCostUsd ?? null) },
           { label: 'Downstream', value: fmtUsdOrDash(stat?.downstreamCostUsd ?? null) },
@@ -128,7 +129,7 @@ export default async function OrgSkillDetailPage({
               <div className="flex justify-between items-center">
                 <span className="text-sm text-text-2">Sessions using /{name}</span>
                 <span className="font-mono text-sm text-text">
-                  {withSkill ? `$${withSkill.avgCostUsd.toFixed(3)}` : '—'}
+                  {withSkill ? fmtUsdSession(withSkill.avgCostUsd) : '—'}
                   <span className="text-text-3 text-xs ml-2">
                     ({withSkill?.sessionCount ?? 0} sessions)
                   </span>
@@ -137,7 +138,7 @@ export default async function OrgSkillDetailPage({
               <div className="flex justify-between items-center">
                 <span className="text-sm text-text-2">Sessions without</span>
                 <span className="font-mono text-sm text-text-2">
-                  {withoutSkill ? `$${withoutSkill.avgCostUsd.toFixed(3)}` : '—'}
+                  {withoutSkill ? fmtUsdSession(withoutSkill.avgCostUsd) : '—'}
                   <span className="text-text-3 text-xs ml-2">
                     ({withoutSkill?.sessionCount ?? 0} sessions)
                   </span>

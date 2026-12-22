@@ -66,9 +66,12 @@ export function CostDurationScatter({
       }
     >
       <ChartHover>
+        {/* biome-ignore lint/a11y/useSemanticElements: a chart is not a form fieldset */}
         <div
           className="relative ml-12 h-64 border-b border-l border-border"
-          role="img"
+          // A group, not an img: an img's children are presentational, and the
+          // marks inside are keyboard stops.
+          role="group"
           aria-label="Scatter plot of session cost against duration"
         >
           <span className="absolute -left-1 bottom-1 -translate-x-full text-[10px] text-text-3">

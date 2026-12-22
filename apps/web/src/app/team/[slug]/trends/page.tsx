@@ -69,6 +69,7 @@ export default async function TeamTrendsPage({
           aggregateScatter
           concurrency={concurrency}
           heatmap={heatmap}
+          period={window}
           points={points}
           scatter={scatter}
           timezone={window.timezone}

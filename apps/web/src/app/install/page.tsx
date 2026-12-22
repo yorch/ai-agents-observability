@@ -1,43 +1,8 @@
-import { type AgentTypeKey, agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { ArrowLeftIcon, CheckIcon } from '@/components/icons';
 import { Card, Cell, Row, Table } from '@/components/ui';
 import { Segmented, SegmentedLink } from '@/components/ui/Segmented';
-
-/**
- * Adapter-specific info not in the agent registry: the `--agent` CLI flag, where
- * the config snippet goes, and whether `import` supports this agent. Labels come
- * from `agentDisplayName()` so they never drift from `AGENT_REGISTRY`.
- */
-const AGENT_INFO: {
-  configPath: string;
-  flag: string;
-  importable: boolean;
-  type: AgentTypeKey;
-}[] = [
-  {
-    configPath: '~/.claude/settings.json',
-    flag: 'claude-code',
-    importable: true,
-    type: 'CLAUDE_CODE',
-  },
-  { configPath: '~/.codex/hooks.json', flag: 'codex', importable: true, type: 'CODEX' },
-  {
-    configPath: '~/.gemini/settings.json',
-    flag: 'gemini-cli',
-    importable: false,
-    type: 'GEMINI_CLI',
-  },
-  { configPath: '~/.copilot/hooks/', flag: 'copilot', importable: false, type: 'COPILOT' },
-  { configPath: '~/.pi/agent/extensions/', flag: 'pi', importable: true, type: 'PI' },
-  { configPath: '~/.omp/agent/hooks/', flag: 'omp', importable: true, type: 'OMP' },
-  {
-    configPath: '~/.config/opencode/plugin/',
-    flag: 'opencode',
-    importable: true,
-    type: 'OPENCODE',
-  },
-];
+import { INSTALL_AGENTS } from '@/lib/install-agents';
 
 const DELIVERY_MODES = [
   {
@@ -60,8 +25,8 @@ export default async function InstallPage({
   searchParams: Promise<{ agent?: string }>;
 }) {
   const { agent: selectedFlag } = await searchParams;
-  const fallback = AGENT_INFO[0];
-  const selected = AGENT_INFO.find((a) => a.flag === selectedFlag) ?? fallback;
+  const fallback = INSTALL_AGENTS[0];
+  const selected = INSTALL_AGENTS.find((a) => a.flag === selectedFlag) ?? fallback;
   if (!selected) {
     return null;
   }
@@ -95,10 +60,10 @@ export default async function InstallPage({
         <p className="text-sm text-text-2">
           The hook is a lightweight CLI that runs on your machine alongside your AI coding agent,
           capturing session events and shipping them to this dashboard. It supports{' '}
-          {AGENT_INFO.map((a, i) => (
+          {INSTALL_AGENTS.map((a, i) => (
             <span key={a.flag}>
               {i > 0 && ', '}
-              {agentDisplayName(a.type)}
+              {a.label}
             </span>
           ))}
           .
@@ -195,13 +160,13 @@ aiot login`}
 
         <div className="overflow-x-auto">
           <Segmented label="Agent">
-            {AGENT_INFO.map((a) => (
+            {INSTALL_AGENTS.map((a) => (
               <SegmentedLink
                 key={a.flag}
                 href={`/install?agent=${a.flag}`}
                 selected={a.flag === selected.flag}
               >
-                {agentDisplayName(a.type)}
+                {a.label}
               </SegmentedLink>
             ))}
           </Segmented>
@@ -230,11 +195,11 @@ aiot login`}
           </Table>
         </Card>
         <p className="text-xs text-text-3">
-          On-demand mode registers no launchd/systemd service, which is what triggers the macOS
-          Login Items prompt (not yet verified on a Mac). A drainer can stay alive for up to 120 s
-          after the last hook, and data that could not be delivered (offline) waits for your next
-          agent session. Append <code className="font-mono">--mode on-demand</code> to the command
-          above for any agent. Details:{' '}
+          In the default mode, macOS may ask you to approve a Login Item. On-demand mode registers
+          no service. Its drainer can stay alive for up to 120 s after the last hook, and data that
+          could not be delivered (offline) waits for your next agent session. Append{' '}
+          <code className="font-mono">--mode on-demand</code> to the command above for any agent.
+          Details:{' '}
           <a
             href={`${REPO_URL}/blob/main/docs/getting-started.md#choose-how-delivery-runs`}
             className="text-accent hover:underline"

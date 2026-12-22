@@ -10,19 +10,9 @@ import { Select } from '@/components/ui/Field';
 import { teamHref, teamSlugFromPathname } from '@/lib/team-path';
 import { useFocusTrap } from '@/lib/use-focus-trap';
 import { CommandPalette } from './CommandPalette';
-import {
-  ADMIN_NAV,
-  isActive,
-  meNav,
-  type NavGroup,
-  ORG_NAV,
-  type Scope,
-  scopeOf,
-  teamNav,
-} from './nav-model';
+import { isActive, navGroupsFor, type Scope, scopeOf } from './nav-model';
+import type { RailTeam } from './rail-teams';
 import { SignOutButton } from './SignOutButton';
-
-export type RailTeam = { githubSlug: string; name: string };
 
 type RailProps = {
   canViewOrg: boolean;
@@ -77,20 +67,14 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
   const scope = scopeOf(pathname);
   // The layout orders `teams` with the viewer's own (led) team first, so
   // outside team scope the TEAM segment opens their home team.
-  const activeTeam =
-    scope === 'team' ? teamSlugFromPathname(pathname) : (teams[0]?.githubSlug ?? null);
+  // A team URL the viewer cannot open is a 404 page: it must not bring its nav
+  // with it. (An admin may open any team, including one past the picker's cap.)
+  const slug = scope === 'team' ? teamSlugFromPathname(pathname) : null;
+  const canOpenSlug = slug !== null && (isAdmin || teams.some((t) => t.githubSlug === slug));
+  const activeTeam = canOpenSlug ? slug : (teams[0]?.githubSlug ?? null);
   const activeTeamName = teams.find((t) => t.githubSlug === activeTeam)?.name ?? activeTeam;
 
-  let groups: NavGroup[] = [];
-  if (scope === 'me') {
-    groups = meNav(showGrants);
-  } else if (scope === 'team' && activeTeam) {
-    groups = teamNav(activeTeam);
-  } else if (scope === 'org') {
-    groups = ORG_NAV;
-  } else if (scope === 'admin') {
-    groups = ADMIN_NAV;
-  }
+  const groups = navGroupsFor(scope, { activeTeam, canViewOrg, isAdmin, showGrants });
 
   const scopes: { href: string; scope: Scope }[] = [
     { href: '/me', scope: 'me' },

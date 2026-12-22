@@ -64,6 +64,7 @@ export default async function OrgTrendsPage({
           aggregateScatter
           concurrency={concurrency}
           heatmap={heatmap}
+          period={window}
           points={points}
           scatter={scatter}
           timezone={window.timezone}

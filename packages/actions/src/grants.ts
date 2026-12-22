@@ -216,7 +216,11 @@ export type ApproveAllResult = {
  */
 export async function approveAllPending(
   ctx: ActionCtx,
-  input: { hours?: number | null },
+  input: {
+    hours?: number | null;
+    /** Limit the approval to these requests (what the approver was shown). */
+    ids?: readonly string[];
+  },
 ): Promise<ActionOutcome<ApproveAllResult>> {
   const hours = resolveGrantHours(input.hours, ctx.policy.maxGrantHours);
   if (hours === null) {
@@ -231,7 +235,11 @@ export async function approveAllPending(
     // keeps them from taking row locks in opposite orders (deadlock, REVIEW-db m5).
     const pending = await tx.accessGrant.findMany({
       orderBy: { id: 'asc' },
-      where: { grantedAt: null, revokedAt: null },
+      where: {
+        grantedAt: null,
+        revokedAt: null,
+        ...(input.ids ? { id: { in: [...input.ids] } } : {}),
+      },
     });
     const own = ctx.policy.allowSelfApproval
       ? []

@@ -927,6 +927,12 @@ export type CategoryStatRow = {
   denyCount: number;
 };
 
+/** Adds the calls that reported a duration and their sum: a per-call mean needs both. */
+export type TimedCategoryStatRow = CategoryStatRow & {
+  timedCallCount: number;
+  totalDurationMs: number;
+};
+
 export type McpServerRow = {
   callCount: number;
   distinctUsers: number;
@@ -1089,7 +1095,7 @@ export async function getOrgSkillAdopterCount(since: Date): Promise<number> {
   return Number(row?.adopters ?? 0);
 }
 
-export async function getToolCategoryBreakdown(since: Date): Promise<CategoryStatRow[]> {
+export async function getToolCategoryBreakdown(since: Date): Promise<TimedCategoryStatRow[]> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
     return [];
@@ -1097,12 +1103,20 @@ export async function getToolCategoryBreakdown(since: Date): Promise<CategorySta
 
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { call_count: bigint; category: string; deny_count: bigint }[]
+    {
+      call_count: bigint;
+      category: string;
+      deny_count: bigint;
+      timed_call_count: bigint;
+      total_duration_ms: string | null;
+    }[]
   >(Prisma.sql`
     SELECT
       COALESCE(tool_category, 'other')                  AS category,
       COUNT(*)                                          AS call_count,
-      COUNT(*) FILTER (WHERE tool_was_denied = true)    AS deny_count
+      COUNT(*) FILTER (WHERE tool_was_denied = true)    AS deny_count,
+      COUNT(tool_duration_ms)                           AS timed_call_count,
+      SUM(tool_duration_ms)::text                       AS total_duration_ms
     FROM interactive_events
     WHERE user_id IN (${uuids})
       AND ts >= ${since}
@@ -1121,6 +1135,8 @@ export async function getToolCategoryBreakdown(since: Date): Promise<CategorySta
     callCount: Number(r.call_count),
     category: r.category,
     denyCount: Number(r.deny_count),
+    timedCallCount: Number(r.timed_call_count),
+    totalDurationMs: Number(r.total_duration_ms ?? 0),
   }));
 }
 
@@ -2346,6 +2362,7 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
     totalCostUsd: number | null;
     totalHours: number | null;
   };
+  prior: OrgSummary;
 }> {
   const currentStart = daysAgo(range);
   const priorStart = daysAgo(2 * range);
@@ -2368,6 +2385,7 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
       totalCostUsd: delta(current.totalCostUsd, prior.totalCostUsd),
       totalHours: delta(current.totalHours, prior.totalHours),
     },
+    prior,
   };
 }
 

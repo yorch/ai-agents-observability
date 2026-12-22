@@ -264,6 +264,16 @@ describe('grant approval', () => {
     );
   });
 
+  it('approveAll limits itself to the requests the approver was shown', async () => {
+    const h = harness({ pending: [] });
+    await approveAllPending(h.ctx, { hours: 48, ids: ['a', 'b'] });
+    expect(h.tx.accessGrant.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { grantedAt: null, id: { in: ['a', 'b'] }, revokedAt: null },
+      }),
+    );
+  });
+
   it('approveAll closes a dangling pending grant (erased target) and still approves the rest', async () => {
     const GONE = '00000000-0000-4000-8000-0000000000ee';
     const h = harness({

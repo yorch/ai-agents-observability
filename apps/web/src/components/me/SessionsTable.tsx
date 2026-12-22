@@ -2,8 +2,8 @@ import Link from 'next/link';
 import { JiraLink } from '@/components/JiraLink';
 import { StatusBadge } from '@/components/me/StatusBadge';
 import { Cell, EmptyState, Pagination, Row, Table, TONE_TEXT } from '@/components/ui';
-import { computeFrictionScore, frictionBadge } from '@/lib/effectiveness';
-import { fmtDateTime, fmtDurationSec, fmtUsdSession } from '@/lib/fmt';
+import { frictionBadge } from '@/lib/effectiveness';
+import { fmtDateTime, fmtDurationSec, fmtFriction, fmtUsdSession } from '@/lib/fmt';
 import { SESSIONS_PAGE_SIZE, type SessionRow } from '@/lib/sessions-queries';
 import { ShapeBadge } from './shape';
 
@@ -46,18 +46,9 @@ export function SessionsTable({
         ]}
       >
         {sessions.map((s) => {
-          const friction =
-            s.frictionScore ??
-            computeFrictionScore({
-              durationSeconds: s.durationSeconds,
-              interruptCount: 0,
-              permissionDenyCount: 0,
-              status: s.status,
-              toolCallCount: s.eventCount,
-              toolErrorCount: 0,
-              userMessageCount: 0,
-            });
-          const badge = friction !== null ? frictionBadge(friction) : null;
+          // Null means "not scored". Estimating a band here would contradict the
+          // friction filter and the detail page, which both read the stored score.
+          const badge = s.frictionScore !== null ? frictionBadge(s.frictionScore) : null;
           return (
             <Row key={s.sessionId}>
               <Cell className="text-text-2 text-xs">
@@ -94,17 +85,17 @@ export function SessionsTable({
                 {fmtUsdSession(s.costUsd)}
               </Cell>
               <Cell className="text-center">
-                {badge ? (
+                {badge && s.frictionScore !== null ? (
                   <span
                     role="img"
                     className={`text-xs font-medium font-mono ${TONE_TEXT[badge.tone]}`}
-                    title={`${((friction ?? 0) * 100).toFixed(0)}%`}
+                    title={fmtFriction(s.frictionScore)}
                     // Only the coarse band ("low"/"high") is visible; the exact
-                    // percentage lived in `title` alone. The band is what you
+                    // score lived in `title` alone. The band is what you
                     // scan a table for, so it stays the visible value — the
                     // number joins it in the accessible name rather than
                     // widening the column.
-                    aria-label={`${badge.label} friction, ${((friction ?? 0) * 100).toFixed(0)}%`}
+                    aria-label={`${badge.label} friction, ${fmtFriction(s.frictionScore)}`}
                   >
                     {badge.label}
                   </span>
