@@ -3,8 +3,11 @@ import { PageHeader } from '@/components/team-org/PageHeader';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getMyReport } from '@/lib/reporting-queries';
 import { getUserCostDuration } from '@/lib/scatter-queries';
+import { held } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 import { getUserActivityHeatmap, getUserConcurrency, getUserTrends } from '@/lib/trend-queries';
+
+export const metadata = { title: 'Report · My agents' };
 
 export const dynamic = 'force-dynamic';
 
@@ -56,11 +59,11 @@ export default async function MyReportPage({
         trendPeriod={{ end: until, start: since }}
         apiHref={`/api/me/report?range=${range}`}
         report={report}
-        trends={trends}
+        trends={held(trends)}
         scatter={scatter}
-        concurrency={concurrency}
-        heatmap={heatmap}
-        drilldownHref={`/me/sessions?from=${report.period.start}&to=${report.period.end}`}
+        concurrency={held(concurrency)}
+        heatmap={held(heatmap)}
+        drilldownHref={`/me/sessions?from=${since.toISOString()}&to=${until.toISOString()}`}
       />
     </div>
   );

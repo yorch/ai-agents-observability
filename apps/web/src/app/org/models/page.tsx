@@ -4,10 +4,10 @@ import {
   resolveModelTier,
 } from '@ai-agents-observability/schemas';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
+import { HeldRows, HeldStat, HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
 import { RoutingByTeam } from '@/components/team-org/RoutingByTeam';
-import type { RegisteredRoutingClaim } from '@/components/team-org/RoutingRecommendations';
 import { RoutingRecommendations } from '@/components/team-org/RoutingRecommendations';
 import { RoutingSimulator } from '@/components/team-org/RoutingSimulator';
 import { Card, Cell, EmptyState, Row, SectionHeader, Stat, Table } from '@/components/ui';
@@ -15,26 +15,24 @@ import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { getOrgCacheSavings } from '@/lib/cache-savings';
 import { fmtTokens, fmtUsd, fmtUsdOrDash } from '@/lib/fmt';
 import { getModelPolicies } from '@/lib/model-policy';
+import { outcomeIsShown, registerRoutingClaims, visibleRoutingClaims } from '@/lib/org-claims';
 import {
   getOrgModelDetail,
   getOrgModelRoutingBreakdown,
   getRoutingSpendByTeam,
+  type OrgModelDetailRow,
+  orgViewIsHidden,
   orgVisibleUserIds,
 } from '@/lib/org-queries';
 import { getGuardMetrics, getRoutingActuals } from '@/lib/projection-queries';
-import {
-  listClosedProjections,
-  realizeProjection,
-  recordProjections,
-  startOfUtcDay,
-} from '@/lib/projections';
-import { requireOrgViewer } from '@/lib/roles';
-import { computeRoutingRecommendations, type RoutingRecommendation } from '@/lib/routing-queries';
+import { listClosedProjections, realizeProjection } from '@/lib/projections';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { computeRoutingRecommendations } from '@/lib/routing-queries';
+import { held, shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
-export const dynamic = 'force-dynamic';
 
-// A routing claim is about the *next* month's retrieval spend for one model.
-const ROUTING_CLAIM_DAYS = 30;
+export const metadata = { title: 'Models · Org' };
+export const dynamic = 'force-dynamic';
 
 /**
  * The tier to label a model with in the spend-by-model table.
@@ -84,16 +82,25 @@ export default async function OrgModelsPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Models" />;
+  }
   const visibleIds = await orgVisibleUserIds(since);
-  const [models, cacheSavings, routing, coverage] = await Promise.all([
-    getOrgModelDetail(since),
+  const now = new Date();
+  const [models, cacheSavings, registered, coverage] = await Promise.all([
+    getOrgModelDetail(since, canView),
     getOrgCacheSavings(since),
-    getOrgModelRoutingBreakdown(since),
+    // P13-006: every recommendation is registered when the page is rendered, from
+    // everybody's spend, so a claim that reaches the screen is on the record.
+    getGuardMetrics(since, now).then((guardBaseline) =>
+      registerRoutingClaims({ guardBaseline, now, rangeDays: range, since }),
+    ),
     // Every dollar in the routing half of this page is a P14-005
     // redistribution, and a redistribution needs the per-turn linkage the agent
     // adapter reports. Where that is missing the figures are absent rather than
@@ -103,12 +110,17 @@ export default async function OrgModelsPage({
     getAttributionCoverage(visibleIds, since),
   ]);
 
+  const heldRouting = canView ? registered.rows : await getOrgModelRoutingBreakdown(since, false);
+  const routing = shownRows(heldRouting);
+
   // Resolve policy once per agent that actually has routing spend, then reuse it
   // for the recommendations, the team accountability table, and the tier labels.
   // Sequenced after the breakdown rather than folded into the Promise.all above
-  // because both consumers need the agent list it returns.
-  const policies = await getModelPolicies(routing.map((r) => r.agentType));
-  const routingByTeam = await getRoutingSpendByTeam(since, policies);
+  // because both consumers need the agent list it returns. The agents come from
+  // everybody's rows: with the reader's own, a team whose rows are all hidden would
+  // read as a team that ran nothing.
+  const policies = await getModelPolicies(shownRows(registered.rows).map((r) => r.agentType));
+  const routingByTeam = await getRoutingSpendByTeam(since, policies, canView);
 
   // C4: Build the agent → model list for the routing simulator. Source models
   // are those with actual retrieval-category spend in the window (from the
@@ -136,10 +148,12 @@ export default async function OrgModelsPage({
     }))
     .filter((a) => a.sourceModels.length > 0);
 
-  const totalCostUsd = models.reduce((s, m) => s + m.totalCostUsd, 0);
-  const totalInput = models.reduce((s, m) => s + m.inputTokens + m.cacheReadTokens, 0);
-  const totalCacheRead = models.reduce((s, m) => s + m.cacheReadTokens, 0);
-  const orgCacheEfficiency = totalInput > 0 ? totalCacheRead / totalInput : 0;
+  const costOf = (rows: OrgModelDetailRow[]) => rows.reduce((s, m) => s + m.totalCostUsd, 0);
+  /** Null without any input. */
+  const cacheRateOf = (rows: OrgModelDetailRow[]) => {
+    const input = rows.reduce((s, m) => s + m.inputTokens + m.cacheReadTokens, 0);
+    return input > 0 ? rows.reduce((s, m) => s + m.cacheReadTokens, 0) / input : null;
+  };
 
   // Tiers, cheap categories and savings ranges all come from each agent's own
   // resolved policy — never a substring of the model id. An agent whose price
@@ -151,103 +165,53 @@ export default async function OrgModelsPage({
     unpricedModels,
   } = computeRoutingRecommendations(routing, range, policies);
 
-  // A claim is registered per MODEL, not per (agent, model): `getRoutingActuals`
-  // measures `model = segment` across the org, so a segment of `agent:model`
-  // would match no rows and every claim would realize as "not yet measurable"
-  // forever. Recommendations that share a model id are therefore folded into one
-  // claim whose range is the sum of theirs — which also keeps the headline total
-  // from counting the same model twice.
-  const recsByModel = new Map<string, RoutingRecommendation[]>();
-  for (const rec of routingRecs) {
-    const group = recsByModel.get(rec.model);
-    if (group) {
-      group.push(rec);
-    } else {
-      recsByModel.set(rec.model, [rec]);
-    }
-  }
-  const claimGroups = [...recsByModel].map(([model, recs]) => ({ model, recs }));
-
-  // P13-006: register every recommendation as a projection at the moment it is
-  // rendered. `RegisteredProjection` is the only thing RoutingRecommendations
-  // will display a saving from, so a claim that reaches the screen is a claim
-  // that is on the record and can be checked later. Nothing retroactive: claims
-  // made before this existed have no record and are not invented.
-  const now = new Date();
-  const claimStart = startOfUtcDay(now);
-  const claimEnd = new Date(claimStart.getTime() + ROUTING_CLAIM_DAYS * 86_400_000);
-  const guardBaseline = await getGuardMetrics(daysAgo(range), now);
-  const toMonthly = range > 0 ? 30 / range : 0;
-  const projections = await recordProjections(
-    claimGroups.map(({ model, recs }) => ({
-      // The observed retrieval spend the claim is measured against, normalized
-      // to the same monthly basis as the projected saving.
-      baselineValue: recs.reduce((s, r) => s + r.cheapCategorySpend, 0) * toMonthly,
-      baselineWindowDays: range,
-      claimType: 'routing_savings' as const,
-      guardBaseline,
-      // Per-agent provenance, so a later check can tell "the routing worked"
-      // apart from "an admin re-tiered the model in between".
-      metadata: {
-        agents: recs.map((r) => ({
-          agentType: r.agentType,
-          confidence: r.confidence,
-          exampleTargetModel: r.exampleTargetModel,
-          targetTier: r.targetTier,
-          tier: r.tier,
-        })),
-      },
-      periodEnd: claimEnd,
-      periodStart: claimStart,
-      // A recommendation only exists when the model AND a cheaper target are
-      // priced, so every routing claim is price-derived; record which table
-      // produced it so the check replays against it rather than measuring a
-      // repricing as a routing result.
-      priceTableVersion: 'ingest:current',
-      projectedHigh: recs.reduce((s, r) => s + r.monthlySavingHigh, 0),
-      projectedLow: recs.reduce((s, r) => s + r.monthlySavingLow, 0),
-      segment: model,
-    })),
-  );
-  const routingClaims: RegisteredRoutingClaim[] = claimGroups
-    .map(({ model, recs }, i) => ({
-      // recordProjections preserves input order, so index alignment is safe; the
-      // find is a belt-and-braces guard against that changing silently.
-      projection: projections.find((p) => p.segment === model) ?? projections[i],
-      recommendations: recs,
-    }))
-    .filter((c): c is RegisteredRoutingClaim => c.projection !== undefined);
+  const routingClaims = visibleRoutingClaims(registered.claims, routingRecs, canView);
+  const hiddenClaims = registered.claims.length - routingClaims.length;
 
   // …and check the ones whose period has closed. `realizeProjection` is pure;
   // everything time- or data-dependent is passed in.
   const closed = await listClosedProjections('routing_savings', now);
-  const realizations = await Promise.all(
-    closed.map(async (p) =>
-      realizeProjection(p, await getRoutingActuals(p.segment, p.periodStart, p.periodEnd), now),
-    ),
-  );
+  const realizations = (
+    await Promise.all(
+      closed.map(async (p) => {
+        const actuals = await getRoutingActuals(p.segment, p.periodStart, p.periodEnd);
+        return outcomeIsShown(p, actuals, canView) ? [realizeProjection(p, actuals, now)] : [];
+      }),
+    )
+  ).flat();
 
   return (
     <div className="space-y-8">
       <PageHeader
         breadcrumb="Org"
-        description={`Model cost optimization · trailing ${range} days · model spend, cache efficiency, and routing guidance`}
+        description="What each model costs, and where a cheaper one would do"
         range={range}
         title="Models"
       />
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat
-          label="LLM spend"
-          value={totalCostUsd > 0 ? fmtUsd(totalCostUsd) : '—'}
-          sub={`last ${range}d`}
+        <HeldStat
+          label="Cost"
+          noun="model"
+          rows={models}
+          sub={models.hidden ? 'this period' : 'all models, this period'}
+          value={(shown) => (costOf(shown) > 0 ? fmtUsd(costOf(shown)) : '—')}
         />
-        <Stat
+        <HeldStat
+          accent={(shown) => {
+            const rate = cacheRateOf(shown) ?? 0;
+            return rate < 0.2 ? 'crit' : rate < 0.4 ? 'warn' : 'good';
+          }}
           label="Cache hit rate"
-          value={totalInput > 0 ? `${(orgCacheEfficiency * 100).toFixed(1)}%` : '—'}
-          note="target: 40–60%"
-          accent={orgCacheEfficiency < 0.2 ? 'crit' : orgCacheEfficiency < 0.4 ? 'warn' : 'good'}
+          note="good: 40–60%"
+          noun="model"
+          rows={models}
+          sub="input reused at a lower price"
+          value={(shown) => {
+            const rate = cacheRateOf(shown);
+            return rate === null ? '—' : `${(rate * 100).toFixed(1)}%`;
+          }}
         />
         <Stat
           label="Est. cache savings"
@@ -258,29 +222,51 @@ export default async function OrgModelsPage({
               : "vs. each model's input price"
           }
         />
-        <Stat label="Active models" value={models.length > 0 ? models.length.toString() : '—'} />
+        <HeldStat
+          label="Models used"
+          noun="model"
+          rows={models}
+          sub="as the main model of a session"
+          value={(shown) => (shown.length > 0 ? shown.length.toString() : '—')}
+        />
       </div>
 
-      {models.length === 0 ? (
+      <HiddenNote noun="routing row" rows={heldRouting} />
+      {shownRows(models).length === 0 && !models.hidden ? (
         <EmptyState>No model usage recorded in the last {range} days.</EmptyState>
       ) : (
         <>
           {/* Routing recommendations */}
-          <RoutingRecommendations
-            belowConfidenceThreshold={belowConfidenceThreshold}
-            claims={routingClaims}
-            unpricedModels={unpricedModels}
+          {(routingClaims.length > 0 || (hiddenClaims === 0 && !heldRouting.hidden)) && (
+            <RoutingRecommendations
+              belowConfidenceThreshold={belowConfidenceThreshold}
+              claims={routingClaims}
+              unpricedModels={unpricedModels}
+            />
+          )}
+          <HiddenNote
+            noun="routing recommendation"
+            rows={{ hidden: { count: hiddenClaims, names: [] } }}
           />
           <CostAttributionNote coverage={coverage} />
 
           {/* C4: Routing simulator — what if X% of model A's retrieval spend went to model B? */}
-          <RoutingSimulator agents={simulatorAgents} range={range} />
+          <RoutingSimulator
+            agents={simulatorAgents}
+            anyHidden={heldRouting.hidden !== undefined}
+            range={range}
+          />
 
           {/* Did the recommendations work? (P13-006, supersedes P10-006) */}
           <ProjectionRealization
-            caption="Every routing recommendation is recorded when it is shown, then compared against the retrieval spend that actually followed — with an outcome guard, so a saving that came with more friction, tool errors or reverts is flagged rather than celebrated."
-            emptyText="No routing recommendations have been recorded yet. They are compared with actual spend once the period they cover has closed."
-            realizations={realizations}
+            caption="Each recommendation is recorded when it is shown and later compared with the real cost. A saving that came with more friction, tool errors or reverts is flagged."
+            emptyText="No routing recommendations have been recorded yet. They are compared with actual cost once the period they cover has closed."
+            realizations={held(
+              realizations,
+              closed.length > realizations.length
+                ? { count: closed.length - realizations.length, names: [] }
+                : undefined,
+            )}
             title="Recommendations vs what happened"
           />
 
@@ -289,57 +275,69 @@ export default async function OrgModelsPage({
 
           {/* Model breakdown table */}
           <div className="space-y-3">
-            <SectionHeader>Spend by model</SectionHeader>
-            <Table
-              columns={[
-                { label: 'Model' },
-                { label: 'Tier' },
-                { align: 'right', label: 'Sessions' },
-                { align: 'right', label: 'Cost' },
-                { align: 'right', label: 'Cost %' },
-                { align: 'right', label: 'Cache hit' },
-                { align: 'right', label: 'Input tokens' },
-                { align: 'right', label: 'Cache read' },
-                { align: 'right', label: 'Output tokens' },
-              ]}
+            <SectionHeader>Cost by model</SectionHeader>
+            <HeldRows
+              empty={<EmptyState>No model usage recorded in the last {range} days.</EmptyState>}
+              noun="model"
+              rows={models}
             >
-              {models.map((m) => {
-                const tier = tierAcrossAgents(policies, m.model);
-                const costPct = totalCostUsd > 0 ? (m.totalCostUsd / totalCostUsd) * 100 : 0;
-                return (
-                  <Row key={m.model}>
-                    <Cell className="text-text">{m.model}</Cell>
-                    <Cell>
-                      <TierBadge tier={tier} />
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {m.sessionCount.toLocaleString()}
-                    </Cell>
-                    <Cell num className="text-text">
-                      {fmtUsd(m.totalCostUsd)}
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {costPct.toFixed(1)}%
-                    </Cell>
-                    <Cell
-                      num
-                      className={`px-4 py-3 text-right font-mono font-medium ${cacheEfficiencyClass(m.cacheEfficiency)}`}
-                    >
-                      {(m.cacheEfficiency * 100).toFixed(1)}%
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {fmtTokens(m.inputTokens)}
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {fmtTokens(m.cacheReadTokens)}
-                    </Cell>
-                    <Cell num className="text-text-2">
-                      {fmtTokens(m.outputTokens)}
-                    </Cell>
-                  </Row>
-                );
-              })}
-            </Table>
+              {(shown) => (
+                <Table
+                  columns={[
+                    { label: 'Model' },
+                    { label: 'Tier' },
+                    { align: 'right', label: 'Sessions' },
+                    { align: 'right', label: 'Cost' },
+                    // A share of the shown models is not a share of the cost.
+                    ...(models.hidden ? [] : [{ align: 'right' as const, label: 'Cost %' }]),
+                    { align: 'right', label: 'Cache hit' },
+                    { align: 'right', label: 'Input tokens' },
+                    { align: 'right', label: 'Cache read' },
+                    { align: 'right', label: 'Output tokens' },
+                  ]}
+                >
+                  {shown.map((m) => {
+                    const tier = tierAcrossAgents(policies, m.model);
+                    const totalCostUsd = costOf(shown);
+                    const costPct = totalCostUsd > 0 ? (m.totalCostUsd / totalCostUsd) * 100 : 0;
+                    return (
+                      <Row key={m.model}>
+                        <Cell className="whitespace-nowrap text-text">{m.model}</Cell>
+                        <Cell>
+                          <TierBadge tier={tier} />
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {m.sessionCount.toLocaleString()}
+                        </Cell>
+                        <Cell num className="text-text">
+                          {fmtUsd(m.totalCostUsd)}
+                        </Cell>
+                        {!models.hidden && (
+                          <Cell num className="text-text-2">
+                            {costPct.toFixed(1)}%
+                          </Cell>
+                        )}
+                        <Cell
+                          num
+                          className={`px-4 py-3 text-right font-mono font-medium ${cacheEfficiencyClass(m.cacheEfficiency)}`}
+                        >
+                          {(m.cacheEfficiency * 100).toFixed(1)}%
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {fmtTokens(m.inputTokens)}
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {fmtTokens(m.cacheReadTokens)}
+                        </Cell>
+                        <Cell num className="text-text-2">
+                          {fmtTokens(m.outputTokens)}
+                        </Cell>
+                      </Row>
+                    );
+                  })}
+                </Table>
+              )}
+            </HeldRows>
           </div>
 
           {/* Cache guidance */}
@@ -396,7 +394,7 @@ function TierBadge({ tier }: { tier: ModelTier | null }) {
     );
   }
   return (
-    <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-series-1/10 text-series-1 border border-series-1/30">
+    <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-surface-2 text-text-2 border border-border">
       standard
     </span>
   );

@@ -29,7 +29,7 @@ export function RecentSessions({ sessions }: { sessions: RecentSession[] }) {
             className="flex flex-col gap-1 rounded-md border border-border-subtle px-3 py-2.5 transition-colors hover:border-border hover:bg-surface-2 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-text">
+              <p className="text-sm font-medium [overflow-wrap:anywhere] text-text">
                 {s.repoName ?? 'Unknown repo'}
               </p>
               <p className="whitespace-nowrap font-mono text-xs text-text-3">

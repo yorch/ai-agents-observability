@@ -1,5 +1,5 @@
 import { keyedUuid } from '@ai-agents-observability/auth';
-import type { PrismaClient } from '@ai-agents-observability/db';
+import { findUserForLogin, normalizeEmail, type PrismaClient } from '@ai-agents-observability/db';
 import { isUuid } from '@ai-agents-observability/schemas';
 
 const SESSION_IN_LINK =
@@ -9,12 +9,14 @@ const LOGIN = /^[a-z0-9][a-z0-9_-]{0,99}$/i;
 export type GrantTarget =
   | { error: string; ok: false }
   | {
-      /** The login as asked for, when the target was named by one. */
+      /** The login or email as asked for, when the target was named by one. */
       login: string | null;
       ok: true;
       targetSessionId: string | null;
       targetUserId: string | null;
     };
+
+const EMAIL = /^[^\s@[\]]+@[^\s@[\]]+$/;
 
 const invalid = (error: string): GrantTarget => ({ error, ok: false });
 
@@ -39,7 +41,7 @@ export function parseLogin(raw: string): string | null {
  * Turns what a requester typed into the ids a grant row stores.
  *
  * A requester must not learn whether an account or session exists, so only the
- * FORMAT can be refused. A login that matches nobody still yields an id: a keyed
+ * FORMAT can be refused. A login or email that matches nobody still yields an id: a keyed
  * one, so it is the same on every request (like a real user's id would be) and
  * the requester cannot recognise it. Approval closes such a request, because its
  * target does not exist.
@@ -61,9 +63,15 @@ export async function resolveGrantTarget(
   if (isUuid(typed)) {
     return { login: null, ok: true, targetSessionId: null, targetUserId: typed.toLowerCase() };
   }
+  if (EMAIL.test(typed)) {
+    const email = normalizeEmail(typed) as string;
+    const placeholder = keyedUuid('grant-target-email', email);
+    const user = await findUserForLogin(db, typed);
+    return { login: email, ok: true, targetSessionId: null, targetUserId: user?.id ?? placeholder };
+  }
   const login = parseLogin(typed);
   if (!login) {
-    return invalid('Enter a GitHub login, such as octocat.');
+    return invalid('Enter an email address or a GitHub login, such as octocat.');
   }
   const placeholder = keyedUuid('grant-target-login', login);
   // GitHub logins are case-insensitive. `_` is escaped because Prisma compiles an

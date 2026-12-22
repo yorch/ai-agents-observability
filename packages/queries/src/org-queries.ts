@@ -15,6 +15,7 @@ import {
   parseBudgetThresholdParams,
   SPEND_SPIKE_BASELINE_DAYS,
   SPEND_SPIKE_WINDOW_DAYS,
+  spendSpikeRange,
   TEAM_SPEND_SPIKE_BASELINE_DAYS,
   TEAM_SPEND_SPIKE_CRITICAL_SIGMA,
   TEAM_SPEND_SPIKE_MIN_BASELINE_DAYS,
@@ -30,8 +31,12 @@ import {
   mapTrendRows,
 } from './effectiveness-queries';
 import { getHighErrorRate, toolOutcomesCte } from './error-rate';
+import { getModelUsage, modelUsageSql, ORG_SESSIONS } from './model-usage';
+import { prPeopleSql } from './pr-people';
 import { searchTranscriptMatches } from './search-queries';
 import { type FrictionBand, frictionBandWhere } from './sessions-queries';
+import { mcpHidingPlan, skillHidingPlan, toolHidingPlan } from './shared-totals';
+import { groupIsShown, type Held, held, holdBack, shownRows } from './small-groups';
 import { getSpendSpike } from './spend-spike';
 import { daysAgo } from './time';
 import { labelToolRows } from './tool-usage';
@@ -107,6 +112,44 @@ export async function orgVisibleUserIds(since: Date): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+/**
+ * Is this whole view about fewer than three developers? Then its totals are one or two
+ * people's numbers, and the page, export or tool shows a notice in place of all of them.
+ *
+ * With `repo` (`owner/name`) it asks whether `getCostByRepo` would hide that repo, which
+ * also covers a repo hidden only to protect another one.
+ */
+export async function orgViewIsHidden(
+  since: Date,
+  canViewIndividuals: boolean,
+  opts: { repo?: string | undefined; until?: Date | undefined } = {},
+): Promise<boolean> {
+  if (canViewIndividuals) {
+    return false;
+  }
+  const rows = await getPrisma().$queryRaw<{ repo: string | null; user_ids: string[] }[]>(
+    Prisma.sql`
+      SELECT r.github_owner || '/' || r.github_name AS repo,
+             ARRAY_AGG(DISTINCT s.user_id::text)    AS user_ids
+      FROM interactive_sessions s
+      JOIN users u ON u.id = s.user_id
+      LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+      LEFT JOIN repos r ON r.id = s.repo_id
+      WHERE s.started_at >= ${since} AND s.started_at < ${opts.until ?? new Date()}
+        AND ${ORG_SESSIONS}
+      GROUP BY 1
+    `,
+  );
+  if (!groupIsShown(new Set(rows.flatMap((r) => r.user_ids)).size, false)) {
+    return true;
+  }
+  if (!opts.repo) {
+    return false;
+  }
+  const shown = shownRows(holdBack(rows, false, (r) => r.repo, REPOS));
+  return rows.some((r) => r.repo === opts.repo) && !shown.includes(opts.repo);
+}
+
 async function getOrgSummaryWindow(since: Date, until?: Date): Promise<OrgSummary> {
   const prisma = getPrisma();
 
@@ -157,8 +200,8 @@ async function getOrgSummaryWindow(since: Date, until?: Date): Promise<OrgSummar
     }),
     prisma.$queryRaw<[{ cache_read: bigint; input_tokens: bigint }]>(Prisma.sql`
       SELECT
-        COALESCE(SUM(s.total_cache_read), 0)    AS cache_read,
-        COALESCE(SUM(s.total_input_tokens), 0)  AS input_tokens
+        COALESCE(SUM(s.total_cache_read), 0)::bigint    AS cache_read,
+        COALESCE(SUM(s.total_input_tokens), 0)::bigint  AS input_tokens
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -188,134 +231,136 @@ export async function getOrgSummary(since: Date): Promise<OrgSummary> {
   return getOrgSummaryWindow(since);
 }
 
-// ── Cost rollups: backed by the `daily_cost_by_user` continuous aggregate ────
+// ── Cost rollups ─────────────────────────────────────────────────────────────
 //
-// `daily_cost_by_user` (packages/db/sql/migrations/0001_init.sql), keyed on
-// (day, user_id, agent_type), is materialized hourly off the `events`
-// hypertable with `materialized_only = false` (real-time aggregation), so it
-// always reflects up-to-the-hour data without a union against raw events.
-// Because it carries `user_id`, it can be joined against
-// `users`/`visibility_policies` and scoped exactly like the raw-table
-// queries below — a user who has not opted in to `share_metadata_with_org`
-// never contributes, matching every other org-queries function.
+// All of them read `sessions` with the exact `since` cutoff, so a total and its parts
+// add up. The `daily_*` continuous aggregates do not: they are bucketed by UTC day, so a
+// `since` in the middle of a day takes that whole day in, and a session that crosses
+// midnight counts once for each day.
 //
-// `daily_cost_by_model` and `daily_tool_usage` also carry `user_id`, so they are
-// visibility-scoped the same way: `getOrgModelDetail`
-// and `getOrgTopTools` read them with a `user_id IN (visible)` filter instead of
-// scanning raw `events`. Two semantic notes on the model rollup: `session_count`
-// is `SUM(session_count)` across daily buckets, so a session spanning midnight is
-// counted once per day it was active; and the aggregate covers every model-bearing
-// event (not just PostToolUse/Stop), so token totals are marginally more inclusive
-// than the old raw-events query (cost is unchanged — only completion events carry
-// `cost_usd`). Both are acceptable for an org-level rollup.
-//
-// One semantic note that applies to every function below: `daily_cost_by_user`
-// buckets by the UTC day an *event* occurred, whereas `sessions` timestamps
-// are keyed off `started_at`. For a session that starts near a day boundary
-// this can shift a small amount of cost across the boundary — negligible at
-// weekly granularity, but worth knowing if a `since` cutoff lands mid-day.
-// Similarly, `session_count`/`total_cost_usd` here are the SUM across the
-// aggregate's per-day buckets, so a session whose events span multiple days
-// is counted once per day it touched, not once overall (unlike
-// `COUNT(sessions.session_id)`); acceptable at the weekly/team rollup
-// granularity these functions report at.
-export async function getCostByTeam(since: Date): Promise<TeamCostRow[]> {
+// `canViewIndividuals` decides whether groups of fewer than three developers are shown;
+// see small-groups.ts.
+/** Teams are groups of people, and a row without a team is everybody who is in none. */
+const TEAMS = {
+  isRest: (r: { team_name: string | null }) => r.team_name === null,
+  name: (r: { team_name: string | null }) => r.team_name ?? '',
+  wholePeople: true,
+};
+
+/** A repo row without a repo is the work done outside one. */
+const REPOS = {
+  isRest: (r: { repo: string | null }) => r.repo === null,
+  name: (r: { repo: string | null }) => r.repo ?? '',
+};
+
+export async function getCostByTeam(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<TeamCostRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       cost_usd: number;
       session_count: bigint;
-      team_name: string;
-      team_slug: string;
+      team_name: string | null;
+      team_slug: string | null;
       user_count: bigint;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids,
       t.name                                         AS team_name,
       t.github_slug                                  AS team_slug,
-      COUNT(DISTINCT d.user_id)                      AS user_count,
-      COALESCE(SUM(d.session_count), 0)              AS session_count,
-      COALESCE(SUM(d.total_cost_usd), 0)             AS cost_usd
-    FROM teams t
-    JOIN team_members tm ON tm.team_id = t.id AND tm.left_at IS NULL
-    JOIN users u ON u.id = tm.user_id AND u.deactivated_at IS NULL
-    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    JOIN daily_cost_by_user d ON d.user_id = u.id AND d.day >= date_trunc('day', ${since}::timestamptz)
-    WHERE COALESCE(vp.share_metadata_with_org, true) = true
-    GROUP BY t.id, t.name, t.github_slug
-    ORDER BY cost_usd DESC
-    LIMIT 20
-  `);
-
-  return rows.map((r) => ({
-    costUsd: Number(r.cost_usd),
-    repoName: '',
-    repoOwner: '',
-    sessionCount: Number(r.session_count),
-    teamName: r.team_name,
-    teamSlug: r.team_slug,
-    userCount: Number(r.user_count),
-  }));
-}
-
-export async function getCostByRepo(since: Date): Promise<RepoCostRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    { cost_usd: number; github_name: string; github_owner: string; session_count: bigint }[]
-  >(Prisma.sql`
-    SELECT
-      r.github_owner,
-      r.github_name,
+      COUNT(DISTINCT s.user_id)                      AS user_count,
       COUNT(s.session_id)                            AS session_count,
       COALESCE(SUM(s.total_cost_usd), 0)             AS cost_usd
-    FROM repos r
-    JOIN interactive_sessions s ON s.repo_id = r.id AND s.started_at >= ${since}
-    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    WHERE COALESCE(vp.share_metadata_with_org, true) = true
-    GROUP BY r.id, r.github_owner, r.github_name
-    ORDER BY cost_usd DESC
-    LIMIT 20
-  `);
-
-  return rows.map((r) => ({
-    costUsd: Number(r.cost_usd),
-    repoName: r.github_name,
-    repoOwner: r.github_owner,
-    sessionCount: Number(r.session_count),
-  }));
-}
-
-export async function getCostByModel(since: Date): Promise<ModelCostRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    {
-      cost_usd: number;
-      input_tokens: bigint;
-      model: string;
-      output_tokens: bigint;
-      session_count: bigint;
-    }[]
-  >(Prisma.sql`
-    SELECT
-      COALESCE(s.primary_model, 'unknown')           AS model,
-      COUNT(s.session_id)                            AS session_count,
-      COALESCE(SUM(s.total_cost_usd), 0)             AS cost_usd,
-      COALESCE(SUM(s.total_input_tokens), 0)         AS input_tokens,
-      COALESCE(SUM(s.total_output_tokens), 0)        AS output_tokens
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+    -- Outer joins: people without a team are part of the org total next to this table.
+    LEFT JOIN team_members tm ON tm.user_id = u.id AND tm.left_at IS NULL
+    LEFT JOIN teams t ON t.id = tm.team_id
     WHERE s.started_at >= ${since}
       AND COALESCE(vp.share_metadata_with_org, true) = true
-    GROUP BY COALESCE(s.primary_model, 'unknown')
+    GROUP BY t.id, t.name, t.github_slug
     ORDER BY cost_usd DESC
   `);
 
-  return rows.map((r) => ({
-    costUsd: Number(r.cost_usd),
-    inputTokens: r.input_tokens,
-    model: r.model,
-    outputTokens: r.output_tokens,
-    sessionCount: Number(r.session_count),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      costUsd: Number(r.cost_usd),
+      sessionCount: Number(r.session_count),
+      teamName: r.team_name ?? '',
+      teamSlug: r.team_slug ?? '',
+      userCount: Number(r.user_count),
+    }),
+    { ...TEAMS, limit: 20 },
+  );
+}
+
+export async function getCostByRepo(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<RepoCostRow>> {
+  const rows = await getPrisma().$queryRaw<
+    {
+      cost_usd: number;
+      github_name: string | null;
+      github_owner: string | null;
+      repo: string | null;
+      session_count: bigint;
+      user_ids: string[];
+    }[]
+  >(Prisma.sql`
+    SELECT
+      ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids,
+      r.github_owner,
+      r.github_name,
+      r.github_owner || '/' || r.github_name         AS repo,
+      COUNT(s.session_id)                            AS session_count,
+      COALESCE(SUM(s.total_cost_usd), 0)             AS cost_usd
+    FROM interactive_sessions s
+    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
+    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+    LEFT JOIN repos r ON r.id = s.repo_id
+    WHERE s.started_at >= ${since}
+      AND COALESCE(vp.share_metadata_with_org, true) = true
+    GROUP BY r.id, r.github_owner, r.github_name
+    ORDER BY cost_usd DESC
+  `);
+
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      costUsd: Number(r.cost_usd),
+      repoName: r.github_name ?? '',
+      repoOwner: r.github_owner ?? '',
+      sessionCount: Number(r.session_count),
+    }),
+    { ...REPOS, limit: 20 },
+  );
+}
+
+export async function getCostByModel(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<ModelCostRow>> {
+  const rows = await getModelUsage(ORG_SESSIONS, since);
+  return holdBack(
+    rows.map((r) => ({ ...r, user_ids: r.userIds })),
+    canViewIndividuals,
+    (r) => ({
+      costUsd: r.costUsd,
+      inputTokens: BigInt(r.inputTokens),
+      model: r.model,
+      outputTokens: BigInt(r.outputTokens),
+      sessionCount: r.sessionCount,
+    }),
+    { name: (r) => r.model },
+  );
 }
 
 // ── Model cost detail + routing breakdown ────────────────────────────────────
@@ -331,52 +376,29 @@ export type OrgModelDetailRow = {
   totalCostUsd: number;
 };
 
-export async function getOrgModelDetail(since: Date): Promise<OrgModelDetailRow[]> {
-  const userIds = await orgVisibleUserIds(since);
-  if (userIds.length === 0) {
-    return [];
-  }
-  const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
-  const rows = await getPrisma().$queryRaw<
-    {
-      cache_creation_tokens: bigint;
-      cache_read_tokens: bigint;
-      input_tokens: bigint;
-      model: string;
-      output_tokens: bigint;
-      session_count: bigint;
-      total_cost_usd: number;
-    }[]
-  >(Prisma.sql`
-    SELECT
-      model,
-      COALESCE(SUM(session_count), 0)                   AS session_count,
-      COALESCE(SUM(total_cost_usd), 0)                  AS total_cost_usd,
-      COALESCE(SUM(total_input_tokens), 0)              AS input_tokens,
-      COALESCE(SUM(total_output_tokens), 0)             AS output_tokens,
-      COALESCE(SUM(total_cache_read), 0)                AS cache_read_tokens,
-      COALESCE(SUM(total_cache_creation), 0)            AS cache_creation_tokens
-    FROM daily_cost_by_model
-    WHERE user_id IN (${uuids})
-      AND day >= date_trunc('day', ${since}::timestamptz)
-    GROUP BY model
-    ORDER BY total_cost_usd DESC
-  `);
-  return rows.map((r) => {
-    const input = Number(r.input_tokens);
-    const cacheRead = Number(r.cache_read_tokens);
-    const denom = input + cacheRead;
-    return {
-      cacheCreationTokens: Number(r.cache_creation_tokens),
-      cacheEfficiency: denom > 0 ? cacheRead / denom : 0,
-      cacheReadTokens: cacheRead,
-      inputTokens: input,
-      model: r.model,
-      outputTokens: Number(r.output_tokens),
-      sessionCount: Number(r.session_count),
-      totalCostUsd: Number(r.total_cost_usd),
-    };
-  });
+export async function getOrgModelDetail(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<OrgModelDetailRow>> {
+  const rows = await getModelUsage(ORG_SESSIONS, since);
+  return holdBack(
+    rows.map((r) => ({ ...r, user_ids: r.userIds })),
+    canViewIndividuals,
+    (r) => {
+      const denom = r.inputTokens + r.cacheReadTokens;
+      return {
+        cacheCreationTokens: r.cacheCreationTokens,
+        cacheEfficiency: denom > 0 ? r.cacheReadTokens / denom : 0,
+        cacheReadTokens: r.cacheReadTokens,
+        inputTokens: r.inputTokens,
+        model: r.model,
+        outputTokens: r.outputTokens,
+        sessionCount: r.sessionCount,
+        totalCostUsd: r.costUsd,
+      };
+    },
+    { name: (r) => r.model },
+  );
 }
 
 /**
@@ -444,6 +466,9 @@ export type OrgModelRoutingRow = {
   toolCategory: string;
 };
 
+/** `developers`: how many people are behind the row, for the small-group rule on claims. */
+export type OrgRoutingRow = OrgModelRoutingRow & { developers: number };
+
 /** The raw shape all four web routing reads share. Cost crosses as text — see below. */
 type RoutingRawRow = {
   agent_type: string;
@@ -469,14 +494,18 @@ function toRoutingRow(r: RoutingRawRow): OrgModelRoutingRow {
   };
 }
 
-export async function getOrgModelRoutingBreakdown(since: Date): Promise<OrgModelRoutingRow[]> {
+export async function getOrgModelRoutingBreakdown(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<OrgRoutingRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
-  const rows = await getPrisma().$queryRaw<RoutingRawRow[]>(Prisma.sql`
+  const rows = await getPrisma().$queryRaw<(RoutingRawRow & { user_ids: string[] })[]>(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT tool.user_id::text) AS user_ids,
       turn.agent_type,
       turn.model,
       tool.tool_category,
@@ -496,7 +525,12 @@ export async function getOrgModelRoutingBreakdown(since: Date): Promise<OrgModel
     GROUP BY turn.agent_type, turn.model, tool.tool_category
     ORDER BY SUM(tool.attributed_cost_usd) DESC NULLS LAST
   `);
-  return rows.map(toRoutingRow);
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({ ...toRoutingRow(r), developers: r.user_ids.length }),
+    { name: (r) => `${r.model} / ${r.tool_category}` },
+  );
 }
 
 export type RoutingTeamRow = {
@@ -513,9 +547,11 @@ type TeamRoutingCell = {
   agent_type: string;
   attributed_cost_usd: string | null;
   model: string;
-  team_name: string;
-  team_slug: string;
+  /** Null for people without a team. */
+  team_name: string | null;
+  team_slug: string | null;
   tool_category: string;
+  user_ids: string[];
 };
 
 /**
@@ -543,33 +579,37 @@ type TeamRoutingCell = {
 export async function getRoutingSpendByTeam(
   since: Date,
   policies: Map<string, ModelPolicySnapshot>,
-): Promise<RoutingTeamRow[]> {
+  canViewIndividuals: boolean,
+): Promise<Held<RoutingTeamRow>> {
   const cells = await getPrisma().$queryRaw<TeamRoutingCell[]>(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT tool.user_id::text) AS user_ids,
       t.name                                AS team_name,
       t.github_slug                         AS team_slug,
       turn.agent_type,
       turn.model,
       tool.tool_category,
       SUM(tool.attributed_cost_usd)::text   AS attributed_cost_usd
-    FROM teams t
-    JOIN team_members tm ON tm.team_id = t.id AND tm.left_at IS NULL
-    JOIN users u ON u.id = tm.user_id AND u.deactivated_at IS NULL
+    FROM interactive_events tool
+    JOIN users u ON u.id = tool.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    JOIN interactive_events tool ON tool.user_id = u.id AND tool.ts >= ${since}
-      AND tool.event_type = 'PostToolUse'
-      AND tool.tool_category IS NOT NULL
+    -- Outer joins, as in getCostByTeam: the same spend is on the page by model.
+    LEFT JOIN team_members tm ON tm.user_id = u.id AND tm.left_at IS NULL
+    LEFT JOIN teams t ON t.id = tm.team_id
     JOIN interactive_events turn
       ON turn.session_id  = tool.session_id
      AND turn.event_id    = tool.parent_event_id
      AND turn.ts         >= ${since}
      AND turn.event_type  = 'Stop'
      AND turn.model IS NOT NULL
-    WHERE COALESCE(vp.share_metadata_with_org, true) = true
+    WHERE tool.ts >= ${since}
+      AND tool.event_type = 'PostToolUse'
+      AND tool.tool_category IS NOT NULL
+      AND COALESCE(vp.share_metadata_with_org, true) = true
     GROUP BY t.id, t.name, t.github_slug, turn.agent_type, turn.model, tool.tool_category
   `);
 
-  const byTeam = new Map<string, RoutingTeamRow>();
+  const byTeam = new Map<string | null, RoutingTeamRow & { user_ids: string[] }>();
   for (const cell of cells) {
     const policy = policies.get(cell.agent_type);
     if (!policy) {
@@ -583,9 +623,11 @@ export async function getRoutingSpendByTeam(
     const row = byTeam.get(cell.team_slug) ?? {
       premiumRetrievalUsd: null,
       premiumTotalUsd: null,
-      teamName: cell.team_name,
-      teamSlug: cell.team_slug,
+      teamName: cell.team_name ?? '',
+      teamSlug: cell.team_slug ?? '',
+      user_ids: [],
     };
+    row.user_ids.push(...(cell.user_ids ?? []));
     // `addNullable`, not `+`: an unattributed cell must leave the running total
     // null rather than silently contributing a zero.
     const cost = cell.attributed_cost_usd != null ? Number(cell.attributed_cost_usd) : null;
@@ -599,10 +641,15 @@ export async function getRoutingSpendByTeam(
   // A team whose retrieval calls carry no attribution has nothing to say on an
   // accountability table about dollars, so it is omitted rather than listed at
   // "—". The page's coverage note is what explains an unexpectedly short table.
-  return [...byTeam.values()]
-    .filter((r) => (r.premiumRetrievalUsd ?? 0) > 0)
-    .sort((a, b) => (b.premiumRetrievalUsd ?? 0) - (a.premiumRetrievalUsd ?? 0))
-    .slice(0, 20);
+  const rows = [...byTeam.values()].sort(
+    (a, b) => (b.premiumRetrievalUsd ?? 0) - (a.premiumRetrievalUsd ?? 0),
+  );
+  return holdBack(rows, canViewIndividuals, ({ user_ids: _users, ...row }) => row, {
+    isRest: (r) => r.teamSlug === '' || (r.premiumRetrievalUsd ?? 0) <= 0,
+    limit: 20,
+    name: (r) => r.teamName,
+    wholePeople: true,
+  });
 }
 
 /**
@@ -613,17 +660,21 @@ export async function getRoutingSpendByTeam(
  * are excluded (never counted as 0). Returns the shared EffectivenessDistribution
  * shape, with friction null below `MIN_BUCKET_SCORED` scored sessions.
  */
-export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDistribution> {
+export async function getOrgEffectiveness(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<EffectivenessDistribution & { shapes: Held<string> }> {
   const prisma = getPrisma();
   const [pctRows, shapeRows] = await Promise.all([
     prisma.$queryRaw<
-      { count: bigint; p25: number | null; p50: number | null; p75: number | null }[]
+      { count: bigint; p25: number | null; p50: number | null; p75: number | null; users: bigint }[]
     >(Prisma.sql`
       SELECT
         PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY s.friction_score) AS p25,
         PERCENTILE_CONT(0.5)  WITHIN GROUP (ORDER BY s.friction_score) AS p50,
         PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY s.friction_score) AS p75,
-        COUNT(s.friction_score)                                        AS count
+        COUNT(s.friction_score)                                        AS count,
+        COUNT(DISTINCT s.user_id)                                      AS users
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -631,8 +682,8 @@ export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDis
         AND s.friction_score IS NOT NULL
         AND COALESCE(vp.share_metadata_with_org, true) = true
     `),
-    prisma.$queryRaw<{ count: bigint; shape_label: string }[]>(Prisma.sql`
-      SELECT s.shape_label, COUNT(*) AS count
+    prisma.$queryRaw<{ count: bigint; shape_label: string; user_ids: string[] }[]>(Prisma.sql`
+      SELECT s.shape_label, COUNT(*) AS count, ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -646,18 +697,25 @@ export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDis
   const pct = pctRows[0];
   const scoredSessions = pct ? Number(pct.count) : 0;
   const friction =
-    pct && pct.p50 !== null && scoredSessions >= MIN_BUCKET_SCORED
+    pct &&
+    pct.p50 !== null &&
+    scoredSessions >= MIN_BUCKET_SCORED &&
+    groupIsShown(Number(pct.users), canViewIndividuals)
       ? { p25: pct.p25 ?? 0, p50: pct.p50, p75: pct.p75 ?? 0 }
       : null;
 
   // Integer counts (NOT proportions) — ShapeDistributionChart renders counts and
   // derives proportions itself; feeding proportions broke its tooltip (showed 0.33).
   const shapeMix: Record<string, number> = {};
-  for (const r of shapeRows) {
+  const shapes = holdBack(shapeRows, canViewIndividuals, (row) => row, {
+    name: (row) => row.shape_label,
+  });
+  for (const r of shownRows(shapes)) {
     shapeMix[r.shape_label] = Number(r.count);
   }
 
-  return { friction, scoredSessions, shapeMix };
+  const labels = held(Object.keys(shapeMix), shapes.hidden);
+  return { friction, scoredSessions, shapeMix, shapes: labels };
 }
 
 export type AgentComparisonRow = {
@@ -693,7 +751,10 @@ export type AgentComparisonRow = {
  * friction / tool-error-rate are null when there's no scored session / no tool call
  * whose outcome the agent reported.
  */
-export async function getAgentTypeComparison(since: Date): Promise<AgentComparisonRow[]> {
+export async function getAgentTypeComparison(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<AgentComparisonRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       agent_type: string;
@@ -705,18 +766,20 @@ export async function getAgentTypeComparison(since: Date): Promise<AgentComparis
       known_calls: bigint | null;
       tool_errors: bigint | null;
       total_cost: number | null;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH ${toolOutcomesCte('agent_type', since)}
     SELECT s.agent_type,
-           COUNT(*)                                                       AS sessions,
+           ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids,
+      COUNT(*)                                                       AS sessions,
            COALESCE(SUM(s.total_cost_usd), 0)                             AS total_cost,
            PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY s.friction_score)  AS median_friction,
            MAX(o.known_calls)                                             AS known_calls,
            MAX(o.failed_calls)                                            AS tool_errors,
-           COALESCE(SUM(s.user_message_count), 0)                         AS prompts,
-           COALESCE(SUM(s.total_input_tokens), 0)                         AS input_tokens,
-           COALESCE(SUM(s.total_output_tokens), 0)                        AS output_tokens
+           COALESCE(SUM(s.user_message_count), 0)::bigint                         AS prompts,
+           COALESCE(SUM(s.total_input_tokens), 0)::bigint                         AS input_tokens,
+           COALESCE(SUM(s.total_output_tokens), 0)::bigint                        AS output_tokens
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -727,29 +790,34 @@ export async function getAgentTypeComparison(since: Date): Promise<AgentComparis
     ORDER BY total_cost DESC
   `);
 
-  return rows.map((r) => {
-    const sessions = Number(r.sessions);
-    const known = Number(r.known_calls ?? 0);
-    const totalCost = Number(r.total_cost ?? 0);
-    const totalTokens = Number(r.input_tokens) + Number(r.output_tokens);
-    // P14-015. Cost is computed from token counts, so an agent that reported no
-    // tokens at all across the window reported nothing cost could be derived
-    // from — its zero is the absence of a measurement, not a measurement of
-    // zero. Keyed on the data, never on an agent name: any adapter with a
-    // capture gap gets the same treatment, and the day one starts reporting
-    // usage its cost appears with no change here.
-    const measured = totalTokens > 0 || totalCost > 0;
-    return {
-      agentType: r.agent_type,
-      avgCostUsd: measured && sessions > 0 ? totalCost / sessions : null,
-      medianFriction: r.median_friction != null ? Number(r.median_friction) : null,
-      prompts: Number(r.prompts),
-      sessions,
-      toolErrorRate: known > 0 ? Number(r.tool_errors ?? 0) / known : null,
-      totalCostUsd: measured ? totalCost : null,
-      totalTokens,
-    };
-  });
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => {
+      const sessions = Number(r.sessions);
+      const known = Number(r.known_calls ?? 0);
+      const totalCost = Number(r.total_cost ?? 0);
+      const totalTokens = Number(r.input_tokens) + Number(r.output_tokens);
+      // P14-015. Cost is computed from token counts, so an agent that reported no
+      // tokens at all across the window reported nothing cost could be derived
+      // from — its zero is the absence of a measurement, not a measurement of
+      // zero. Keyed on the data, never on an agent name: any adapter with a
+      // capture gap gets the same treatment, and the day one starts reporting
+      // usage its cost appears with no change here.
+      const measured = totalTokens > 0 || totalCost > 0;
+      return {
+        agentType: r.agent_type,
+        avgCostUsd: measured && sessions > 0 ? totalCost / sessions : null,
+        medianFriction: r.median_friction != null ? Number(r.median_friction) : null,
+        prompts: Number(r.prompts),
+        sessions,
+        toolErrorRate: known > 0 ? Number(r.tool_errors ?? 0) / known : null,
+        totalCostUsd: measured ? totalCost : null,
+        totalTokens,
+      };
+    },
+    { name: (r) => r.agent_type },
+  );
 }
 
 /**
@@ -757,13 +825,17 @@ export async function getAgentTypeComparison(since: Date): Promise<AgentComparis
  * filter and small-n bucket suppression as getOrgEffectiveness, but bucketed by
  * week so the org can see whether friction is trending down over time.
  */
-export async function getOrgFrictionTrend(since: Date): Promise<FrictionTrendBucket[]> {
+export async function getOrgFrictionTrend(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<FrictionTrendBucket>> {
   const rows = await getPrisma().$queryRaw<
-    { median: number | null; scored: bigint; week: Date }[]
+    { median: number | null; scored: bigint; user_ids: string[]; week: Date }[]
   >(Prisma.sql`
     SELECT date_trunc('week', s.started_at) AS week,
            PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY s.friction_score) AS median,
-           COUNT(s.friction_score) AS scored
+           COUNT(s.friction_score) AS scored,
+           ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -774,28 +846,32 @@ export async function getOrgFrictionTrend(since: Date): Promise<FrictionTrendBuc
     HAVING COUNT(s.friction_score) >= ${MIN_BUCKET_SCORED}
     ORDER BY week ASC
   `);
-  return mapTrendRows(rows);
+  const weeks = holdBack(rows, canViewIndividuals, (r) => r);
+  return held(mapTrendRows(shownRows(weeks)), weeks.hidden);
 }
 
-export async function getWeeklyCostTrend(weeks = 12): Promise<DailyCostRow[]> {
+export async function getWeeklyCostTrend(
+  canViewIndividuals: boolean,
+  weeks = 12,
+): Promise<Held<DailyCostRow>> {
   const since = new Date(Date.now() - weeks * 7 * 24 * 60 * 60 * 1000);
-  // Bucketed by `daily_cost_by_user.day` (event day) rather than
-  // `sessions.started_at` (session-start day) — see the note above
-  // `getCostByTeam`; the difference is negligible at weekly granularity.
-  const rows = await getPrisma().$queryRaw<{ cost_usd: number; week: Date }[]>(Prisma.sql`
+  const rows = await getPrisma().$queryRaw<
+    { cost_usd: number; user_ids: string[]; week: Date }[]
+  >(Prisma.sql`
     SELECT
-      date_trunc('week', d.day)                      AS week,
-      COALESCE(SUM(d.total_cost_usd), 0)             AS cost_usd
-    FROM daily_cost_by_user d
-    JOIN users u ON u.id = d.user_id AND u.deactivated_at IS NULL
+      date_trunc('week', s.started_at)               AS week,
+      COALESCE(SUM(s.total_cost_usd), 0)             AS cost_usd,
+      ARRAY_AGG(DISTINCT s.user_id::text)            AS user_ids
+    FROM interactive_sessions s
+    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    WHERE d.day >= date_trunc('day', ${since}::timestamptz)
+    WHERE s.started_at >= ${since}
       AND COALESCE(vp.share_metadata_with_org, true) = true
-    GROUP BY date_trunc('week', d.day)
+    GROUP BY date_trunc('week', s.started_at)
     ORDER BY week ASC
   `);
 
-  return rows.map((r) => ({ costUsd: Number(r.cost_usd), day: r.week }));
+  return holdBack(rows, canViewIndividuals, (r) => ({ costUsd: Number(r.cost_usd), day: r.week }));
 }
 
 // ── Spend forecasting (Tier 2) ────────────────────────────────────────────────
@@ -805,16 +881,27 @@ export async function getWeeklyCostTrend(weeks = 12): Promise<DailyCostRow[]> {
 // are computed by the caller from these raw sums + the calendar, so the query
 // stays a plain windowed SUM and the "days elapsed" math is testable in the page.
 
+/** Null: fewer than three developers spent it, and the reader may not see individuals. */
 export type SpendForecast = {
-  last7Spend: number;
-  mtdSpend: number;
+  last7Spend: number | null;
+  last7Users: number;
+  mtdSpend: number | null;
+  mtdUsers: number;
 };
 
-export async function getSpendForecast(monthStart: Date, last7Start: Date): Promise<SpendForecast> {
-  const rows = await getPrisma().$queryRaw<{ last7_spend: number; mtd_spend: number }[]>(Prisma.sql`
+export async function getSpendForecast(
+  monthStart: Date,
+  last7Start: Date,
+  canViewIndividuals: boolean,
+): Promise<SpendForecast> {
+  const rows = await getPrisma().$queryRaw<
+    { last7_spend: number; last7_users: bigint; mtd_spend: number; mtd_users: bigint }[]
+  >(Prisma.sql`
     SELECT
       COALESCE(SUM(s.total_cost_usd) FILTER (WHERE s.started_at >= ${monthStart}), 0)  AS mtd_spend,
-      COALESCE(SUM(s.total_cost_usd) FILTER (WHERE s.started_at >= ${last7Start}), 0)  AS last7_spend
+      COALESCE(SUM(s.total_cost_usd) FILTER (WHERE s.started_at >= ${last7Start}), 0)  AS last7_spend,
+      COUNT(DISTINCT s.user_id) FILTER (WHERE s.started_at >= ${monthStart})           AS mtd_users,
+      COUNT(DISTINCT s.user_id) FILTER (WHERE s.started_at >= ${last7Start})           AS last7_users
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -826,13 +913,18 @@ export async function getSpendForecast(monthStart: Date, last7Start: Date): Prom
     WHERE s.started_at >= LEAST(${monthStart}::timestamptz, ${last7Start}::timestamptz)
       AND COALESCE(vp.share_metadata_with_org, true) = true
   `);
+  const r = rows[0];
+  const shown = (users: bigint | undefined) => groupIsShown(Number(users ?? 0), canViewIndividuals);
   return {
-    last7Spend: Number(rows[0]?.last7_spend ?? 0),
-    mtdSpend: Number(rows[0]?.mtd_spend ?? 0),
+    last7Spend: shown(r?.last7_users) ? Number(r?.last7_spend ?? 0) : null,
+    last7Users: Number(r?.last7_users ?? 0),
+    mtdSpend: shown(r?.mtd_users) ? Number(r?.mtd_spend ?? 0) : null,
+    mtdUsers: Number(r?.mtd_users ?? 0),
   };
 }
 
 export type TeamSpendForecastRow = {
+  developers: number;
   last7Spend: number;
   teamName: string;
   teamSlug: string;
@@ -841,30 +933,50 @@ export type TeamSpendForecastRow = {
 // Per-team trailing-7d spend — the basis for each team's forward run-rate, so a
 // team trending hot is visible before the invoice. Same team/visibility joins as
 // getCostByTeam so the two views never disagree on who's included.
-export async function getTeamSpendForecast(last7Start: Date): Promise<TeamSpendForecastRow[]> {
+export async function getTeamSpendForecast(
+  last7Start: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<TeamSpendForecastRow>> {
   const rows = await getPrisma().$queryRaw<
-    { last7_spend: number; team_name: string; team_slug: string }[]
+    {
+      last7_spend: number;
+      team_name: string | null;
+      team_slug: string | null;
+      user_ids: string[];
+    }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids,
       t.name                                         AS team_name,
       t.github_slug                                  AS team_slug,
       COALESCE(SUM(s.total_cost_usd), 0)             AS last7_spend
-    FROM teams t
-    JOIN team_members tm ON tm.team_id = t.id AND tm.left_at IS NULL
-    JOIN users u ON u.id = tm.user_id AND u.deactivated_at IS NULL
+    FROM interactive_sessions s
+    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    JOIN interactive_sessions s ON s.user_id = u.id AND s.started_at >= ${last7Start}
-    WHERE COALESCE(vp.share_metadata_with_org, true) = true
+    -- Outer joins: people without a team are part of the org total next to this table.
+    LEFT JOIN team_members tm ON tm.user_id = u.id AND tm.left_at IS NULL
+    LEFT JOIN teams t ON t.id = tm.team_id
+    WHERE s.started_at >= ${last7Start}
+      AND COALESCE(vp.share_metadata_with_org, true) = true
     GROUP BY t.id, t.name, t.github_slug
-    HAVING COALESCE(SUM(s.total_cost_usd), 0) > 0
     ORDER BY last7_spend DESC
-    LIMIT 20
   `);
-  return rows.map((r) => ({
-    last7Spend: Number(r.last7_spend),
-    teamName: r.team_name,
-    teamSlug: r.team_slug,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      developers: r.user_ids.length,
+      last7Spend: Number(r.last7_spend),
+      teamName: r.team_name ?? '',
+      teamSlug: r.team_slug ?? '',
+    }),
+    {
+      ...TEAMS,
+      // A team that cost nothing has no run rate to list.
+      isRest: (r) => r.team_name === null || Number(r.last7_spend) <= 0,
+      limit: 20,
+    },
+  );
 }
 
 // The active budget for the forecast to measure against, if an admin configured a
@@ -881,27 +993,33 @@ export async function getActiveBudget(): Promise<{ budgetUsd: number; windowDays
   return parsed ? { budgetUsd: parsed.budgetUsd, windowDays: parsed.windowDays } : null;
 }
 
-export async function getOrgTopTools(since: Date, limit = 10): Promise<OrgToolUsage[]> {
+export async function getOrgTopTools(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 10,
+): Promise<Held<OrgToolUsage>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
-  const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
+  // One row per call, as on /me and /team: `daily_tool_usage` counts events.
   const rows = await getPrisma().$queryRaw<
-    { agent_type: string; call_count: bigint; tool_name: string }[]
+    { agent_type: string; call_count: bigint; tool_name: string; user_ids: string[] }[]
   >(Prisma.sql`
-    SELECT agent_type, tool_name, SUM(call_count) AS call_count
-    FROM daily_tool_usage
-    WHERE user_id IN (${uuids})
-      AND day >= date_trunc('day', ${since}::timestamptz)
-      AND tool_name IS NOT NULL
+    SELECT agent_type, tool_name, SUM(calls)::bigint AS call_count,
+           ARRAY_AGG(user_id::text) AS user_ids
+    FROM (
+      -- Per developer first: a DISTINCT list over every call sorts all of them again.
+      SELECT agent_type, tool_name, user_id, COUNT(*) AS calls
+      FROM ${toolCallsSql(Prisma.sql`user_id = ANY(${userIds}::uuid[]) AND ts >= ${since}`)} c
+      GROUP BY agent_type, tool_name, user_id
+    ) per_developer
     GROUP BY agent_type, tool_name
-    ORDER BY call_count DESC
-    LIMIT ${limit}
+    ORDER BY call_count DESC, tool_name
   `);
-
-  return labelToolRows(rows);
+  const tools = holdBack(rows, canViewIndividuals, (r) => r, { limit, name: (r) => r.tool_name });
+  return held(labelToolRows(shownRows(tools)), tools.hidden);
 }
 
 // ── Tool / skill / MCP analytics ──────────────────────────────────────────────
@@ -1001,12 +1119,17 @@ export type DailyToolVolumeRow = {
   distinctUsers: number;
 };
 
-export async function getToolStats(since: Date, limit = 20): Promise<ToolStatRow[]> {
+export async function getToolStats(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 20,
+): Promise<Held<ToolStatRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
+  const isHidden = await toolHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
     {
@@ -1019,9 +1142,11 @@ export async function getToolStats(since: Date, limit = 20): Promise<ToolStatRow
       downstream_cost_usd: string | null;
       tool_category: string | null;
       tool_name: string;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       agent_type,
       tool_name,
       tool_category,
@@ -1047,21 +1172,29 @@ export async function getToolStats(since: Date, limit = 20): Promise<ToolStatRow
     `)} c
     GROUP BY agent_type, tool_name, tool_category
     ORDER BY call_count DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((r) => ({
-    agentType: r.agent_type,
-    attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
-    avgDurationMs: r.avg_duration_ms !== null ? Math.round(Number(r.avg_duration_ms)) : null,
-    callCount: Number(r.call_count),
-    category: r.tool_category ?? 'other',
-    denyCount: Number(r.deny_count),
-    denyRate: Number(r.call_count) > 0 ? Number(r.deny_count) / Number(r.call_count) : 0,
-    distinctUsers: Number(r.distinct_users),
-    downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
-    toolName: r.tool_name,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      agentType: r.agent_type,
+      attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
+      avgDurationMs: r.avg_duration_ms !== null ? Math.round(Number(r.avg_duration_ms)) : null,
+      callCount: Number(r.call_count),
+      category: r.tool_category ?? 'other',
+      denyCount: Number(r.deny_count),
+      denyRate: Number(r.call_count) > 0 ? Number(r.deny_count) / Number(r.call_count) : 0,
+      distinctUsers: Number(r.distinct_users),
+      downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
+      toolName: r.tool_name,
+    }),
+    {
+      alsoHide: (r) => isHidden('tool', r.agent_type, r.tool_name, r.tool_category),
+      limit,
+      name: (r) => r.tool_name,
+    },
+  );
 }
 
 /**
@@ -1103,12 +1236,16 @@ export async function getOrgSkillAdopterCount(since: Date): Promise<number> {
   return Number(row?.adopters ?? 0);
 }
 
-export async function getToolCategoryBreakdown(since: Date): Promise<TimedCategoryStatRow[]> {
+export async function getToolCategoryBreakdown(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<TimedCategoryStatRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
+  const isHidden = await toolHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
     {
@@ -1117,9 +1254,11 @@ export async function getToolCategoryBreakdown(since: Date): Promise<TimedCatego
       deny_count: bigint;
       timed_call_count: bigint;
       total_duration_ms: string | null;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       COALESCE(tool_category, 'other')                  AS category,
       COUNT(*)                                          AS call_count,
       COUNT(*) FILTER (WHERE tool_was_denied = true)    AS deny_count,
@@ -1138,21 +1277,30 @@ export async function getToolCategoryBreakdown(since: Date): Promise<TimedCatego
     ORDER BY call_count DESC
   `);
 
-  return rows.map((r) => ({
-    callCount: Number(r.call_count),
-    category: r.category,
-    denyCount: Number(r.deny_count),
-    timedCallCount: Number(r.timed_call_count),
-    totalDurationMs: Number(r.total_duration_ms ?? 0),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      callCount: Number(r.call_count),
+      category: r.category,
+      denyCount: Number(r.deny_count),
+      timedCallCount: Number(r.timed_call_count),
+      totalDurationMs: Number(r.total_duration_ms ?? 0),
+    }),
+    { alsoHide: (r) => isHidden('category', r.category), name: (r) => r.category },
+  );
 }
 
-export async function getMcpServerUsage(since: Date): Promise<McpServerRow[]> {
+export async function getMcpServerUsage(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<McpServerRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
+  const isHidden = await toolHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
     {
@@ -1160,9 +1308,11 @@ export async function getMcpServerUsage(since: Date): Promise<McpServerRow[]> {
       distinct_users: bigint;
       mcp_server: string;
       mcp_tool: string | null;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       mcp_server,
       mcp_tool,
       COUNT(*)                AS call_count,
@@ -1174,15 +1324,23 @@ export async function getMcpServerUsage(since: Date): Promise<McpServerRow[]> {
     `)} c
     GROUP BY mcp_server, mcp_tool
     ORDER BY call_count DESC
-    LIMIT 30
   `);
 
-  return rows.map((r) => ({
-    callCount: Number(r.call_count),
-    distinctUsers: Number(r.distinct_users),
-    mcpServer: r.mcp_server,
-    mcpTool: r.mcp_tool,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      callCount: Number(r.call_count),
+      distinctUsers: Number(r.distinct_users),
+      mcpServer: r.mcp_server,
+      mcpTool: r.mcp_tool,
+    }),
+    {
+      alsoHide: (r) => isHidden('mcp', r.mcp_server, r.mcp_tool),
+      limit: 30,
+      name: (r) => [r.mcp_server, r.mcp_tool].filter(Boolean).join('/'),
+    },
+  );
 }
 
 export type McpServerDetailRow = {
@@ -1207,12 +1365,16 @@ export type McpServerDetailRow = {
   serverDistinctUsers: number;
 };
 
-export async function getMcpServerDetails(since: Date): Promise<McpServerDetailRow[]> {
+export async function getMcpServerDetails(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<McpServerDetailRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
+  const isHidden = await mcpHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
     {
@@ -1228,6 +1390,7 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
       mcp_tool: string | null;
       p95_duration_ms: number | null;
       server_distinct_users: bigint;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH tool_stats AS (
@@ -1241,6 +1404,7 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
         AVG(tool_duration_ms)                                                         AS avg_duration_ms,
         PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tool_duration_ms)               AS p95_duration_ms,
         COUNT(DISTINCT user_id)                                                       AS distinct_users,
+        ARRAY_AGG(DISTINCT user_id::text)                                             AS user_ids,
         -- P14-004. No COALESCE: NULL here means "no turn linkage on these
         -- events", and collapsing it to 0 would print a measurement where there
         -- is none. Never summed with each other.
@@ -1276,6 +1440,7 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
       t.avg_duration_ms,
       t.p95_duration_ms,
       t.distinct_users,
+      t.user_ids,
       t.attributed_cost_usd,
       t.downstream_cost_usd,
       s.distinct_users AS server_distinct_users
@@ -1284,28 +1449,40 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
     ORDER BY t.call_count DESC
   `);
 
-  return rows.map((r) => ({
-    attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
-    avgDurationMs: r.avg_duration_ms !== null ? Math.round(Number(r.avg_duration_ms)) : null,
-    callCount: Number(r.call_count),
-    denyCount: Number(r.deny_count),
-    distinctUsers: Number(r.distinct_users),
-    downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
-    errorCount: Number(r.error_count),
-    knownCount: Number(r.known_count),
-    mcpServer: r.mcp_server,
-    mcpTool: r.mcp_tool,
-    p95DurationMs: r.p95_duration_ms !== null ? Math.round(Number(r.p95_duration_ms)) : null,
-    serverDistinctUsers: Number(r.server_distinct_users),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
+      avgDurationMs: r.avg_duration_ms !== null ? Math.round(Number(r.avg_duration_ms)) : null,
+      callCount: Number(r.call_count),
+      denyCount: Number(r.deny_count),
+      distinctUsers: Number(r.distinct_users),
+      downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
+      errorCount: Number(r.error_count),
+      knownCount: Number(r.known_count),
+      mcpServer: r.mcp_server,
+      mcpTool: r.mcp_tool,
+      p95DurationMs: r.p95_duration_ms !== null ? Math.round(Number(r.p95_duration_ms)) : null,
+      serverDistinctUsers: Number(r.server_distinct_users),
+    }),
+    {
+      alsoHide: (r) => isHidden('tool', r.mcp_server, r.mcp_tool),
+      name: (r) => [r.mcp_server, r.mcp_tool].filter(Boolean).join('/'),
+    },
+  );
 }
 
-export async function getSkillUsage(since: Date): Promise<SkillRow[]> {
+export async function getSkillUsage(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<SkillRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
+  const isHidden = await skillHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
     {
@@ -1316,6 +1493,7 @@ export async function getSkillUsage(since: Date): Promise<SkillRow[]> {
       downstream_cost_usd: string | null;
       kind: string;
       name: string;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH invocations AS (
@@ -1342,6 +1520,7 @@ export async function getSkillUsage(since: Date): Promise<SkillRow[]> {
     SELECT
       i.name,
       i.kind,
+      ARRAY_AGG(DISTINCT i.user_id::text) AS user_ids,
       SUM(i.invocation_count)::bigint        AS call_count,
       COUNT(DISTINCT i.user_id)::bigint      AS distinct_users,
       SUM(i.attributed_cost_usd)::text       AS attributed_cost_usd,
@@ -1359,27 +1538,39 @@ export async function getSkillUsage(since: Date): Promise<SkillRow[]> {
     LEFT JOIN interactive_sessions s ON i.session_id = s.session_id
     GROUP BY i.name, i.kind
     ORDER BY call_count DESC
-    LIMIT 20
   `);
 
-  return rows.map((r) => ({
-    attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
-    avgSessionCostUsd: r.avg_session_cost_usd != null ? Number(r.avg_session_cost_usd) : null,
-    callCount: Number(r.call_count),
-    distinctUsers: Number(r.distinct_users),
-    downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
-    kind: r.kind as 'skill' | 'slash',
-    name: r.name,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
+      avgSessionCostUsd: r.avg_session_cost_usd != null ? Number(r.avg_session_cost_usd) : null,
+      callCount: Number(r.call_count),
+      distinctUsers: Number(r.distinct_users),
+      downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
+      kind: r.kind as 'skill' | 'slash',
+      name: r.name,
+    }),
+    {
+      alsoHide: (r) => isHidden('skill', r.kind, r.name),
+      limit: 20,
+      name: (r) => r.name,
+    },
+  );
 }
 
 // Tier 2: per-team breakdown of skill/slash usage
-export async function getTeamSkillMatrix(since: Date): Promise<TeamSkillRow[]> {
+export async function getTeamSkillMatrix(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<TeamSkillRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
+  const isHidden = await skillHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
     {
@@ -1387,12 +1578,16 @@ export async function getTeamSkillMatrix(since: Date): Promise<TeamSkillRow[]> {
       distinct_users: bigint;
       kind: string;
       name: string;
+      team_id: string;
       team_name: string;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT e.user_id::text) AS user_ids,
       COALESCE(e.skill_name, e.slash_command)                                          AS name,
       CASE WHEN e.skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END                 AS kind,
+      t.id::text                                                                        AS team_id,
       t.name                                                                            AS team_name,
       COUNT(*)::bigint                                                                  AS call_count,
       COUNT(DISTINCT e.user_id)::bigint                                                 AS distinct_users
@@ -1405,23 +1600,34 @@ export async function getTeamSkillMatrix(since: Date): Promise<TeamSkillRow[]> {
       t.name,
       t.id
     ORDER BY call_count DESC
-    LIMIT 100
   `);
 
-  return rows.map((r) => ({
-    callCount: Number(r.call_count),
-    distinctUsers: Number(r.distinct_users),
-    kind: r.kind as 'skill' | 'slash',
-    name: r.name,
-    teamName: r.team_name,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      callCount: Number(r.call_count),
+      distinctUsers: Number(r.distinct_users),
+      kind: r.kind as 'skill' | 'slash',
+      name: r.name,
+      teamName: r.team_name,
+    }),
+    {
+      alsoHide: (r) => isHidden('team', r.kind, r.name, r.team_id),
+      limit: 100,
+      name: (r) => `${r.name} (${r.team_name})`,
+    },
+  );
 }
 
 // Tier 2: new vs returning users per skill in the given window
-export async function getSkillAdoptionFunnel(since: Date): Promise<SkillAdoptionRow[]> {
+export async function getSkillAdoptionFunnel(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<SkillAdoptionRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
@@ -1431,6 +1637,7 @@ export async function getSkillAdoptionFunnel(since: Date): Promise<SkillAdoption
       new_users: bigint;
       recent_users: bigint;
       returning_users: bigint;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH first_use AS (
@@ -1457,6 +1664,7 @@ export async function getSkillAdoptionFunnel(since: Date): Promise<SkillAdoption
     )
     SELECT
       ru.name,
+      ARRAY_AGG(DISTINCT ru.user_id::text) AS user_ids,
       COUNT(DISTINCT ru.user_id)::bigint                                          AS recent_users,
       COUNT(DISTINCT ru.user_id) FILTER (WHERE fu.first_ts >= ${since})::bigint  AS new_users,
       COUNT(DISTINCT ru.user_id) FILTER (WHERE fu.first_ts < ${since})::bigint   AS returning_users
@@ -1464,31 +1672,39 @@ export async function getSkillAdoptionFunnel(since: Date): Promise<SkillAdoption
     JOIN first_use fu ON ru.user_id = fu.user_id AND ru.name = fu.name
     GROUP BY ru.name
     ORDER BY recent_users DESC
-    LIMIT 20
   `);
 
-  return rows.map((r) => ({
-    name: r.name,
-    newUsers: Number(r.new_users),
-    recentUsers: Number(r.recent_users),
-    returningUsers: Number(r.returning_users),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      name: r.name,
+      newUsers: Number(r.new_users),
+      recentUsers: Number(r.recent_users),
+      returningUsers: Number(r.returning_users),
+    }),
+    { limit: 20, name: (r) => r.name },
+  );
 }
 
 // Tier 3: most common skill → skill transitions within sessions (org-wide)
-export async function getOrgSkillSequences(since: Date): Promise<OrgSkillSequenceRow[]> {
+export async function getOrgSkillSequences(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<OrgSkillSequenceRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { from_skill: string; to_skill: string; transition_count: bigint }[]
+    { from_skill: string; to_skill: string; transition_count: bigint; user_ids: string[] }[]
   >(Prisma.sql`
     WITH skill_events AS (
       SELECT
         session_id,
+        user_id,
         COALESCE(skill_name, slash_command) AS name,
         LEAD(COALESCE(skill_name, slash_command)) OVER (
           PARTITION BY session_id ORDER BY ts
@@ -1500,6 +1716,7 @@ export async function getOrgSkillSequences(since: Date): Promise<OrgSkillSequenc
     )
     SELECT
       name             AS from_skill,
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       next_name        AS to_skill,
       COUNT(*)::bigint AS transition_count
     FROM skill_events
@@ -1507,26 +1724,33 @@ export async function getOrgSkillSequences(since: Date): Promise<OrgSkillSequenc
       AND name != next_name
     GROUP BY name, next_name
     ORDER BY transition_count DESC
-    LIMIT 20
   `);
 
-  return rows.map((r) => ({
-    fromSkill: r.from_skill,
-    toSkill: r.to_skill,
-    transitionCount: Number(r.transition_count),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      fromSkill: r.from_skill,
+      toSkill: r.to_skill,
+      transitionCount: Number(r.transition_count),
+    }),
+    { limit: 20, name: (r) => `${r.from_skill} to ${r.to_skill}` },
+  );
 }
 
 // Tier 3: skill correlation with PR CI status (proxy for code quality impact)
-export async function getSkillRoi(since: Date): Promise<SkillRoiRow[]> {
+export async function getSkillRoi(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<SkillRoiRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { ci_status: string; session_count: bigint; skill_name: string }[]
+    { ci_status: string; session_count: bigint; skill_name: string; user_ids: string[] }[]
   >(Prisma.sql`
     WITH skill_sessions AS (
       SELECT DISTINCT
@@ -1543,7 +1767,8 @@ export async function getSkillRoi(since: Date): Promise<SkillRoiRow[]> {
     SELECT
       ss.skill_name,
       s.pr_ci_status        AS ci_status,
-      COUNT(DISTINCT ss.session_id)::bigint AS session_count
+      COUNT(DISTINCT ss.session_id)::bigint AS session_count,
+      ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
     FROM skill_sessions ss
     JOIN interactive_sessions s ON ss.session_id = s.session_id
     WHERE s.pr_ci_status IS NOT NULL
@@ -1551,7 +1776,17 @@ export async function getSkillRoi(since: Date): Promise<SkillRoiRow[]> {
     ORDER BY ss.skill_name, session_count DESC
   `);
 
-  return mapSkillRoiRows(rows);
+  // All outcomes of a skill or none: a pass rate without the hidden failures is wrong.
+  const skills = [...Map.groupBy(rows, (r) => r.skill_name)].map(([name, outcomes]) => ({
+    name,
+    outcomes,
+    user_ids: outcomes.flatMap((r) => r.user_ids),
+  }));
+  const shown = holdBack(skills, canViewIndividuals, (s) => s.outcomes, {
+    alsoHide: (s) => s.outcomes.some((r) => !groupIsShown(r.user_ids.length, false)),
+    name: (s) => s.name,
+  });
+  return held(mapSkillRoiRows(shownRows(shown).flat()), shown.hidden);
 }
 
 /**
@@ -1570,17 +1805,27 @@ export function mapSkillRoiRows(
   }));
 }
 
-export async function getDailyToolVolume(since: Date): Promise<DailyToolVolumeRow[]> {
+export async function getDailyToolVolume(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<DailyToolVolumeRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { call_count: bigint; day: Date; deny_count: bigint; distinct_users: bigint }[]
+    {
+      call_count: bigint;
+      day: Date;
+      deny_count: bigint;
+      distinct_users: bigint;
+      user_ids: string[];
+    }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       date_trunc('day', ts)                             AS day,
       COUNT(*)                                          AS call_count,
       COUNT(*) FILTER (WHERE tool_was_denied = true)    AS deny_count,
@@ -1595,7 +1840,7 @@ export async function getDailyToolVolume(since: Date): Promise<DailyToolVolumeRo
     ORDER BY day ASC
   `);
 
-  return rows.map((r) => ({
+  return holdBack(rows, canViewIndividuals, (r) => ({
     callCount: Number(r.call_count),
     day: r.day,
     denyCount: Number(r.deny_count),
@@ -1603,14 +1848,48 @@ export async function getDailyToolVolume(since: Date): Promise<DailyToolVolumeRo
   }));
 }
 
+const DAY_MS = 86_400_000;
+
+/** Whether enough developers were active in this window to state its cost or error counts. */
+async function windowIsShown(
+  { end, start }: { end: Date; start: Date },
+  canViewIndividuals: boolean,
+): Promise<boolean> {
+  if (canViewIndividuals) {
+    return true;
+  }
+  const rows = await getPrisma().$queryRaw<{ users: bigint }[]>(Prisma.sql`
+    SELECT COUNT(DISTINCT s.user_id) AS users
+    FROM interactive_sessions s
+    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
+    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+    WHERE s.started_at >= ${start} AND s.started_at < ${end}
+      AND COALESCE(vp.share_metadata_with_org, true) = true
+  `);
+  return groupIsShown(Number(rows[0]?.users ?? 0), false);
+}
+
+/** A spike is a sentence about two windows, the recent one and the baseline before it. */
+async function spikeIsShown(
+  { end, start }: { end: Date; start: Date },
+  canViewIndividuals: boolean,
+): Promise<boolean> {
+  const split = new Date(end.getTime() - SPEND_SPIKE_WINDOW_DAYS * DAY_MS);
+  const both = await Promise.all([
+    windowIsShown({ end, start: split }, canViewIndividuals),
+    windowIsShown({ end: split, start }, canViewIndividuals),
+  ]);
+  return both.every(Boolean);
+}
+
 /** Anomaly detection: cost spikes (see detectSpendSpike) and error spikes. */
-export async function getAnomalies(): Promise<AnomalyRow[]> {
+export async function getAnomalies(canViewIndividuals: boolean): Promise<AnomalyRow[]> {
   const prisma = getPrisma();
   const anomalies: AnomalyRow[] = [];
 
   const now = new Date();
   const spike = await getSpendSpike(prisma, now);
-  if (spike) {
+  if (spike && (await spikeIsShown(spendSpikeRange(now), canViewIndividuals))) {
     anomalies.push({
       kind: 'spend_spike',
       label: 'Spend spike',
@@ -1620,7 +1899,8 @@ export async function getAnomalies(): Promise<AnomalyRow[]> {
   }
 
   const errorRate = await getHighErrorRate(prisma, now);
-  if (errorRate) {
+  const errorRange = { end: now, start: new Date(now.getTime() - ERROR_RATE_WINDOW_DAYS * DAY_MS) };
+  if (errorRate && (await windowIsShown(errorRange, canViewIndividuals))) {
     const { calls, errors } = errorRate;
     anomalies.push({
       kind: 'error_spike',
@@ -1643,11 +1923,13 @@ export async function getAnomalies(): Promise<AnomalyRow[]> {
   const teamRows = await prisma.$queryRaw<
     {
       avg_cost: number;
+      base_user_ids: string[];
       baseline_days: number;
       current: number;
       stddev_cost: number;
       team_name: string;
       team_slug: string;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH team_daily AS (
@@ -1655,7 +1937,8 @@ export async function getAnomalies(): Promise<AnomalyRow[]> {
         t.name                                           AS team_name,
         t.github_slug                                    AS team_slug,
         date_trunc('day', s.started_at)                  AS day,
-        SUM(s.total_cost_usd)                            AS daily_cost
+        SUM(s.total_cost_usd)                            AS daily_cost,
+        ARRAY_AGG(DISTINCT s.user_id::text)              AS user_ids
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -1680,10 +1963,20 @@ export async function getAnomalies(): Promise<AnomalyRow[]> {
       WHERE day >= ${teamBaselineStart} AND day < ${teamWindowStart}
       GROUP BY team_slug
     )
-    SELECT cur.team_slug, cur.team_name, cur.current, base.avg_cost, base.stddev_cost, base.baseline_days
+    SELECT cur.team_slug, cur.team_name, cur.current, base.avg_cost, base.stddev_cost, base.baseline_days,
+           (SELECT ARRAY_AGG(DISTINCT id) FROM team_daily d, UNNEST(d.user_ids) id
+            WHERE d.team_slug = cur.team_slug AND d.day >= ${teamWindowStart}) AS user_ids,
+           (SELECT ARRAY_AGG(DISTINCT id) FROM team_daily d, UNNEST(d.user_ids) id
+            WHERE d.team_slug = cur.team_slug AND d.day < ${teamWindowStart}) AS base_user_ids
     FROM cur JOIN base ON base.team_slug = cur.team_slug
   `);
   for (const r of teamRows) {
+    // The message states both windows, so both have to be about enough people.
+    if (
+      ![r.user_ids, r.base_user_ids].every((ids) => groupIsShown(ids.length, canViewIndividuals))
+    ) {
+      continue;
+    }
     const avg = Number(r.avg_cost);
     const stddev = Number(r.stddev_cost);
     const current = Number(r.current);
@@ -1957,11 +2250,21 @@ export type AdoptionByTeamRow = {
   totalMembers: number;
 };
 
-export async function getAdoptionByTeam(since: Date): Promise<AdoptionByTeamRow[]> {
+export async function getAdoptionByTeam(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<AdoptionByTeamRow>> {
   const rows = await getPrisma().$queryRaw<
-    { active_users: bigint; team_name: string; team_slug: string; total_members: bigint }[]
+    {
+      active_users: bigint;
+      team_name: string;
+      team_slug: string;
+      total_members: bigint;
+      user_ids: string[];
+    }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT s.user_id::text) FILTER (WHERE s.user_id IS NOT NULL) AS user_ids,
       t.name                    AS team_name,
       t.github_slug             AS team_slug,
       COUNT(DISTINCT tm.user_id) AS total_members,
@@ -1978,22 +2281,28 @@ export async function getAdoptionByTeam(since: Date): Promise<AdoptionByTeamRow[
     ORDER BY active_users DESC
   `);
 
-  return rows.map((r) => {
-    const total = Number(r.total_members);
-    const active = Number(r.active_users);
-    return {
-      activeUsers: active,
-      adoptionRate: total > 0 ? active / total : 0,
-      teamName: r.team_name,
-      teamSlug: r.team_slug,
-      totalMembers: total,
-    };
-  });
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => {
+      const total = Number(r.total_members);
+      const active = Number(r.active_users);
+      return {
+        activeUsers: active,
+        adoptionRate: total > 0 ? active / total : 0,
+        teamName: r.team_name,
+        teamSlug: r.team_slug,
+        totalMembers: total,
+      };
+    },
+    { name: (r) => r.team_name },
+  );
 }
 
 export type SessionFrequencyBucket = {
   bucket: string;
-  userCount: number;
+  /** Null: hidden, because it is one or two developers. */
+  userCount: number | null;
 };
 
 const FREQUENCY_BUCKET_ORDER = [
@@ -2006,8 +2315,11 @@ const FREQUENCY_BUCKET_ORDER = [
 
 export async function getSessionFrequencyDistribution(
   since: Date,
+  canViewIndividuals: boolean,
 ): Promise<SessionFrequencyBucket[]> {
-  const rows = await getPrisma().$queryRaw<{ bucket: string; user_count: bigint }[]>(Prisma.sql`
+  const rows = await getPrisma().$queryRaw<
+    { bucket: string; user_count: bigint; user_ids: string[] }[]
+  >(Prisma.sql`
     WITH per_user AS (
       SELECT
         u.id,
@@ -2029,13 +2341,19 @@ export async function getSessionFrequencyDistribution(
         WHEN session_count < 50 THEN 'Active (20–49)'
         ELSE                         'Power (50+)'
       END AS bucket,
-      COUNT(*) AS user_count
+      COUNT(*) AS user_count,
+      ARRAY_AGG(id::text) AS user_ids
     FROM per_user
     GROUP BY bucket
   `);
 
-  const map = new Map(rows.map((r) => [r.bucket, Number(r.user_count)]));
-  return FREQUENCY_BUCKET_ORDER.map((b) => ({ bucket: b, userCount: map.get(b) ?? 0 }));
+  const shown = shownRows(holdBack(rows, canViewIndividuals, (r) => r, { name: (r) => r.bucket }));
+  return FREQUENCY_BUCKET_ORDER.map((bucket) => ({
+    bucket,
+    userCount: rows.some((r) => r.bucket === bucket)
+      ? Number(shown.find((r) => r.bucket === bucket)?.user_count ?? 0) || null
+      : 0,
+  }));
 }
 
 // ── PR delivery analytics (category 4) ───────────────────────────────────────
@@ -2096,35 +2414,53 @@ export async function getOrgPRDeliveryStats(since: Date): Promise<OrgPRDeliveryS
 }
 
 export type PRWeeklyTrendRow = {
-  avgCostUsd: number;
+  /** Null: hidden. The count of PRs is an org fact, their cost is about who worked on them. */
+  avgCostUsd: number | null;
   mergedPRs: number;
-  totalCostUsd: number;
+  totalCostUsd: number | null;
   week: Date;
 };
 
-export async function getPRWeeklyTrend(weeks = 12): Promise<PRWeeklyTrendRow[]> {
-  const since = new Date(Date.now() - weeks * 7 * 24 * 60 * 60 * 1000);
+/** The last `weeks` calendar weeks, this one included. A week without a merge is a zero row. */
+export async function getPRWeeklyTrend(
+  weeks: number,
+  canViewIndividuals: boolean,
+): Promise<PRWeeklyTrendRow[]> {
   const rows = await getPrisma().$queryRaw<
-    { avg_cost_usd: number; merged_prs: bigint; total_cost_usd: number; week: Date }[]
+    {
+      avg_cost_usd: number;
+      merged_prs: bigint;
+      total_cost_usd: number;
+      user_ids: string[] | null;
+      week: Date;
+    }[]
   >(Prisma.sql`
     SELECT
-      date_trunc('week', pr.merged_at)        AS week,
+      w.week,
       COUNT(pr.github_id)                     AS merged_prs,
+      ${prPeopleSql()}                         AS user_ids,
       COALESCE(SUM(prr.total_cost_usd), 0)    AS total_cost_usd,
       COALESCE(AVG(prr.total_cost_usd), 0)    AS avg_cost_usd
-    FROM pull_requests pr
+    FROM generate_series(
+      date_trunc('week', now()) - make_interval(weeks => ${weeks - 1}::int),
+      date_trunc('week', now()),
+      interval '1 week'
+    ) AS w (week)
+    LEFT JOIN pull_requests pr
+      ON pr.state = 'MERGED'
+      AND pr.merged_at >= w.week
+      AND pr.merged_at < w.week + interval '1 week'
     LEFT JOIN pr_rollups prr
       ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
-    WHERE pr.state = 'MERGED'
-      AND pr.merged_at >= ${since}
-    GROUP BY date_trunc('week', pr.merged_at)
-    ORDER BY week ASC
+    GROUP BY w.week
+    ORDER BY w.week ASC
   `);
 
+  const withCost = shownRows(holdBack(rows, canViewIndividuals, (r) => r));
   return rows.map((r) => ({
-    avgCostUsd: Number(r.avg_cost_usd),
+    avgCostUsd: withCost.includes(r) ? Number(r.avg_cost_usd) : null,
     mergedPRs: Number(r.merged_prs),
-    totalCostUsd: Number(r.total_cost_usd),
+    totalCostUsd: withCost.includes(r) ? Number(r.total_cost_usd) : null,
     week: r.week,
   }));
 }
@@ -2137,7 +2473,11 @@ export type TopRepoPRRow = {
   repoOwner: string;
 };
 
-export async function getTopReposByPR(since: Date, limit = 10): Promise<TopRepoPRRow[]> {
+export async function getTopReposByPR(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 10,
+): Promise<Held<TopRepoPRRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       avg_cost_usd: number;
@@ -2145,12 +2485,14 @@ export async function getTopReposByPR(since: Date, limit = 10): Promise<TopRepoP
       merged_prs: bigint;
       repo_name: string;
       repo_owner: string;
+      user_ids: string[] | null;
     }[]
   >(Prisma.sql`
     SELECT
       r.github_owner                                                       AS repo_owner,
       r.github_name                                                        AS repo_name,
       COUNT(pr.github_id)                                                  AS merged_prs,
+      ${prPeopleSql()}                                                      AS user_ids,
       COALESCE(AVG(prr.total_cost_usd), 0)                                 AS avg_cost_usd,
       PERCENTILE_CONT(0.5) WITHIN GROUP (
         ORDER BY EXTRACT(EPOCH FROM (pr.merged_at - pr.opened_at)) / 3600
@@ -2165,16 +2507,20 @@ export async function getTopReposByPR(since: Date, limit = 10): Promise<TopRepoP
       ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
     GROUP BY r.id, r.github_owner, r.github_name
     ORDER BY merged_prs DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((r) => ({
-    avgCostUsd: Number(r.avg_cost_usd),
-    medianTimeToMergeHours: r.median_ttm_hours != null ? Number(r.median_ttm_hours) : null,
-    mergedPRs: Number(r.merged_prs),
-    repoName: r.repo_name,
-    repoOwner: r.repo_owner,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      avgCostUsd: Number(r.avg_cost_usd),
+      medianTimeToMergeHours: r.median_ttm_hours != null ? Number(r.median_ttm_hours) : null,
+      mergedPRs: Number(r.merged_prs),
+      repoName: r.repo_name,
+      repoOwner: r.repo_owner,
+    }),
+    { limit, name: (r) => `${r.repo_owner}/${r.repo_name}` },
+  );
 }
 
 // ── Cross-team benchmarking (category 7) ─────────────────────────────────────
@@ -2200,8 +2546,9 @@ export type OrgBenchmarkMedians = {
 };
 
 export type TeamBenchmarksResult = {
+  /** Of the teams listed, so a hidden team's value cannot turn up as the median. */
   medians: OrgBenchmarkMedians;
-  teams: TeamBenchmarkRow[];
+  teams: Held<TeamBenchmarkRow>;
 };
 
 /** Median of an ascending-sorted list. Exported for its test. */
@@ -2215,24 +2562,32 @@ export function arrayMedian(sorted: number[]): number | null {
   return sorted.length % 2 === 1 ? upper : ((sorted[mid - 1] as number) + upper) / 2;
 }
 
-export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBenchmarksResult> {
+/** A team with fewer sessions than this is not compared with others. */
+const MIN_BENCHMARK_SESSIONS = 5;
+
+export async function getTeamBenchmarks(
+  since: Date,
+  canViewIndividuals: boolean,
+  weeks = 4,
+): Promise<TeamBenchmarksResult> {
   const rows = await getPrisma().$queryRaw<
     {
       avg_cost_per_session: number;
       friction_p50: number | null;
       session_count: bigint;
-      team_name: string;
-      team_slug: string;
+      team_name: string | null;
+      team_slug: string | null;
       known_tool_calls: bigint;
       total_tool_errors: bigint;
       user_count: bigint;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH ${toolOutcomesCte('user_id', since)},
     team_outcomes AS (
       SELECT tm.team_id,
-             SUM(o.known_calls)  AS known_calls,
-             SUM(o.failed_calls) AS failed_calls
+             SUM(o.known_calls)::bigint  AS known_calls,
+             SUM(o.failed_calls)::bigint AS failed_calls
       FROM team_members tm
       JOIN outcomes o ON o.key = tm.user_id
       WHERE tm.left_at IS NULL
@@ -2243,39 +2598,49 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       t.github_slug                                                        AS team_slug,
       COUNT(DISTINCT s.user_id)                                            AS user_count,
       COUNT(s.session_id)                                                  AS session_count,
+      ARRAY_AGG(DISTINCT s.user_id::text)                                  AS user_ids,
       COALESCE(AVG(s.total_cost_usd), 0)                                   AS avg_cost_per_session,
       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY s.friction_score)
         FILTER (WHERE s.friction_score IS NOT NULL)                        AS friction_p50,
       COALESCE(MAX(tmo.known_calls), 0)                                    AS known_tool_calls,
       COALESCE(MAX(tmo.failed_calls), 0)                                   AS total_tool_errors
-    FROM teams t
-    JOIN team_members tm ON tm.team_id = t.id AND tm.left_at IS NULL
-    JOIN users u ON u.id = tm.user_id AND u.deactivated_at IS NULL
+    FROM interactive_sessions s
+    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    JOIN interactive_sessions s ON s.user_id = u.id AND s.started_at >= ${since}
+    -- Outer joins: people without a team are part of the org total next to this table.
+    LEFT JOIN team_members tm ON tm.user_id = u.id AND tm.left_at IS NULL
+    LEFT JOIN teams t ON t.id = tm.team_id
     LEFT JOIN team_outcomes tmo ON tmo.team_id = t.id
-    WHERE COALESCE(vp.share_metadata_with_org, true) = true
+    WHERE s.started_at >= ${since}
+      AND COALESCE(vp.share_metadata_with_org, true) = true
     GROUP BY t.id, t.name, t.github_slug
-    HAVING COUNT(s.session_id) >= 5
     ORDER BY session_count DESC
   `);
 
-  const teams: TeamBenchmarkRow[] = rows.map((r) => {
-    const sessions = Number(r.session_count);
-    const users = Number(r.user_count);
-    const known = Number(r.known_tool_calls);
-    const errors = Number(r.total_tool_errors);
-    return {
-      avgCostPerSession: Number(r.avg_cost_per_session),
-      frictionP50: r.friction_p50 != null ? Number(r.friction_p50) : null,
-      sessionCount: sessions,
-      sessionsPerUserPerWeek: users > 0 && weeks > 0 ? sessions / users / weeks : 0,
-      teamName: r.team_name,
-      teamSlug: r.team_slug,
-      toolSuccessRate: known > 0 ? 1 - errors / known : null,
-      userCount: users,
-    };
-  });
+  const all = holdBack(
+    rows,
+    canViewIndividuals,
+    (r): TeamBenchmarkRow => {
+      const sessions = Number(r.session_count);
+      const users = Number(r.user_count);
+      const known = Number(r.known_tool_calls);
+      const errors = Number(r.total_tool_errors);
+      return {
+        avgCostPerSession: Number(r.avg_cost_per_session),
+        frictionP50: r.friction_p50 != null ? Number(r.friction_p50) : null,
+        sessionCount: sessions,
+        sessionsPerUserPerWeek: users > 0 && weeks > 0 ? sessions / users / weeks : 0,
+        teamName: r.team_name ?? '',
+        teamSlug: r.team_slug ?? '',
+        toolSuccessRate: known > 0 ? 1 - errors / known : null,
+        userCount: users,
+      };
+    },
+    TEAMS,
+  );
+  // After hiding, so this table and `getCostByTeam` hide the same teams: sessions times
+  // the average is the cost listed there.
+  const teams = shownRows(all).filter((t) => t.sessionCount >= MIN_BENCHMARK_SESSIONS);
 
   const sorted = {
     cost: [...teams.map((t) => t.avgCostPerSession)].sort((a, b) => a - b),
@@ -2296,13 +2661,16 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       sessionsPerUserPerWeek: arrayMedian(sorted.spw) ?? 0,
       toolSuccessRate: arrayMedian(sorted.success),
     },
-    teams,
+    teams: held(teams, all.hidden),
   };
 }
 
 // ── Feature B + E: org delta-aware summary ─────────────────────────────────────
 
-export async function getOrgSummaryWithDelta(range: number): Promise<{
+export async function getOrgSummaryWithDelta(
+  range: number,
+  canViewIndividuals: boolean,
+): Promise<{
   current: OrgSummary;
   deltas: {
     activeUsers: number | null;
@@ -2311,7 +2679,8 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
     totalCostUsd: number | null;
     totalHours: number | null;
   };
-  prior: OrgSummary;
+  /** Null: hidden, because it is one or two developers. */
+  prior: OrgSummary | null;
 }> {
   const currentStart = daysAgo(range);
   const priorStart = daysAgo(2 * range);
@@ -2322,8 +2691,10 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
     getOrgSummaryWindow(priorStart, priorEnd),
   ]);
 
+  // A change against a period of one or two developers gives their numbers away.
+  const priorIsShown = groupIsShown(prior.activeUsers, canViewIndividuals);
   const delta = (cur: number, prev: number): number | null =>
-    prev > 0 ? (cur - prev) / prev : null;
+    prev > 0 && priorIsShown ? (cur - prev) / prev : null;
 
   return {
     current,
@@ -2334,7 +2705,7 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
       totalCostUsd: delta(current.totalCostUsd, prior.totalCostUsd),
       totalHours: delta(current.totalHours, prior.totalHours),
     },
-    prior,
+    prior: priorIsShown ? prior : null,
   };
 }
 
@@ -2452,16 +2823,20 @@ export type SkillCostComparisonRow = {
   sessionCount: number;
 };
 
-export async function getDailySkillVolume(since: Date): Promise<DailySkillVolumeRow[]> {
+export async function getDailySkillVolume(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<DailySkillVolumeRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { day: Date; distinct_users: bigint; invocation_count: bigint }[]
+    { day: Date; distinct_users: bigint; invocation_count: bigint; user_ids: string[] }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       date_trunc('day', ts)          AS day,
       COUNT(*)::bigint               AS invocation_count,
       COUNT(DISTINCT user_id)::bigint AS distinct_users
@@ -2472,7 +2847,7 @@ export async function getDailySkillVolume(since: Date): Promise<DailySkillVolume
     GROUP BY date_trunc('day', ts)
     ORDER BY day ASC
   `);
-  return rows.map((r) => ({
+  return holdBack(rows, canViewIndividuals, (r) => ({
     day: r.day,
     distinctUsers: Number(r.distinct_users),
     invocationCount: Number(r.invocation_count),
@@ -2483,16 +2858,19 @@ export async function getOrgSkillDailyTrend(
   name: string,
   kind: 'skill' | 'slash',
   since: Date,
-): Promise<DailySkillVolumeRow[]> {
+  canViewIndividuals: boolean,
+): Promise<Held<DailySkillVolumeRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
+  const isHidden = await skillHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { day: Date; distinct_users: bigint; invocation_count: bigint }[]
+    { day: Date; distinct_users: bigint; invocation_count: bigint; user_ids: string[] }[]
   >(Prisma.sql`
     SELECT
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       date_trunc('day', ts)          AS day,
       COUNT(*)::bigint               AS invocation_count,
       COUNT(DISTINCT user_id)::bigint AS distinct_users
@@ -2505,11 +2883,17 @@ export async function getOrgSkillDailyTrend(
     GROUP BY date_trunc('day', ts)
     ORDER BY day ASC
   `);
-  return rows.map((r) => ({
-    day: r.day,
-    distinctUsers: Number(r.distinct_users),
-    invocationCount: Number(r.invocation_count),
-  }));
+  // Next to the skill's total, or in place of it: a hidden skill has no days either.
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      day: r.day,
+      distinctUsers: Number(r.distinct_users),
+      invocationCount: Number(r.invocation_count),
+    }),
+    { alsoHide: () => isHidden('skill', kind, name) },
+  );
 }
 
 export async function getOrgSkillTopUsers(
@@ -2558,22 +2942,26 @@ export async function getOrgSkillCostComparison(
   name: string,
   kind: 'skill' | 'slash',
   since: Date,
-): Promise<SkillCostComparisonRow[]> {
+  canViewIndividuals: boolean,
+): Promise<Held<SkillCostComparisonRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
+  const isHidden = await skillHidingPlan(userIds, since, canViewIndividuals);
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const rows = await getPrisma().$queryRaw<
-    { avg_cost_usd: string | null; has_skill: boolean; session_count: bigint }[]
+    { avg_cost_usd: string | null; has_skill: boolean; session_count: bigint; user_ids: string[] }[]
   >(Prisma.sql`
     SELECT
       has_skill,
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       AVG(total_cost_usd)::text  AS avg_cost_usd,
       COUNT(*)::bigint           AS session_count
     FROM (
       SELECT
         s.session_id,
+        s.user_id,
         s.total_cost_usd,
         EXISTS(
           -- run-kind-exempt: correlated to s.session_id on the guarded sessions
@@ -2591,11 +2979,19 @@ export async function getOrgSkillCostComparison(
     ) sub
     GROUP BY has_skill
   `);
-  return rows.map((r) => ({
-    avgCostUsd: r.avg_cost_usd != null ? Number(r.avg_cost_usd) : 0,
-    hasSkill: r.has_skill,
-    sessionCount: Number(r.session_count),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      avgCostUsd: r.avg_cost_usd != null ? Number(r.avg_cost_usd) : 0,
+      hasSkill: r.has_skill,
+      sessionCount: Number(r.session_count),
+    }),
+    {
+      alsoHide: () => isHidden('skill', kind, name),
+      name: (r) => (r.has_skill ? 'with the skill' : 'without it'),
+    },
+  );
 }
 
 export type TeamModelGovernanceRow = {
@@ -2609,31 +3005,31 @@ export type TeamModelGovernanceRow = {
 
 export async function getTeamModelGovernance(
   since: Date,
+  canViewIndividuals: boolean,
   limit = 10,
-): Promise<TeamModelGovernanceRow[]> {
+): Promise<Held<TeamModelGovernanceRow>> {
   const rows = await getPrisma().$queryRaw<
     {
-      team_name: string;
-      team_slug: string;
+      team_name: string | null;
+      team_slug: string | null;
       top_model: string;
       top_model_cost: string;
       total_cost: string;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     WITH team_model AS (
       SELECT
-        t.id                                          AS team_id,
+        COALESCE(t.id::text, '')                      AS team_id,
         t.name                                        AS team_name,
         t.github_slug                                 AS team_slug,
-        COALESCE(s.primary_model, 'unknown')          AS model,
-        SUM(s.total_cost_usd)                         AS model_cost
-      FROM teams t
-      JOIN team_members tm ON tm.team_id = t.id AND tm.left_at IS NULL
-      JOIN users u ON u.id = tm.user_id AND u.deactivated_at IS NULL
-      LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-      JOIN interactive_sessions s ON s.user_id = u.id AND s.started_at >= ${since}
-      WHERE COALESCE(vp.share_metadata_with_org, true) = true
-      GROUP BY t.id, t.name, t.github_slug, COALESCE(s.primary_model, 'unknown')
+        m.model,
+        SUM(m.cost_usd)                               AS model_cost,
+        ARRAY_AGG(DISTINCT m.user_id::text)           AS user_ids
+      FROM ${modelUsageSql(ORG_SESSIONS, since)} m
+      LEFT JOIN team_members tm ON tm.user_id = m.user_id AND tm.left_at IS NULL
+      LEFT JOIN teams t ON t.id = tm.team_id
+      GROUP BY t.id, t.name, t.github_slug, m.model
     ),
     team_total AS (
       SELECT
@@ -2657,25 +3053,31 @@ export async function getTeamModelGovernance(
       tt.team_slug,
       tm.model          AS top_model,
       tm.model_cost     AS top_model_cost,
-      tt.total_cost
+      tt.total_cost,
+      (SELECT ARRAY_AGG(DISTINCT id) FROM team_model x, UNNEST(x.user_ids) id
+       WHERE x.team_id = tt.team_id) AS user_ids
     FROM team_total tt
     JOIN top_model tm ON tm.team_id = tt.team_id
     ORDER BY tt.total_cost DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((r) => {
-    const totalCostUsd = Number(r.total_cost ?? 0);
-    const topModelCostUsd = Number(r.top_model_cost ?? 0);
-    return {
-      modelCostPct: totalCostUsd > 0 ? (topModelCostUsd / totalCostUsd) * 100 : 0,
-      teamName: r.team_name,
-      teamSlug: r.team_slug,
-      topModel: r.top_model,
-      topModelCostUsd,
-      totalCostUsd,
-    };
-  });
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => {
+      const totalCostUsd = Number(r.total_cost ?? 0);
+      const topModelCostUsd = Number(r.top_model_cost ?? 0);
+      return {
+        modelCostPct: totalCostUsd > 0 ? (topModelCostUsd / totalCostUsd) * 100 : 0,
+        teamName: r.team_name ?? '',
+        teamSlug: r.team_slug ?? '',
+        topModel: r.top_model,
+        topModelCostUsd,
+        totalCostUsd,
+      };
+    },
+    { ...TEAMS, limit },
+  );
 }
 
 export type SubagentStatRow = {
@@ -2692,10 +3094,13 @@ export type SubagentStatRow = {
   subagentType: string | null;
 };
 
-export async function getOrgSubagentStats(since: Date): Promise<SubagentStatRow[]> {
+export async function getOrgSubagentStats(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<SubagentStatRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
-    return [];
+    return held([]);
   }
 
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
@@ -2707,12 +3112,14 @@ export async function getOrgSubagentStats(since: Date): Promise<SubagentStatRow[
       downstream_cost_usd: string | null;
       spawn_count: bigint;
       subagent_type: string | null;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
       subagent_type,
       COUNT(*)                        AS spawn_count,
       COUNT(DISTINCT user_id)         AS distinct_users,
+      ARRAY_AGG(DISTINCT user_id::text) AS user_ids,
       AVG(tool_duration_ms)           AS avg_duration_ms,
       -- P14-004. SUM(cost_usd) used to sit here and was a fiction: a spawn
       -- event carries no tokens, so it is priced at nothing. These two are the
@@ -2733,14 +3140,19 @@ export async function getOrgSubagentStats(since: Date): Promise<SubagentStatRow[
     ORDER BY spawn_count DESC
   `);
 
-  return rows.map((r) => ({
-    attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
-    avgDurationMs: r.avg_duration_ms !== null ? Math.round(Number(r.avg_duration_ms)) : null,
-    distinctUsers: Number(r.distinct_users),
-    downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
-    spawnCount: Number(r.spawn_count),
-    subagentType: r.subagent_type,
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      attributedCostUsd: r.attributed_cost_usd != null ? Number(r.attributed_cost_usd) : null,
+      avgDurationMs: r.avg_duration_ms !== null ? Math.round(Number(r.avg_duration_ms)) : null,
+      distinctUsers: Number(r.distinct_users),
+      downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
+      spawnCount: Number(r.spawn_count),
+      subagentType: r.subagent_type,
+    }),
+    { name: (r) => r.subagent_type ?? 'unknown' },
+  );
 }
 
 // ── Review & CI health (from pr_reviews / pr_check_runs webhooks) ─────────────
@@ -2780,7 +3192,7 @@ export async function getOrgReviewHealth(since: Date): Promise<ReviewHealth> {
     )
     SELECT
       COUNT(*)                                          AS reviewed_prs,
-      COALESCE(SUM(fr.review_count), 0)                 AS total_reviews,
+      COALESCE(SUM(fr.review_count), 0)::bigint                 AS total_reviews,
       AVG(fr.review_count)                              AS avg_reviews_per_pr,
       PERCENTILE_CONT(0.5) WITHIN GROUP (
         ORDER BY EXTRACT(EPOCH FROM (fr.first_review_at - pr.opened_at)) / 3600.0

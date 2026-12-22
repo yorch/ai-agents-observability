@@ -56,8 +56,8 @@ export async function getUnpricedModels(): Promise<UnpricedModel[]> {
       agent_type,
       model,
       COUNT(*)                              AS events,
-      COALESCE(SUM(input_tokens), 0)        AS input_tokens,
-      COALESCE(SUM(output_tokens), 0)       AS output_tokens,
+      COALESCE(SUM(input_tokens), 0)::bigint        AS input_tokens,
+      COALESCE(SUM(output_tokens), 0)::bigint       AS output_tokens,
       MIN(ts)                               AS first_seen,
       MAX(ts)                               AS last_seen
     -- run-kind-exempt: fleet inventory. A model only CI ever runs is missing from

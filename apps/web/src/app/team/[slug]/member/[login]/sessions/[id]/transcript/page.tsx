@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
@@ -5,11 +6,25 @@ import { ArrowLeftIcon } from '@/components/icons';
 import { TranscriptPanel } from '@/components/me/TranscriptPanel';
 import { EmptyState } from '@/components/ui';
 import { fmtDateTime } from '@/lib/fmt';
-import { getTeamRole, isLeadOrAbove, requireTeamLead } from '@/lib/roles';
+import { paramPart, sessionRef, teamTitle } from '@/lib/page-title';
+import { getPrisma } from '@/lib/prisma';
+import { getTeamRole, hasActiveGrant, isLeadOrAbove, requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getSession } from '@/lib/sessions-queries';
 import { teamApiHref, teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; login: string; id: string }>;
+}) {
+  return teamTitle(
+    params,
+    `Transcript ${await sessionRef(params)}`,
+    await paramPart(params, 'login'),
+  );
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -40,7 +55,13 @@ export default async function TeamMemberTranscriptPage({
     notFound();
   }
 
+  const label = personLabel(member);
   if (!member.canViewTranscripts) {
+    // The owner shared this one session, or an admin approved access: that page honours it.
+    const target = { targetSessionId: id, targetUserId: member.userId };
+    if (await hasActiveGrant(getPrisma(), { granteeId: user.id, ...target })) {
+      redirect(`/org/sessions/${id}/transcript`);
+    }
     return (
       <div className="space-y-6">
         <div className="flex items-center gap-3">
@@ -51,7 +72,10 @@ export default async function TeamMemberTranscriptPage({
             <ArrowLeftIcon /> Session
           </Link>
         </div>
-        <EmptyState>This member has not shared transcripts with the team.</EmptyState>
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-text">Transcript</h1>
+        <EmptyState title={`${label} does not share transcripts with the team`}>
+          Ask them to share this session with you: they open it and choose Share.
+        </EmptyState>
       </div>
     );
   }
@@ -66,7 +90,7 @@ export default async function TeamMemberTranscriptPage({
       hasTranscript={Boolean(session.transcriptS3Key)}
       labels={{
         assistant: agentDisplayName(session.agentType),
-        user: member.displayName ?? `@${login}`,
+        user: label,
       }}
       sessionId={id}
       subtitle={`${session.repoName ?? 'Unknown repo'} · ${fmtDateTime(session.startedAt)} UTC`}

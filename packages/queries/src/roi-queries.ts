@@ -1,27 +1,45 @@
 import { Prisma } from '@ai-agents-observability/db';
 
 import { getPrisma } from './db';
+import { prPeopleSql } from './pr-people';
+import {
+  groupIsShown,
+  groupItems,
+  type Held,
+  held,
+  hideNested,
+  holdBack,
+  shownRows,
+} from './small-groups';
 
 // Outcome-based ROI queries (org scope). These complement org-queries' delivery
 // stats (throughput, cycle time, cost-per-PR) by joining agent SPEND to delivery
 // OUTCOMES: spend tied up in reverted work, the cost gap between clean-CI and
 // CI-failed merges, cost allocation by Jira initiative, and per-repo ROI quality.
 //
-// All grains are PR-level (one row per pull request, cost from its pr_rollup), so
-// no double-counting. Like the delivery queries, these are NOT visibility-policy
-// filtered: a PR is an org artifact, and its rollup cost is already an aggregate.
+// PR-level numbers have one row per pull request, cost from its pr_rollup, so no
+// double-counting. Like the delivery queries they are NOT visibility-policy filtered: a PR
+// is an org artifact, so its total cost and the counts of PRs are shown to every org reader.
+// A part of that cost (a repo, a CI outcome, reverted work) can be one developer's, so it
+// follows the small-group rule over the people who worked on the PRs, and so does spend per
+// Jira ticket (`getJiraSpend`).
 
 export type OrgRoiSummary = {
   ciCleanMergeRate: number; // merged PRs with no CI failures / merged PRs
   costPerMergedPr: number;
   mergedPrs: number;
   revertedPrs: number;
-  revertedSpendShare: number; // reverted spend / total spend
-  revertedSpendUsd: number;
+  /** Reverted spend / total spend. Null: hidden, as `revertedSpendUsd`. */
+  revertedSpendShare: number | null;
+  /** Null: hidden, because one or two developers worked on the reverted PRs. */
+  revertedSpendUsd: number | null;
   totalSpendUsd: number;
 };
 
-export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
+export async function getOrgRoiSummary(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<OrgRoiSummary> {
   const rows = await getPrisma().$queryRaw<
     {
       ci_failed_merged_prs: bigint;
@@ -30,6 +48,7 @@ export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
       merged_spend: number | null;
       reverted_prs: bigint;
       reverted_spend: number | null;
+      reverted_user_ids: string[] | null;
       total_spend: number | null;
     }[]
   >(Prisma.sql`
@@ -39,6 +58,7 @@ export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
       COALESCE(SUM(prr.total_cost_usd) FILTER (WHERE pr.state = 'MERGED'), 0)       AS merged_spend,
       COUNT(pr.github_id) FILTER (WHERE pr.reverted_at IS NOT NULL)                 AS reverted_prs,
       COALESCE(SUM(prr.total_cost_usd) FILTER (WHERE pr.reverted_at IS NOT NULL), 0) AS reverted_spend,
+      ${prPeopleSql(Prisma.sql`pr.reverted_at IS NOT NULL`)}                      AS reverted_user_ids,
       COUNT(pr.github_id) FILTER (
         WHERE pr.state = 'MERGED' AND COALESCE(prr.check_failures_count, 0) = 0
       )                                                                             AS clean_merged_prs,
@@ -56,23 +76,27 @@ export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
   const mergedSpend = Number(r?.merged_spend ?? 0);
   const merged = Number(r?.merged_prs ?? 0);
   const cleanMerged = Number(r?.clean_merged_prs ?? 0);
-  const revertedSpend = Number(r?.reverted_spend ?? 0);
+  const revertedSpend = groupIsShown(r?.reverted_user_ids?.length ?? 0, canViewIndividuals)
+    ? Number(r?.reverted_spend ?? 0)
+    : null;
 
   return {
     ciCleanMergeRate: merged > 0 ? cleanMerged / merged : 0,
     costPerMergedPr: merged > 0 ? mergedSpend / merged : 0,
     mergedPrs: merged,
     revertedPrs: Number(r?.reverted_prs ?? 0),
-    revertedSpendShare: totalSpend > 0 ? revertedSpend / totalSpend : 0,
+    revertedSpendShare:
+      revertedSpend === null ? null : totalSpend > 0 ? revertedSpend / totalSpend : 0,
     revertedSpendUsd: revertedSpend,
     totalSpendUsd: totalSpend,
   };
 }
 
 export type CiCostCorrelation = {
-  cleanAvgCost: number;
+  /** Null: hidden. If one side is about one or two developers, both are hidden. */
+  cleanAvgCost: number | null;
   cleanCount: number;
-  failedAvgCost: number;
+  failedAvgCost: number | null;
   failedCount: number;
 };
 
@@ -84,68 +108,60 @@ export type CiCostCorrelation = {
 // window of PRs) and counted with COUNT(total_cost_usd) — not COUNT(*) — so the "N
 // PRs" label and the AVG cover the same costed population (PRs whose rollup has a
 // non-null cost). PRs without a cost rollup contribute to neither.
-export async function getCiCostCorrelation(since: Date): Promise<CiCostCorrelation> {
+export async function getCiCostCorrelation(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<CiCostCorrelation> {
   const rows = await getPrisma().$queryRaw<
-    {
-      clean_avg_cost: number | null;
-      clean_count: bigint;
-      failed_avg_cost: number | null;
-      failed_count: bigint;
-    }[]
+    { avg_cost: number; clean: boolean; count: bigint; user_ids: string[] | null }[]
   >(Prisma.sql`
     SELECT
-      COUNT(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) = 0)
-                                                                          AS clean_count,
-      AVG(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) = 0)
-                                                                          AS clean_avg_cost,
-      COUNT(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) > 0)
-                                                                          AS failed_count,
-      AVG(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) > 0)
-                                                                          AS failed_avg_cost
+      COALESCE(prr.check_failures_count, 0) = 0 AS clean,
+      COUNT(*)                                  AS count,
+      AVG(prr.total_cost_usd)                   AS avg_cost,
+      ${prPeopleSql()}                          AS user_ids
     FROM pull_requests pr
-    LEFT JOIN pr_rollups prr
+    JOIN pr_rollups prr
       ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
-    WHERE pr.state = 'MERGED' AND pr.opened_at >= ${since}
+    WHERE pr.state = 'MERGED' AND pr.opened_at >= ${since} AND prr.total_cost_usd IS NOT NULL
+    GROUP BY 1
   `);
 
-  const r = rows[0];
+  const shown = shownRows(holdBack(rows, canViewIndividuals, (r) => r));
+  const side = (clean: boolean) => {
+    const row = rows.find((r) => r.clean === clean);
+    return {
+      avg: !row ? 0 : shown.includes(row) ? Number(row.avg_cost) : null,
+      count: Number(row?.count ?? 0),
+    };
+  };
+  const [clean, failed] = [side(true), side(false)];
   return {
-    cleanAvgCost: Number(r?.clean_avg_cost ?? 0),
-    cleanCount: Number(r?.clean_count ?? 0),
-    failedAvgCost: Number(r?.failed_avg_cost ?? 0),
-    failedCount: Number(r?.failed_count ?? 0),
+    cleanAvgCost: clean.avg,
+    cleanCount: clean.count,
+    failedAvgCost: failed.avg,
+    failedCount: failed.count,
   };
 }
 
-// Per-ticket session spend for the window — a single definition shared by the
-// ticket, epic, and project rollups so the dashboards can't disagree on what
-// "session spend" means. Scoped like every other org aggregate: a ticket is usually
-// one person's work, so without the visibility filter a row would show an opted-out
-// developer's session count and spend.
-function sessionSpendByKeySql(since: Date): Prisma.Sql {
-  return Prisma.sql`
-    SELECT
-      s.jira_key                          AS jira_key,
-      COUNT(*)                            AS session_count,
-      COALESCE(SUM(s.total_cost_usd), 0)  AS session_cost
-    FROM interactive_sessions s
-    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    WHERE s.started_at >= ${since} AND s.jira_key IS NOT NULL
-      AND COALESCE(vp.share_metadata_with_org, true) = true
-    GROUP BY s.jira_key
-  `;
-}
-
-// Per-ticket merged-PR count for the window — shared by the epic and project rollups.
-function mergedPrsByKeySql(since: Date): Prisma.Sql {
-  return Prisma.sql`
-    SELECT pr.jira_key AS jira_key, COUNT(*) AS merged_prs
-    FROM pull_requests pr
-    WHERE pr.opened_at >= ${since} AND pr.jira_key IS NOT NULL AND pr.state = 'MERGED'
-    GROUP BY pr.jira_key
-  `;
-}
+type TicketRow = {
+  business_value: number | null;
+  epic_key: string | null;
+  epic_summary: string | null;
+  issue_type: string | null;
+  jira_key: string;
+  merged_prs: bigint | null;
+  pr_cost: number | null;
+  pr_count: bigint | null;
+  pr_user_count: bigint | null;
+  project_name: string | null;
+  session_cost: number | null;
+  session_count: bigint | null;
+  status: string | null;
+  story_points: number | null;
+  summary: string | null;
+  user_ids: string[] | null;
+};
 
 export type JiraSpendRow = {
   issueType: string | null;
@@ -159,24 +175,86 @@ export type JiraSpendRow = {
   totalCostUsd: number;
 };
 
-// Cost allocation by Jira ticket. Two spend grains per key: PR-rollup spend
-// (P5-004, key from the PR branch/title) and direct session spend (key from the
-// session's git branch) — the session grain also counts work that never reached
-// a PR. Issue metadata comes from jira_issues when the sync-jira job has run.
-export async function getSpendByJiraKey(since: Date, limit = 15): Promise<JiraSpendRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    {
-      issue_type: string | null;
-      jira_key: string;
-      merged_prs: bigint | null;
-      pr_count: bigint | null;
-      pr_cost: number | null;
-      session_cost: number | null;
-      session_count: bigint | null;
-      status: string | null;
-      summary: string | null;
-    }[]
-  >(Prisma.sql`
+export type EpicSpendRow = {
+  epicKey: string;
+  epicSummary: string | null;
+  mergedPrs: number;
+  sessionCostUsd: number;
+  ticketCount: number;
+};
+
+export type ProjectSpendRow = {
+  mergedPrs: number;
+  projectKey: string;
+  projectName: string | null;
+  sessionCostUsd: number;
+  ticketCount: number;
+};
+
+export type IssueTypeSpendRow = {
+  issueType: string;
+  sessionCostUsd: number;
+  ticketCount: number;
+};
+
+// Cost-per-story-point — the one ROI denominator that isn't LOC-vanity. Only tickets
+// that carry BOTH an estimate and agent spend in the window count, so an unestimated
+// backlog or an unrun sync-jira job yields a null rate rather than a misleading one.
+export type StoryPointEconomics = {
+  costPerPoint: number | null;
+  sessionCostUsd: number;
+  ticketCount: number;
+  totalStoryPoints: number;
+};
+
+// Real per-issue value (JIRA_VALUE_FIELD) of the tickets that also had agent spend. All
+// zero when the sync has no values: the ROI page then uses the flat story-point proxy.
+export type BusinessValueEconomics = {
+  sessionCostUsd: number;
+  ticketCount: number;
+  totalValueUsd: number;
+};
+
+export type JiraSpend = {
+  /** Null when it is about fewer than three developers and the reader sees totals only. */
+  businessValue: BusinessValueEconomics | null;
+  epics: Held<EpicSpendRow>;
+  issueTypes: Held<IssueTypeSpendRow>;
+  projects: Held<ProjectSpendRow>;
+  /** Null under the same rule as `businessValue`. */
+  storyPoints: StoryPointEconomics | null;
+  tickets: Held<JiraSpendRow>;
+};
+
+const UNCLASSIFIED = 'Unclassified';
+
+/** A ticket key names the work of one person, so hidden ones are counted, not named. */
+const countOnly = (hidden: Set<unknown>) =>
+  hidden.size > 0 ? { count: hidden.size, names: [] } : undefined;
+
+/**
+ * Agent spend by Jira ticket, and the same tickets added up by project, epic, issue type,
+ * estimate and value. One read for all of them: they are shown side by side, so they must
+ * agree, and what may be hidden in one depends on what the others show (`hideNested`).
+ *
+ * Two spend grains per ticket: PR-rollup spend (key from the PR branch/title) and direct
+ * session spend (key from the session's branch), which also counts work that never reached
+ * a PR. The groupings add up session spend. Session spend leaves out people who do not
+ * share with the org, like every other org aggregate.
+ *
+ * A ticket is often one person's work, so a reader who may not see individuals gets it only
+ * when at least `MIN_GROUP_USERS` developers are behind its sessions, and behind its PR
+ * spend. A ticket with PRs and no spend is about nobody's spend, and shown.
+ *
+ * The project is the prefix of the key (PLAT-123 → PLAT), so it works before sync-jira has
+ * run; names, epics, types, estimates and values come from jira_issues.
+ */
+export async function getJiraSpend(
+  since: Date,
+  canViewIndividuals: boolean,
+  { groupLimit = 10, ticketLimit = 15 }: { groupLimit?: number; ticketLimit?: number } = {},
+): Promise<JiraSpend> {
+  const rows = await getPrisma().$queryRaw<TicketRow[]>(Prisma.sql`
     WITH pr_spend AS (
       SELECT
         pr.jira_key                                              AS jira_key,
@@ -189,238 +267,155 @@ export async function getSpendByJiraKey(since: Date, limit = 15): Promise<JiraSp
       WHERE pr.opened_at >= ${since} AND pr.jira_key IS NOT NULL
       GROUP BY pr.jira_key
     ),
-    session_spend AS (${sessionSpendByKeySql(since)})
+    pr_people AS (
+      SELECT pr.jira_key AS jira_key, COUNT(DISTINCT c.user_id) AS pr_user_count
+      FROM pull_requests pr
+      JOIN pr_rollups prr ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
+      CROSS JOIN LATERAL unnest(prr.contributing_user_ids) AS c(user_id)
+      WHERE pr.opened_at >= ${since} AND pr.jira_key IS NOT NULL
+      GROUP BY pr.jira_key
+    ),
+    session_spend AS (
+      SELECT
+        s.jira_key                            AS jira_key,
+        COUNT(*)                              AS session_count,
+        COALESCE(SUM(s.total_cost_usd), 0)    AS session_cost,
+        ARRAY_AGG(DISTINCT s.user_id::text)   AS user_ids
+      FROM interactive_sessions s
+      JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
+      LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+      WHERE s.started_at >= ${since} AND s.jira_key IS NOT NULL
+        AND COALESCE(vp.share_metadata_with_org, true) = true
+      GROUP BY s.jira_key
+    )
     SELECT
       COALESCE(p.jira_key, ss.jira_key) AS jira_key,
-      ji.summary                        AS summary,
-      ji.status                         AS status,
-      ji.issue_type                     AS issue_type,
-      p.pr_count                        AS pr_count,
-      p.merged_prs                      AS merged_prs,
-      p.pr_cost                         AS pr_cost,
-      ss.session_count                  AS session_count,
-      ss.session_cost                   AS session_cost
+      ji.summary, ji.status, ji.issue_type, ji.epic_key, ji.project_name,
+      ji.story_points, ji.business_value,
+      epic.summary                      AS epic_summary,
+      p.pr_count, p.merged_prs, p.pr_cost, pp.pr_user_count,
+      ss.session_count, ss.session_cost, ss.user_ids
     FROM pr_spend p
     FULL OUTER JOIN session_spend ss ON ss.jira_key = p.jira_key
+    LEFT JOIN pr_people pp ON pp.jira_key = p.jira_key
     LEFT JOIN jira_issues ji ON ji.key = COALESCE(p.jira_key, ss.jira_key)
-    ORDER BY GREATEST(COALESCE(p.pr_cost, 0), COALESCE(ss.session_cost, 0)) DESC
-    LIMIT ${limit}
-  `);
-
-  return rows.map((r) => ({
-    issueType: r.issue_type,
-    jiraKey: r.jira_key,
-    mergedPrs: Number(r.merged_prs ?? 0),
-    prCount: Number(r.pr_count ?? 0),
-    sessionCostUsd: Number(r.session_cost ?? 0),
-    sessionCount: Number(r.session_count ?? 0),
-    status: r.status,
-    summary: r.summary,
-    totalCostUsd: Number(r.pr_cost ?? 0),
-  }));
-}
-
-export type EpicSpendRow = {
-  epicKey: string;
-  epicSummary: string | null;
-  mergedPrs: number;
-  sessionCostUsd: number;
-  ticketCount: number;
-};
-
-// Feature-level cost attribution: ticket spend rolled up to the Jira epic. Only
-// possible once sync-jira has resolved issues (epic_key comes from jira_issues),
-// so an empty result with configured Jira usually means the job hasn't run yet.
-// Tickets join via LEFT JOINs on BOTH grains — a ticket whose sessions predate
-// the window but whose merged PRs are inside it still counts toward the epic.
-export async function getSpendByEpic(since: Date, limit = 10): Promise<EpicSpendRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    {
-      epic_key: string;
-      epic_summary: string | null;
-      merged_prs: bigint | null;
-      session_cost: number | null;
-      ticket_count: bigint;
-    }[]
-  >(Prisma.sql`
-    WITH ticket AS (${sessionSpendByKeySql(since)}),
-    merged AS (${mergedPrsByKeySql(since)})
-    SELECT
-      ji.epic_key                          AS epic_key,
-      epic.summary                         AS epic_summary,
-      COUNT(DISTINCT ji.key)               AS ticket_count,
-      COALESCE(SUM(t.session_cost), 0)     AS session_cost,
-      COALESCE(SUM(m.merged_prs), 0)       AS merged_prs
-    FROM jira_issues ji
-    LEFT JOIN ticket t ON t.jira_key = ji.key
-    LEFT JOIN merged m ON m.jira_key = ji.key
     LEFT JOIN jira_issues epic ON epic.key = ji.epic_key
-    WHERE ji.epic_key IS NOT NULL
-      AND (t.jira_key IS NOT NULL OR m.jira_key IS NOT NULL)
-    GROUP BY ji.epic_key, epic.summary
-    ORDER BY session_cost DESC
-    LIMIT ${limit}
+    ORDER BY GREATEST(COALESCE(p.pr_cost, 0), COALESCE(ss.session_cost, 0)) DESC, jira_key
   `);
 
-  return rows.map((r) => ({
+  const tickets = rows.map((r) => ({
+    businessValue: Number(r.business_value ?? 0),
     epicKey: r.epic_key,
     epicSummary: r.epic_summary,
-    mergedPrs: Number(r.merged_prs ?? 0),
-    sessionCostUsd: Number(r.session_cost ?? 0),
-    ticketCount: Number(r.ticket_count),
-  }));
-}
-
-export type StoryPointEconomics = {
-  costPerPoint: number | null;
-  sessionCostUsd: number;
-  ticketCount: number;
-  totalStoryPoints: number;
-};
-
-// Cost-per-story-point — the one ROI denominator that isn't LOC-vanity. Joins
-// agent session spend (by jira_key) to jira_issues.story_points. Only tickets
-// that carry BOTH a story-point estimate and agent spend in the window count, so
-// an unestimated backlog or an unrun sync-jira job simply yields a null rate
-// rather than a misleading one. story_points is summed once per ticket (the
-// ticket CTE is already grouped by key) to avoid fan-out double-counting.
-export async function getStoryPointEconomics(since: Date): Promise<StoryPointEconomics> {
-  const rows = await getPrisma().$queryRaw<
-    { session_cost: number | null; story_points: number | null; ticket_count: bigint }[]
-  >(Prisma.sql`
-    WITH ticket AS (${sessionSpendByKeySql(since)})
-    SELECT
-      COUNT(DISTINCT ji.key)                   AS ticket_count,
-      COALESCE(SUM(ji.story_points), 0)        AS story_points,
-      COALESCE(SUM(t.session_cost), 0)         AS session_cost
-    FROM ticket t
-    JOIN jira_issues ji ON ji.key = t.jira_key
-    WHERE ji.story_points IS NOT NULL AND ji.story_points > 0
-  `);
-  const r = rows[0];
-  const points = Number(r?.story_points ?? 0);
-  const cost = Number(r?.session_cost ?? 0);
-  return {
-    costPerPoint: points > 0 ? cost / points : null,
-    sessionCostUsd: cost,
-    ticketCount: Number(r?.ticket_count ?? 0),
-    totalStoryPoints: points,
-  };
-}
-
-export type BusinessValueEconomics = {
-  sessionCostUsd: number; // agent spend on tickets that carry a real value
-  ticketCount: number; // tickets with both a value and spend
-  totalValueUsd: number; // sum of jira_issues.business_value
-};
-
-// True external business-value join: sums the per-issue value synced from Jira
-// (jira_issues.business_value) for tickets that also had agent spend in the
-// window. Returns zeros when the JIRA_VALUE_FIELD sync hasn't populated any
-// values — the ROI page then falls back to the flat story-point proxy.
-// Intentionally parallel to getStoryPointEconomics (same ticket-CTE + join
-// shape, different summed column); left as two functions rather than merged
-// because parameterizing the column name would need Prisma.raw injection.
-export async function getBusinessValueEconomics(since: Date): Promise<BusinessValueEconomics> {
-  const rows = await getPrisma().$queryRaw<
-    { session_cost: number | null; ticket_count: bigint; total_value: number | null }[]
-  >(Prisma.sql`
-    WITH ticket AS (${sessionSpendByKeySql(since)})
-    SELECT
-      COUNT(DISTINCT ji.key)               AS ticket_count,
-      COALESCE(SUM(ji.business_value), 0)  AS total_value,
-      COALESCE(SUM(t.session_cost), 0)     AS session_cost
-    FROM ticket t
-    JOIN jira_issues ji ON ji.key = t.jira_key
-    WHERE ji.business_value IS NOT NULL AND ji.business_value > 0
-  `);
-  const r = rows[0];
-  return {
-    sessionCostUsd: Number(r?.session_cost ?? 0),
-    ticketCount: Number(r?.ticket_count ?? 0),
-    totalValueUsd: Number(r?.total_value ?? 0),
-  };
-}
-
-export type ProjectSpendRow = {
-  mergedPrs: number;
-  projectKey: string;
-  projectName: string | null;
-  sessionCostUsd: number;
-  ticketCount: number;
-};
-
-// Cost allocation by Jira project — the budget/business-unit grain between
-// ticket and epic. The project key is derived from the issue-key prefix
-// (PLAT-123 → PLAT), so this works before sync-jira has ever run; the display
-// name joins in from jira_issues once issues are synced.
-export async function getSpendByProject(since: Date, limit = 10): Promise<ProjectSpendRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    {
-      merged_prs: bigint | null;
-      project_key: string;
-      project_name: string | null;
-      session_cost: number | null;
-      ticket_count: bigint;
-    }[]
-  >(Prisma.sql`
-    WITH ticket AS (${sessionSpendByKeySql(since)}),
-    merged AS (${mergedPrsByKeySql(since)})
-    SELECT
-      split_part(COALESCE(t.jira_key, m.jira_key), '-', 1)  AS project_key,
-      MAX(ji.project_name)                                  AS project_name,
-      COUNT(DISTINCT COALESCE(t.jira_key, m.jira_key))      AS ticket_count,
-      COALESCE(SUM(t.session_cost), 0)                      AS session_cost,
-      COALESCE(SUM(m.merged_prs), 0)                        AS merged_prs
-    FROM ticket t
-    FULL OUTER JOIN merged m ON m.jira_key = t.jira_key
-    LEFT JOIN jira_issues ji ON ji.key = COALESCE(t.jira_key, m.jira_key)
-    GROUP BY split_part(COALESCE(t.jira_key, m.jira_key), '-', 1)
-    ORDER BY session_cost DESC
-    LIMIT ${limit}
-  `);
-
-  return rows.map((r) => ({
-    mergedPrs: Number(r.merged_prs ?? 0),
-    projectKey: r.project_key,
+    hasSessions: Number(r.session_count ?? 0) > 0,
+    projectKey: r.jira_key.split('-', 1)[0] ?? r.jira_key,
     projectName: r.project_name,
-    sessionCostUsd: Number(r.session_cost ?? 0),
-    ticketCount: Number(r.ticket_count),
+    prUsers: Number(r.pr_user_count ?? 0),
+    row: {
+      issueType: r.issue_type,
+      jiraKey: r.jira_key,
+      mergedPrs: Number(r.merged_prs ?? 0),
+      prCount: Number(r.pr_count ?? 0),
+      sessionCostUsd: Number(r.session_cost ?? 0),
+      sessionCount: Number(r.session_count ?? 0),
+      status: r.status,
+      summary: r.summary,
+      totalCostUsd: Number(r.pr_cost ?? 0),
+    } satisfies JiraSpendRow,
+    storyPoints: Number(r.story_points ?? 0),
+    user_ids: r.user_ids ?? [],
   }));
-}
+  type Ticket = (typeof tickets)[number];
 
-export type IssueTypeSpendRow = {
-  issueType: string;
-  sessionCostUsd: number;
-  ticketCount: number;
-};
+  // A ticket without a session or a merged PR is in no group.
+  const grouped = (t: Ticket) => t.hasSessions || t.row.mergedPrs > 0;
+  const byProject = (t: Ticket) => (grouped(t) ? t.projectKey : null);
+  const byEpic = (t: Ticket) => (grouped(t) ? t.epicKey : null);
+  const byType = (t: Ticket) => (t.hasSessions ? (t.row.issueType ?? UNCLASSIFIED) : null);
+  const estimated = (t: Ticket) => (t.hasSessions && t.storyPoints > 0 ? 'yes' : null);
+  const valued = (t: Ticket) => (t.hasSessions && t.businessValue > 0 ? 'yes' : null);
+  const tables = [byProject, byEpic, byType, estimated, valued];
+  const hidden = canViewIndividuals
+    ? { groups: tables.map(() => new Set<string>()), items: new Set<Ticket>() }
+    : hideNested(tickets, tables, (t) => !groupIsShown(t.prUsers, false));
 
-// Rework signal: how much agent spend goes into Bug-type tickets vs
-// feature/task work. This is spend ON bug tickets (honest and directly
-// measurable), NOT defect attribution ("this PR caused that bug") — the
-// latter needs fix-version/issue-link data we don't collect. Classification
-// comes from jira_issues.issue_type, so tickets the sync hasn't resolved
-// group under 'Unclassified'.
-export async function getSpendByIssueType(since: Date): Promise<IssueTypeSpendRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    { issue_type: string; session_cost: number | null; ticket_count: bigint }[]
-  >(Prisma.sql`
-    WITH ticket AS (${sessionSpendByKeySql(since)})
-    SELECT
-      COALESCE(ji.issue_type, 'Unclassified')  AS issue_type,
-      COUNT(DISTINCT t.jira_key)               AS ticket_count,
-      COALESCE(SUM(t.session_cost), 0)         AS session_cost
-    FROM ticket t
-    LEFT JOIN jira_issues ji ON ji.key = t.jira_key
-    GROUP BY COALESCE(ji.issue_type, 'Unclassified')
-    ORDER BY session_cost DESC
-  `);
+  const spendOf = (list: Ticket[]) => list.reduce((sum, t) => sum + t.row.sessionCostUsd, 0);
+  /** One table: the groups on show, largest spend first, and how many are not. */
+  const table = <R extends { sessionCostUsd: number }>(
+    index: number,
+    toRow: (key: string, list: Ticket[]) => R,
+    limit = Number.POSITIVE_INFINITY,
+  ): Held<R> => {
+    const groups = groupItems(tickets, tables[index] ?? (() => null));
+    const hiddenKeys = hidden.groups[index] ?? new Set<string>();
+    const out = [...groups]
+      .filter(([key]) => !hiddenKeys.has(key))
+      .map(([key, list]) => toRow(key, list))
+      .sort((a, b) => b.sessionCostUsd - a.sessionCostUsd)
+      .slice(0, limit);
+    return held(out, countOnly(hiddenKeys));
+  };
+  const mergedOf = (list: Ticket[]) => list.reduce((sum, t) => sum + t.row.mergedPrs, 0);
+  const sumOf = (index: number, value: (t: Ticket) => number) => {
+    const list = tickets.filter((t) => tables[index]?.(t) === 'yes');
+    return hidden.groups[index]?.has('yes')
+      ? null
+      : {
+          sessionCostUsd: spendOf(list),
+          ticketCount: list.length,
+          total: list.reduce((sum, t) => sum + value(t), 0),
+        };
+  };
 
-  return rows.map((r) => ({
-    issueType: r.issue_type,
-    sessionCostUsd: Number(r.session_cost ?? 0),
-    ticketCount: Number(r.ticket_count),
-  }));
+  const ticketRows = tickets
+    .filter((t) => !hidden.items.has(t))
+    .slice(0, ticketLimit)
+    .map((t) => t.row);
+  const points = sumOf(3, (t) => t.storyPoints);
+  const value = sumOf(4, (t) => t.businessValue);
+  return {
+    businessValue: value && {
+      sessionCostUsd: value.sessionCostUsd,
+      ticketCount: value.ticketCount,
+      totalValueUsd: value.total,
+    },
+    epics: table(
+      1,
+      (epicKey, list) => ({
+        epicKey,
+        epicSummary: list[0]?.epicSummary ?? null,
+        mergedPrs: mergedOf(list),
+        sessionCostUsd: spendOf(list),
+        ticketCount: list.length,
+      }),
+      groupLimit,
+    ),
+    // Spend ON bug tickets, a rework signal. NOT defect attribution ("this PR caused that
+    // bug"), which needs links we do not collect.
+    issueTypes: table(2, (issueType, list) => ({
+      issueType,
+      sessionCostUsd: spendOf(list),
+      ticketCount: list.length,
+    })),
+    projects: table(
+      0,
+      (projectKey, list) => ({
+        mergedPrs: mergedOf(list),
+        projectKey,
+        projectName: list.find((t) => t.projectName)?.projectName ?? null,
+        sessionCostUsd: spendOf(list),
+        ticketCount: list.length,
+      }),
+      groupLimit,
+    ),
+    storyPoints: points && {
+      costPerPoint: points.total > 0 ? points.sessionCostUsd / points.total : null,
+      sessionCostUsd: points.sessionCostUsd,
+      ticketCount: points.ticketCount,
+      totalStoryPoints: points.total,
+    },
+    tickets: held(ticketRows, countOnly(hidden.items)),
+  };
 }
 
 // Issue-type names that count as defect work for the bug-share stat — shared
@@ -465,7 +460,13 @@ export type RepoRoiRow = {
 // Per-repo ROI quality: cost per merged PR alongside the outcome signals delivery's
 // top-repo table omits (revert rate, CI-clean rate). Ordered by spend so the
 // highest-investment repos surface first.
-export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[]> {
+//
+// Part of the total PR cost next to it, so a repo with one or two contributors is hidden.
+export async function getRoiByRepo(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 10,
+): Promise<Held<RepoRoiRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       clean_merged_prs: bigint;
@@ -474,9 +475,11 @@ export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[
       repo_name: string;
       repo_owner: string;
       reverted_prs: bigint;
+      user_ids: string[] | null;
     }[]
   >(Prisma.sql`
     SELECT
+      ${prPeopleSql(Prisma.sql`pr.state = 'MERGED'`)}                               AS user_ids,
       r.github_owner                                                                 AS repo_owner,
       r.github_name                                                                  AS repo_name,
       COUNT(pr.github_id) FILTER (WHERE pr.state = 'MERGED')                          AS merged_prs,
@@ -493,10 +496,9 @@ export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[
     GROUP BY r.id, r.github_owner, r.github_name
     HAVING COUNT(pr.github_id) FILTER (WHERE pr.state = 'MERGED') > 0
     ORDER BY merged_spend DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((row) => {
+  const toRow = (row: (typeof rows)[number]): RepoRoiRow => {
     const merged = Number(row.merged_prs);
     const mergedSpend = Number(row.merged_spend ?? 0);
     const clean = Number(row.clean_merged_prs);
@@ -509,5 +511,9 @@ export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[
       repoOwner: row.repo_owner,
       revertRate: merged > 0 ? Number(row.reverted_prs) / merged : 0,
     };
+  };
+  return holdBack(rows, canViewIndividuals, toRow, {
+    limit,
+    name: (r) => `${r.repo_owner}/${r.repo_name}`,
   });
 }

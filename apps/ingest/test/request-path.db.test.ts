@@ -431,6 +431,35 @@ describe.skipIf(!RUN_DB_TESTS)('ingest request path (against a real Timescale)',
     expect(kinds.map((k) => k.run_kind)).toEqual(['CI', 'CI']);
   });
 
+  it('records when a token was last used, without a write for every batch', async () => {
+    const lastUsed = async () =>
+      (await db.authToken.findFirstOrThrow({ where: { userId: ALICE } })).lastUsedAt;
+    // A new app each time: the token cache would hide the second lookup.
+    const deliver = async () => {
+      app = createApp(makeTestConfig(), {
+        ...makeTestDeps(),
+        db,
+        logger,
+        s3: { bucket: 'transcripts', client: makeMemoryS3().client },
+      });
+      expect((await post(ALICE, [event()])).status).toBeLessThan(300);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    };
+
+    expect(await lastUsed()).toBeNull();
+    await deliver();
+    const first = await lastUsed();
+    expect(first).toBeInstanceOf(Date);
+    await deliver();
+    expect(await lastUsed()).toEqual(first);
+
+    const old = new Date(Date.now() - 60 * 60_000);
+    await db.authToken.updateMany({ data: { lastUsedAt: old }, where: { userId: ALICE } });
+    await deliver();
+    expect((await lastUsed())?.getTime()).toBeGreaterThan(old.getTime());
+    expect((await db.authToken.findFirstOrThrow({ where: { userId: BOB } })).lastUsedAt).toBeNull();
+  });
+
   it('refuses the token of a deactivated user', async () => {
     await db.user.update({ data: { deactivatedAt: new Date() }, where: { id: BOB } });
     expect((await post(BOB, [event()])).status).toBe(401);

@@ -26,16 +26,39 @@ the seed.
 - **Query modules** (`src/*-queries.ts`, `src/page-queries/`): sessions, search, me,
   org, team, reporting, PRs, routing, model policy, quality, security, knowledge,
   prompts, ROI, insights, trends, and cohort/scatter/oversight views.
-- **Small-group suppression.** An org or team aggregate that could describe one person is
-  held back in the query (`MIN_COHORT_*`, `MIN_CLUSTER_*`, `MIN_BUCKET_SCORED`), never only
-  in a component: `apps/mcp` returns the same rows to a client.
+- **Small-group suppression** (`src/small-groups.ts`). A row about fewer than
+  `MIN_GROUP_USERS` (3) developers is one person's data, so a reader who may not see
+  individuals does not get it. An org aggregate takes `canViewIndividuals`, selects the
+  distinct `user_ids` behind each row and returns `holdBack(...)`, which also hides a second
+  row when the total would give the first away. The query returns the unnamed remainder too
+  (people without a team, sessions without a repo) and marks it with `isRest`; a list of
+  teams also needs `wholePeople`, for people in two of them. The result is a `Held` list. It
+  is not typed as an array, because "none" and "in total" are both wrong once a row is
+  hidden: read it with `HeldRows` / `HeldStat` (web), `heldTotal`, or `shownRows` together
+  with `hiddenNote(rows.hidden)`. A number that is withheld is `null`, never 0. A
+  page, export or MCP tool with totals first asks `orgViewIsHidden`. Never do this only in a
+  component: `apps/mcp` returns the same rows to a client. When the same items are added up in
+  several tables at once (tickets by project, epic, type: `getJiraSpend`; calls by tool,
+  category and server, uses by skill and team: `src/shared-totals.ts`) use `hideNested` or a
+  plan from that file, or one table gives away what another hides. Exempt on purpose:
+  headcounts, counts of PRs, and the total cost of PRs, which is always their full cost (say
+  so with `PR_COST_NOTE`). A part of that cost (a repo, a week, a CI outcome, reverted work)
+  is held back by who worked on the PRs (`src/pr-people.ts`).
+- **Cost per model** (`src/model-usage.ts`): always `modelUsageSql` / `getModelUsage`, never
+  `GROUP BY primary_model`, which credits a subagent's model to the main one.
+- **`SUM(bigint)` is `numeric`** and arrives as a Decimal, whatever the row type says. Cast it
+  `::bigint` when the type says `bigint`.
 - **Counting tool calls**: read `events` for tool, skill, MCP or subagent counts through
   `toolCallsSql` / `skillInvocationsSql` (`packages/db/src/tool-calls.ts`), never by
   counting rows. A call writes a `PreToolUse` and a `PostToolUse` row that both carry the
   tool block, and an older failed Claude Code call has only the first. Error rates divide
   by `toolOutcomeKnownSql`, and are null ("not reported") when nothing is known.
   `sessions.tool_call_count` and the `daily_*` aggregates count completed calls only.
-  `test/tool-calls.db.test.ts` (`test:db`) checks the surfaces against each other.
+  `test/tool-calls.db.test.ts` and `test/agreement.db.test.ts` (`test:db`) check the surfaces
+  against each other. Add a new one there.
+- **Own audit feed** (`listOwnAuditLog` in `src/me-read-queries.ts`): the one read behind
+  `/me/settings/audit` and `me_get_audit_log`. `memberProfile` in `src/team-queries.ts` is the one
+  place that decides what a lead may see of a member (hidden sessions hide their transcripts).
 - **Audit reads** (`src/audit-queries.ts`): `countDistinctToolCalls` counts distinct tool
   CALLS (by request id) an actor made in a window, from `audit_log` joined to
   `audit_log_context`. It backs the durable `org_search_transcripts` daily cap. These tables

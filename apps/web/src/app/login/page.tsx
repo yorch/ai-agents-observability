@@ -1,11 +1,18 @@
 import { redirect } from 'next/navigation';
 
+import { cx } from '@/components/ui/cx';
 import { currentUser } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
+import { getPrisma } from '@/lib/prisma';
 import { sanitizeNext } from '@/lib/session-cookie';
 
+import { CookieWarning } from './cookie-warning';
+import { FirstRun } from './first-run';
 import { OAuthErrorNotice } from './oauth-error-notice';
 import { PasswordForm } from './password-form';
+import { ResumeSession } from './resume-session';
+
+export const metadata = { title: 'Sign in' };
 
 export const dynamic = 'force-dynamic';
 
@@ -18,7 +25,8 @@ type Props = {
 };
 
 export default async function LoginPage({ searchParams }: Props) {
-  const { githubHost } = getConfig();
+  const { appBaseUrl, githubHost, githubOAuthClientId, githubOAuthClientSecret, isProduction } =
+    getConfig();
   const params = await searchParams;
   const next = sanitizeNext(params.next);
 
@@ -38,22 +46,17 @@ export default async function LoginPage({ searchParams }: Props) {
     }
   }
 
+  const github = Boolean(githubOAuthClientId && githubOAuthClientSecret);
+  // Undefined when the database is down: then show the ordinary form, which reports that itself.
+  const anyone = await getPrisma()
+    .user.findFirst({ select: { id: true } })
+    .catch(() => undefined);
+  const firstRun = anyone === null;
   const signInHref = next ? `/api/auth/login?next=${encodeURIComponent(next)}` : '/api/auth/login';
 
-  return (
-    <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center px-4">
-      <div className="w-full max-w-sm space-y-8">
-        <div className="text-center space-y-2">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-text">
-            ai-agents-observability
-          </h1>
-          <p className="text-sm text-text-2">
-            Personal telemetry for your AI coding agent sessions.
-          </p>
-        </div>
-
-        <OAuthErrorNotice errorCode={params.auth_error} requestId={params.request_id} />
-
+  const options = (
+    <div className="space-y-8">
+      {github && (
         <div className="space-y-4">
           <a
             href={signInHref}
@@ -73,7 +76,9 @@ export default async function LoginPage({ searchParams }: Props) {
           </a>
           <p className="text-center text-xs text-text-3">via {githubHost}</p>
         </div>
+      )}
 
+      {github && (
         <div className="relative">
           <div className="absolute inset-0 flex items-center">
             <div className="w-full border-t border-border" />
@@ -82,8 +87,37 @@ export default async function LoginPage({ searchParams }: Props) {
             <span className="bg-bg px-3">or</span>
           </div>
         </div>
+      )}
 
-        <PasswordForm {...(next ? { next } : {})} />
+      {firstRun ? <FirstRun github={github} /> : <PasswordForm {...(next ? { next } : {})} />}
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center px-4">
+      <div className={cx('w-full space-y-8', firstRun ? 'max-w-md' : 'max-w-sm')}>
+        <div className="text-center space-y-2">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-text">
+            ai-agents-observability
+          </h1>
+          <p className="text-sm text-text-2">
+            Personal telemetry for your AI coding agent sessions.
+          </p>
+        </div>
+
+        <OAuthErrorNotice errorCode={params.auth_error} requestId={params.request_id} />
+        <CookieWarning
+          publicUrl={appBaseUrl?.startsWith('https://') ? appBaseUrl : null}
+          secureCookies={isProduction}
+        />
+
+        {/* After a failed GitHub sign-in the notice has to stay, and without users there is no
+            session to continue. */}
+        {params.auth_error || firstRun ? (
+          options
+        ) : (
+          <ResumeSession next={next ?? '/me'}>{options}</ResumeSession>
+        )}
       </div>
     </div>
   );

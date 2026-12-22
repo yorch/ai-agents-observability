@@ -1,16 +1,22 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { McpServerCard, mcpErrorRate } from '@/components/team-org/McpServerCard';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
 import { EmptyState, Stat } from '@/components/ui';
 import { addNullable, getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { shownRows } from '@/lib/small-groups';
 import { getMcpQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import type { McpTeamDetailRow } from '@/lib/team-queries';
 import { getTeamMcpDetails, resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'MCP');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -27,7 +33,7 @@ export default async function TeamMcpPage({
   const { teamId, teamName } = await requireTeamLead(slug);
 
   const since = daysAgo(range);
-  const { visibleIds } = await resolveTeamVisibility(teamId);
+  const { totalCount, visibleIds } = await resolveTeamVisibility(teamId);
   const [details, quality, coverage] = await Promise.all([
     getTeamMcpDetails(visibleIds, since),
     getMcpQuality(visibleIds, since),
@@ -100,22 +106,28 @@ export default async function TeamMcpPage({
 
   // The stored series behind the error-rate column (P13-013). Keyed the same
   // way `scores.subject_id` is, so the panel needs no id-shaping of its own.
-  const qualitySeries = await getSubjectScoreSeries('MCP_SERVER', quality);
+  const qualitySeries = await getSubjectScoreSeries('MCP_SERVER', shownRows(quality));
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`MCP integrations · trailing ${range} days`}
+        description="The MCP servers agents call: health, speed and cost"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="MCP"
       />
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label={`MCP calls (${range}d)`} value={totalCalls.toLocaleString()} />
-        <Stat label="Active servers" value={servers.length.toString()} />
+        <Stat label="MCP calls" value={totalCalls.toLocaleString()} sub="in this period" />
         <Stat
-          label="Error / deny rate"
+          label="Active servers"
+          value={servers.length.toString()}
+          sub="with at least one call"
+        />
+        <Stat
+          label="Failed or denied"
+          sub="of calls with a known result"
           value={
             overallErrorRate !== null
               ? `${(overallErrorRate * 100).toFixed(1)}%`
@@ -128,8 +140,8 @@ export default async function TeamMcpPage({
         {/* P14-004. Two lenses on the same dollars — the tile shows the
             issuing-turn share, and the caption below names the other. */}
         <Stat
-          label="Turn-share LLM cost"
-          sub="Issuing turn's cost, split across its tool calls"
+          label="Turn-share cost"
+          sub="the calls' part of their turns' cost"
           value={fmtUsdOrDash(sumAttributed(details.map((d) => d.attributedCostUsd)))}
         />
       </div>
@@ -137,7 +149,7 @@ export default async function TeamMcpPage({
       <CostAttributionNote coverage={coverage} />
 
       <SubjectQualityPanel
-        caption={`How sessions that used each server compare with matched sessions that did not, over the trailing ${range} days.`}
+        caption={`How sessions that used each server compare with matched sessions that did not, over the last ${range} days.`}
         rows={quality}
         series={qualitySeries}
         subjectNoun="MCP server"

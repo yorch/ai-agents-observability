@@ -6,47 +6,97 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PageHeader } from '@/components/ui/PageHeader';
-import { Cell, Row, Table } from '@/components/ui/Table';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { fmtDateTime } from '@/lib/fmt';
 import {
   APPROVAL_ERRORS,
+  type ApprovalChange,
   approvalView,
   type ConfirmationStatus,
   confirmationStatus,
   displayClientName,
+  groupChanges,
   isUuid,
   parseApprovalError,
   quoteUntrusted,
 } from '@/lib/oauth-consent';
 import { getPrisma } from '@/lib/prisma';
 
+export const metadata = { title: 'Approve a change' };
+
 export const dynamic = 'force-dynamic';
 
 type Props = { searchParams: Promise<{ c?: string | string[]; error?: string | string[] }> };
 
 const DONE: Record<Exclude<ConfirmationStatus, 'pending'>, { title: string; body: string }> = {
+  approval_expired: {
+    body: 'You approved this change, but the agent did not apply it in time, so nothing was changed. Ask your agent to preview it again if you still want it.',
+    title: 'Approval expired',
+  },
   approved: {
-    body: 'Return to your agent and ask it to confirm the change. This approval can be used once.',
+    body: 'Return to your agent and ask it to confirm the change before this approval expires. It can be used once.',
     title: 'Approved',
   },
   consumed: {
     body: 'The change this approval covered has already been applied.',
     title: 'Already used',
   },
-  denied: { body: 'You denied this change. Nothing was applied.', title: 'Denied' },
+  denied: {
+    body: 'You denied this change. Nothing was applied, and your agent is told not to ask again.',
+    title: 'Denied',
+  },
   expired: {
     body: 'This approval expired before it was decided. Ask your agent to preview the change again.',
     title: 'Expired',
   },
 };
 
-function ChangeCell({ value }: { value: string | null }) {
+const VALUE = 'whitespace-pre-wrap font-mono text-xs text-text [overflow-wrap:anywhere]';
+
+/** One changed field. Every value is shown in full; only an absent side is left out. */
+function Change({
+  allNew,
+  change: { after, before, field },
+}: {
+  /** The block already says that everything in it is new. */
+  allNew: boolean;
+  change: ApprovalChange;
+}) {
   return (
-    <Cell className="min-w-24 whitespace-pre-wrap align-top [overflow-wrap:anywhere] font-mono text-xs text-text">
-      {value === null ? <span className="font-sans text-text-3">none</span> : <q>{value}</q>}
-    </Cell>
+    <div className="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-[10rem_minmax(0,1fr)]">
+      <dt className="text-xs text-text-3">{field}</dt>
+      <dd className={VALUE}>
+        {before === after ? (
+          before === null ? (
+            <span className="font-sans text-text-3">none</span>
+          ) : (
+            <q>{before}</q>
+          )
+        ) : (
+          <>
+            {before !== null && (
+              <span className="block">
+                <span className="font-sans text-text-3">
+                  {after === null ? 'removed: ' : 'before: '}
+                </span>
+                <q>{before}</q>
+              </span>
+            )}
+            {after !== null && (
+              <span className="block">
+                {!allNew && (
+                  <span className="font-sans text-text-3">
+                    {before === null ? 'new: ' : 'after: '}
+                  </span>
+                )}
+                <q>{after}</q>
+              </span>
+            )}
+          </>
+        )}
+      </dd>
+    </div>
   );
 }
 
@@ -128,18 +178,25 @@ export default async function ApprovePage({ searchParams }: Props) {
         contentClassName="space-y-4 text-sm"
       >
         {view.willChange && <p className="break-words text-text">{view.willChange}</p>}
-        {view.changes.length > 0 && (
-          <Table columns={[{ label: 'Field' }, { label: 'Before' }, { label: 'After' }]}>
-            {view.changes.map((c, i) => (
-              // Entries keep the order the tool wrote them in and are never reordered.
-              <Row key={i}>
-                <Cell className="align-top text-text-2 [overflow-wrap:anywhere]">{c.field}</Cell>
-                <ChangeCell value={c.before} />
-                <ChangeCell value={c.after} />
-              </Row>
-            ))}
-          </Table>
-        )}
+        {groupChanges(view.changes).map((g, i) => {
+          const allNew = g.label !== null && g.changes.every((c) => c.before === null);
+          // Entries keep the order the tool wrote them in and are never reordered.
+          return (
+            <section key={i} className="rounded-md border border-border-subtle px-3">
+              {g.label && (
+                <h3 className="pt-2 text-sm font-medium text-text">
+                  {g.label}
+                  {allNew && <span className="font-normal text-text-3"> (new)</span>}
+                </h3>
+              )}
+              <dl className="divide-y divide-border-subtle">
+                {g.changes.map((c, k) => (
+                  <Change key={k} allNew={allNew} change={c} />
+                ))}
+              </dl>
+            </section>
+          );
+        })}
         {view.targets.length > 0 && (
           <div>
             <h3 className="text-xs text-text-3">Records affected</h3>
@@ -167,7 +224,11 @@ export default async function ApprovePage({ searchParams }: Props) {
           {APPROVAL_ERRORS[errorCode]}
         </p>
       )}
-      <form method="POST" action="/oauth/approve/decision" className="flex flex-wrap gap-3">
+      <form
+        method="POST"
+        action="/oauth/approve/decision"
+        className="sticky bottom-0 -mx-5 flex flex-wrap items-center gap-3 border-t border-border bg-bg px-5 py-3 lg:mx-0 lg:px-0"
+      >
         <input type="hidden" name="c" value={pending.id} />
         <input type="hidden" name="approval_nonce" value={pending.approvalNonce} />
         {view.complete && (

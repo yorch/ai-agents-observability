@@ -106,6 +106,37 @@ describe('upsertSessions redacts credentials in git_remote_url', () => {
     expect(value).not.toContain('secretpass');
   });
 
+  it.each([
+    'git@github.com:corp/shop.git',
+    'ssh://git@github.com/corp/shop.git',
+    'org-123@github.com:corp/shop.git',
+  ])('keeps the SSH remote %s, whose login is not a secret', async (url) => {
+    const db = makeDb();
+    await upsertSessions(
+      db,
+      [stopEvent(makeGit({ remote_url: url }))],
+      USER_ID,
+      new Map(),
+      PRICE_TABLES,
+    );
+    expect(capturedGitRemoteUrl(db)).toBe(url);
+  });
+
+  it.each([
+    [`ghp_${'a'.repeat(36)}@github.com:corp/shop.git`, 'ghp_'],
+    ['ssh://git:hunter2pass@github.com/corp/shop.git', 'hunter2pass'],
+  ])('still strips the secret from %s', async (url, secret) => {
+    const db = makeDb();
+    await upsertSessions(
+      db,
+      [stopEvent(makeGit({ remote_url: url }))],
+      USER_ID,
+      new Map(),
+      PRICE_TABLES,
+    );
+    expect(capturedGitRemoteUrl(db)).not.toContain(secret);
+  });
+
   it('preserves URLs without credentials unchanged', async () => {
     const db = makeDb();
     const cleanUrl = 'https://github.com/myorg/myrepo.git';

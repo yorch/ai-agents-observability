@@ -1,4 +1,4 @@
-import { issueAccessToken, issueRefreshToken } from '@ai-agents-observability/auth';
+import { issueWebSession } from '@ai-agents-observability/auth';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -33,11 +33,10 @@ export const POST = withRouteLogging('auth.password', async (request: Request) =
   const { user } = login;
 
   const db = getPrisma();
-  const [, , access, refresh] = await Promise.all([
+  const [, , { access, refresh }] = await Promise.all([
     ensureVisibilityPolicy(db, user.id),
     db.user.update({ data: { lastSeenAt: new Date() }, where: { id: user.id } }),
-    issueAccessToken(user.id),
-    issueRefreshToken(db, user.id),
+    issueWebSession(db, user.id),
   ]);
 
   await setAuthCookies(access, refresh);

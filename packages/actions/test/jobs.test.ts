@@ -21,9 +21,10 @@ describe('updateJobConfig', () => {
       runHourUtc: 0,
       runMinuteUtc: 0,
     });
+    db.jobConfig.updateMany.mockResolvedValue({ count: 1 });
     const r = await updateJobConfig(makeCtx(db), input);
     expect(r).toEqual({ ok: true, value: { message: 'Schedule saved.', tier: 2 } });
-    expect(db.jobConfig.update).toHaveBeenCalledWith({
+    expect(db.jobConfig.updateMany).toHaveBeenCalledWith({
       data: { enabled: true, runHourUtc: 3, runMinuteUtc: 5 },
       where: { jobName: 'judge-sessions' },
     });
@@ -36,7 +37,7 @@ describe('updateJobConfig', () => {
   it('refuses a demoted actor', async () => {
     const db = makeDb({ orgRole: 'MEMBER' });
     expect(await updateJobConfig(makeCtx(db), input)).toMatchObject({ code: 'forbidden' });
-    expect(db.jobConfig.update).not.toHaveBeenCalled();
+    expect(db.jobConfig.updateMany).not.toHaveBeenCalled();
   });
 
   it('keeps the legacy validation messages', async () => {

@@ -1,10 +1,13 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftIcon } from '@/components/icons';
 import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
-import { requireTeamLead } from '@/lib/roles';
+import { paramPart, sessionRef, teamTitle } from '@/lib/page-title';
+import { getPrisma } from '@/lib/prisma';
+import { hasActiveGrant, requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
@@ -21,6 +24,14 @@ import {
 } from '@/lib/sessions-queries';
 import { teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; login: string; id: string }>;
+}) {
+  return teamTitle(params, `Session ${await sessionRef(params)}`, await paramPart(params, 'login'));
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -69,7 +80,16 @@ export default async function TeamMemberSessionDetailPage({
     targetUserId: member.userId,
   });
 
-  const displayName = member.displayName ?? `@${member.githubLogin}`;
+  // A lead who may not read the member's transcripts can still hold a share or a grant.
+  const canReadTranscript = member.canViewTranscripts;
+  const hasGrant =
+    !canReadTranscript &&
+    (await hasActiveGrant(getPrisma(), {
+      granteeId: user.id,
+      targetSessionId: id,
+      targetUserId: member.userId,
+    }));
+  const label = personLabel(member);
 
   return (
     <div className="space-y-6">
@@ -77,16 +97,21 @@ export default async function TeamMemberSessionDetailPage({
         href={teamHref(slug, 'member', login)}
         className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
       >
-        <ArrowLeftIcon /> {displayName}
+        <ArrowLeftIcon /> {label}
       </Link>
 
       <SessionDetailHeader
-        ownerLabel={displayName}
+        ownerLabel={label}
         session={session}
         transcriptHref={
-          session.transcriptS3Key && member.canViewTranscripts
-            ? teamHref(slug, 'member', login, 'sessions', id, 'transcript')
+          session.transcriptS3Key
+            ? canReadTranscript || !hasGrant
+              ? teamHref(slug, 'member', login, 'sessions', id, 'transcript')
+              : `/org/sessions/${id}/transcript`
             : null
+        }
+        transcriptLabel={
+          canReadTranscript || hasGrant ? 'View transcript' : 'Transcript not shared'
         }
       />
 

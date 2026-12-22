@@ -20,7 +20,10 @@ import { applied, entry, listText, text } from './shared';
 async function loadPolicy(ctx: ToolCtx, agentType: string) {
   const agent = parseAgentType(agentType);
   if (!agent) {
-    throw new McpToolError('invalid_input', 'This agent has no model policy.');
+    throw new McpToolError(
+      'invalid_input',
+      'This agent has no model policy. Use an agent listed in the model_policy section of admin_get_settings.',
+    );
   }
   const row = await ctx.db.modelPolicy.findUnique({ where: { agentType: agent } });
   return {

@@ -96,6 +96,7 @@ export function adminRouter(
           action: 'ADMIN_JOB_TRIGGERED',
           actorUserId: null,
           ip: clientIp(c, trustedProxyCount),
+          justification: `Manual run requested for job "${name}" through the ingest admin API`,
         },
       })
       .catch((err) => {

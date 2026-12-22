@@ -4,6 +4,11 @@ import {
   reportCsv,
   reportMarkdown,
 } from '@ai-agents-observability/queries/reporting';
+import {
+  type Held,
+  type HiddenGroups,
+  hiddenNote,
+} from '@ai-agents-observability/queries/small-groups';
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
   asUntrusted,
@@ -15,7 +20,7 @@ import {
 } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
-import { McpToolError } from '../registry';
+import { invalidCursor } from '../registry';
 
 type PanelT = z.infer<typeof Panel>;
 type SessionSummaryT = z.infer<typeof SessionSummary>;
@@ -124,6 +129,14 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date);
 }
 
+/** What `holdBack` left out of a list. At run time a `Held` list is an array with this on it. */
+const hiddenOf = (rows: unknown) => (rows as { hidden?: HiddenGroups }).hidden;
+
+/** A list of rows, also one whose rows were all hidden: its hint has to be told. */
+function isTable(v: unknown): v is unknown[] {
+  return Array.isArray(v) && (v.some(isPlainObject) || hiddenOf(v) !== undefined);
+}
+
 function isScalar(v: unknown): boolean {
   return (
     v === null ||
@@ -165,6 +178,7 @@ function rowsPanel(
   maxRows: number = MAX_PANEL_ROWS,
 ): PanelT {
   const objects = rows.filter(isPlainObject);
+  const held = hiddenNote(hiddenOf(rows)) ?? undefined;
   const flat = objects.map((o) => new Map(flattenScalars(o)));
   const keys: string[] = [];
   const sample = new Map<string, unknown>();
@@ -187,7 +201,7 @@ function rowsPanel(
   }));
   return {
     columns,
-    ...joinHints(cutHint(flat.length, maxRows), hint),
+    ...joinHints(cutHint(flat.length, maxRows), held, hint),
     rows: capped.map((row) => keys.slice(0, 40).map((k) => toCell(row.get(k)))),
     truncated,
     view: cleanKey(view),
@@ -221,7 +235,7 @@ export function toPanel(view: string, data: unknown, hint?: string): PanelT {
     return keyValuePanel(view, { value: data }, hint);
   }
   const lists = Object.entries(data)
-    .filter(([, v]) => Array.isArray(v) && v.some(isPlainObject))
+    .filter(([, v]) => isTable(v))
     .sort((a, b) => (b[1] as unknown[]).length - (a[1] as unknown[]).length);
   if (lists.length === 0) {
     return keyValuePanel(view, data, hint);
@@ -236,8 +250,12 @@ export function toPanel(view: string, data: unknown, hint?: string): PanelT {
 }
 
 /** A bounded series as one panel, returned whole (see `MAX_SERIES_ROWS`). */
-export function toSeriesPanel(view: string, data: unknown[], hint?: string): PanelT {
-  return rowsPanel(view, data, hint, MAX_SERIES_ROWS);
+export function toSeriesPanel(
+  view: string,
+  data: unknown[] | Held<unknown>,
+  hint?: string,
+): PanelT {
+  return rowsPanel(view, data as unknown[], hint, MAX_SERIES_ROWS);
 }
 
 /**
@@ -271,14 +289,14 @@ export function toPanelWithExtras(
 }
 
 /** Panels for an object whose scalar part and each list are separately useful. */
-export function toPanels(view: string, data: Record<string, unknown>): PanelT[] {
+export function toPanels(view: string, data: Record<string, unknown>, hint?: string): PanelT[] {
   const scalars = Object.fromEntries(flattenScalars(data));
   const panels: PanelT[] = [];
   if (Object.keys(scalars).length > 0) {
-    panels.push(keyValuePanel(view, scalars));
+    panels.push(keyValuePanel(view, scalars, hint));
   }
   for (const [k, v] of Object.entries(data)) {
-    if (Array.isArray(v) && v.some(isPlainObject)) {
+    if (isTable(v)) {
       panels.push(rowsPanel(`${view}.${k}`, v));
     }
   }
@@ -331,13 +349,21 @@ function numericOf(value: unknown): string {
   return Number.isFinite(n) ? String(n) : '0';
 }
 
+/**
+ * Who a row belongs to, for a caller already allowed to know. `display_name` falls back to
+ * the email when the account has neither a login nor a name, so nobody is anonymous.
+ */
 export function personRef(
   userId: string,
-  user: { displayName: string | null; githubLogin: string | null } | null | undefined,
+  user:
+    | { displayName: string | null; email?: string | null; githubLogin: string | null }
+    | null
+    | undefined,
 ) {
+  const name = user?.displayName || (user?.githubLogin ? null : user?.email);
   return {
-    display_name: user?.displayName ? asUntrusted(user.displayName) : null,
-    login: asUntrusted(user?.githubLogin ?? ''),
+    display_name: name ? asUntrusted(name) : null,
+    login: user?.githubLogin ? asUntrusted(user.githubLogin) : null,
     user_id: userId,
   };
 }
@@ -368,7 +394,7 @@ export function sessionSummaryOf(row: SessionRowForSummary, withOwner: boolean):
 
 export const SESSION_SUMMARY_INCLUDE = {
   repo: { select: { githubName: true, githubOwner: true } },
-  user: { select: { displayName: true, githubLogin: true, id: true } },
+  user: { select: { displayName: true, email: true, githubLogin: true, id: true } },
 } as const;
 
 /** Load summaries for already-authorised session ids, keeping the given order. */
@@ -415,7 +441,7 @@ export async function pageBy<T>(
     try {
       decoded = await ctx.cursor.decode<OffsetCursor>(cursor);
     } catch {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     if (
       !Number.isSafeInteger(decoded.page) ||
@@ -424,7 +450,7 @@ export async function pageBy<T>(
       decoded.skip < 0 ||
       decoded.skip >= pageSize
     ) {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     page = decoded.page;
     skip = decoded.skip;
@@ -465,6 +491,14 @@ export function reportOutput(
     toPanel('top_models', digest.topModels),
     toPanel('top_tools', digest.topTools),
   ];
+  if (digest.notes.length > 0) {
+    panels.push(
+      toPanel(
+        'notes',
+        digest.notes.map((note) => ({ note })),
+      ),
+    );
+  }
   if (digest.analytics) {
     panels.push(
       toSeriesPanel('trends', digest.analytics.trends),

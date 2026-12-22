@@ -9,7 +9,7 @@ import { redact } from '@ai-agents-observability/redaction';
 
 const { text, flags } = redact(rawTranscript);
 // text: redacted string (safe to upload)
-// flags: list of rule names that triggered (stored in events.redaction_flags)
+// flags: list of rule names that triggered
 ```
 
 ## Rules
@@ -30,7 +30,19 @@ alphabetical. Matches are replaced with `[REDACTED:<class>]`.
 | 9 | `git-remote-url` | URL userinfo — `scheme://user:secret@host` | `https://user:pw@gitlab.com/x` → `https://[REDACTED:git-remote-url]@gitlab.com/x` |
 | 10 | `env-secret` | `*_KEY=`, `*_TOKEN=`, `*_SECRET=`, `*_PASSWORD=`; `PASSWORD=`, `PGPASSWORD=` in capitals; `--password x`, `curl -u user:x`; and fields such as `password`, `api_key`, `clientSecret` in JSON, YAML or code | `API_TOKEN=hunter2` → `API_TOKEN=[REDACTED:env-secret]` |
 | 11 | `high-entropy-secret` | Random-looking base64 (32+, not a file path) or hex (64+) | — |
-| 12 | `email` | Address with a required dotted TLD (PII) | `dev@example.com` |
+| 12 | `email` | Address with a required dotted TLD (PII). Not `git@host`, the login of every SSH remote | `dev@example.com` |
+
+**Secrets and personal data.** `email` is personal data (`PERSONAL_DATA_CLASSES`); every other
+class is a secret (`SECRET_CLASSES`). The secret alert and the secret counts on `/org/security`
+use only the second list, because commit authors put an address in nearly every session. A new
+rule is a secret unless you list it as personal data.
+
+**What a session is flagged with.** `scanRedactionMarkers()` reads the classes back from a
+redacted transcript line; ingest and `backfill-redaction` store them in
+`sessions.redaction_flags`. It counts only names of rules, and skips markers that stand for a
+model provider's signature or an encoded image: `redact()` replaces those as random text, and
+with extended thinking they are in every session. When a new agent stores such a field under
+another name, add it to `isOpaqueField()`.
 
 **JSON stays JSON.** When the input is one JSON document (a transcript line), each string in
 it is redacted on its decoded text and written back; everything else keeps its bytes. Rules

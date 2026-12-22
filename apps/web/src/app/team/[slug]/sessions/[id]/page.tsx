@@ -1,10 +1,13 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftIcon } from '@/components/icons';
 import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
-import { requireTeamLead } from '@/lib/roles';
+import { sessionRef, teamTitle } from '@/lib/page-title';
+import { getPrisma } from '@/lib/prisma';
+import { hasActiveGrant, requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
@@ -22,6 +25,14 @@ import {
 } from '@/lib/sessions-queries';
 import { teamHref } from '@/lib/team-path';
 import { getMemberForTeamByUserId, resolveTeamVisibility } from '@/lib/team-queries';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; id: string }>;
+}) {
+  return teamTitle(params, `Session ${await sessionRef(params)}`);
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -78,8 +89,15 @@ export default async function TeamSessionDetailPage({
     notFound();
   }
 
-  const ownerName =
-    member.displayName ?? (member.githubLogin ? `@${member.githubLogin}` : 'Unknown user');
+  // A lead who may not read the member's transcripts can still hold a share or a grant.
+  const canReadTranscript = member.canViewTranscripts;
+  const hasGrant =
+    !canReadTranscript &&
+    (await hasActiveGrant(getPrisma(), {
+      granteeId: user.id,
+      targetSessionId: id,
+      targetUserId: member.userId,
+    }));
 
   return (
     <div className="space-y-6">
@@ -91,14 +109,24 @@ export default async function TeamSessionDetailPage({
       </Link>
 
       <SessionDetailHeader
-        ownerLabel={ownerName}
+        ownerLabel={personLabel(member)}
         session={session}
         transcriptHref={
-          // The member route is keyed on login; a member without one has no
-          // transcript route to link to (never emit /member/null/...).
-          session.transcriptS3Key && member.canViewTranscripts && member.githubLogin
-            ? teamHref(slug, 'member', member.githubLogin, 'sessions', id, 'transcript')
+          session.transcriptS3Key
+            ? canReadTranscript || !hasGrant
+              ? teamHref(
+                  slug,
+                  'member',
+                  member.githubLogin ?? member.userId,
+                  'sessions',
+                  id,
+                  'transcript',
+                )
+              : `/org/sessions/${id}/transcript`
             : null
+        }
+        transcriptLabel={
+          canReadTranscript || hasGrant ? 'View transcript' : 'Transcript not shared'
         }
       />
 

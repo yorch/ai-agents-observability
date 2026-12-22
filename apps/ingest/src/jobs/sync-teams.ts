@@ -6,7 +6,7 @@ import {
   getTeamMembers,
 } from '@ai-agents-observability/github';
 import type { Logger } from 'pino';
-import { withJobRun } from './job-run';
+import { itemOutcome, withJobRun } from './job-run';
 
 /**
  * Org-wide reconciler for Team + TeamMember rows from GitHub orgs.
@@ -38,7 +38,7 @@ export async function runSyncTeams(
         { jobName },
         'No shared GitHub sync token configured; relying on login-time team sync',
       );
-      return;
+      return undefined;
     }
     const client = createGitHubClient({ token: githubSyncToken });
     const orgs = allowedOrg
@@ -47,13 +47,16 @@ export async function runSyncTeams(
       : await orgsOfUsers(db, client, logger);
 
     logger?.info({ count: orgs.length, jobName }, 'Processing orgs for team sync');
+    let failed = 0;
     for (const org of orgs) {
       try {
         await syncOrgTeams(db, client, org, logger);
       } catch (err) {
+        failed++;
         logger?.error({ err, org }, 'Failed to sync teams for org');
       }
     }
+    return itemOutcome(failed, orgs.length, 'GitHub organizations');
   });
 }
 
@@ -95,7 +98,7 @@ async function syncOrgTeams(
     teams = await getOrgTeams(client, org);
   } catch (err) {
     logger?.warn({ err, org }, 'Failed to list teams for org, skipping');
-    return;
+    throw err;
   }
 
   for (const team of teams) {

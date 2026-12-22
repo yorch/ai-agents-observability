@@ -49,6 +49,13 @@ function budgetLevel(ratio: number): keyof typeof BUDGET_LEVEL {
   return ratio >= BUDGET_WARN_RATIO ? 'warn' : 'ok';
 }
 
+/** Null: recorded when too few developers were active for this reader. */
+function claimStat(p: RegisteredProjection | null, sub: string): { sub: string; value: string } {
+  return p
+    ? { sub, value: fmtRange(p) }
+    : { sub: 'recorded when too few developers were active', value: 'Hidden' };
+}
+
 function fmtRange(p: RegisteredProjection): string {
   return `${fmtUsd(p.projectedLow)} – ${fmtUsd(p.projectedHigh)}`;
 }
@@ -60,8 +67,9 @@ export type SpendForecastProps = {
     windowDays: number;
   } | null;
   dailyRunRate: number;
-  monthClaim: RegisteredProjection;
-  rolling30dClaim: RegisteredProjection;
+  /** Null: this reader may not see the claim. */
+  monthClaim: RegisteredProjection | null;
+  rolling30dClaim: RegisteredProjection | null;
   teamClaims: { projection: RegisteredProjection; teamName: string; teamSlug: string }[];
 };
 
@@ -80,18 +88,21 @@ export function SpendForecast({
 
   return (
     <Card
-      title="Spend forecast"
-      caption="Run-rate projection from recent spend — a planning estimate, not a guarantee. Each projection is recorded when it is shown and checked once its period closes."
+      title="Cost forecast"
+      caption="Run-rate projection from recent cost — a planning estimate, not a guarantee. Each projection is recorded when it is shown and checked once its period closes."
       contentClassName="space-y-4"
     >
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
         <Stat
-          label="Projected 30-day spend"
-          value={fmtRange(rolling30dClaim)}
-          sub="trailing run rate vs month-to-date pace"
+          label="Projected 30-day cost"
+          {...claimStat(rolling30dClaim, 'from the last 7 days and from this month so far')}
         />
-        <Stat label="This month (projected)" value={fmtRange(monthClaim)} sub="to month end" />
-        <Stat label="Daily run rate" value={fmtUsd(dailyRunRate)} sub="avg / day, last 7d" />
+        <Stat label="This month (projected)" {...claimStat(monthClaim, 'to month end')} />
+        <Stat
+          label="Daily run rate"
+          value={fmtUsd(dailyRunRate)}
+          sub="average per day, last 7 days"
+        />
       </div>
 
       {budgetClaim && (
@@ -117,7 +128,7 @@ export function SpendForecast({
       {teamClaims.length > 0 && (
         <div className="space-y-1.5">
           <p className="text-xs font-medium uppercase tracking-widest text-text-3">
-            Projected 30-day spend by team
+            Projected 30-day cost by team
           </p>
           <div className="space-y-1">
             {teamClaims.map((t) => (

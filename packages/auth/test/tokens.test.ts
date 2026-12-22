@@ -7,7 +7,7 @@ import {
   endWebSessions,
   issueAccessToken,
   issueHookToken,
-  issueRefreshToken,
+  issueWebSession,
   RefreshTokenError,
   refreshTokenUser,
   revokeToken,
@@ -15,6 +15,9 @@ import {
   verifyAccessToken,
   verifyOpaqueToken,
 } from '../src/tokens';
+
+const issueRefreshToken = async (db: PrismaClient, userId: string) =>
+  (await issueWebSession(db, userId)).refresh;
 
 // ── Key setup ─────────────────────────────────────────────────────────────────
 
@@ -127,7 +130,7 @@ function makeDb(store: Map<string, FakeToken> = new Map()): PrismaClient {
 describe('issueAccessToken / verifyAccessToken', () => {
   it('issues a JWT that round-trips through verify', async () => {
     const userId = crypto.randomUUID();
-    const jwt = await issueAccessToken(userId);
+    const jwt = await issueAccessToken(userId, 'session-1');
     const payload = await verifyAccessToken(jwt);
     expect(payload.userId).toBe(userId);
     expect(payload.kind).toBe('ACCESS');
@@ -139,7 +142,7 @@ describe('issueAccessToken / verifyAccessToken', () => {
 
   it('rejects a JWT with a completely bogus signature', async () => {
     const userId = crypto.randomUUID();
-    const jwt = await issueAccessToken(userId);
+    const jwt = await issueAccessToken(userId, 'session-1');
     const [header, payload] = jwt.split('.');
     // Replace the signature with all-A bytes (invalid EdDSA signature)
     const tampered = `${header}.${payload}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;

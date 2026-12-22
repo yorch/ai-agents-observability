@@ -1,6 +1,7 @@
 import { AuditAction, type Prisma } from '@ai-agents-observability/db';
 
 import { getAllRunsPrisma, getPrisma } from '../db';
+import { type Held, holdBack } from '../small-groups';
 
 // Page reads for `/org/*`, extracted verbatim from the `page.tsx` files that
 // used to inline them.
@@ -8,13 +9,15 @@ import { getAllRunsPrisma, getPrisma } from '../db';
 /** Every team with its count of active members. */
 export function listTeamsWithMemberCounts(): Promise<
   Prisma.TeamGetPayload<{
-    include: { _count: { select: { members: { where: { leftAt: null } } } } };
+    include: {
+      _count: { select: { members: { where: { leftAt: null; user: { deactivatedAt: null } } } } };
+    };
   }>[]
 > {
   return getPrisma().team.findMany({
     include: {
       _count: {
-        select: { members: { where: { leftAt: null } } },
+        select: { members: { where: { leftAt: null, user: { deactivatedAt: null } } } },
       },
     },
     orderBy: { name: 'asc' },
@@ -64,6 +67,46 @@ export async function getSecurityAuditCounts(since: Date) {
   return { exports, sessionViews, transcriptViews };
 }
 
+const orgVisibleSession = {
+  user: {
+    deactivatedAt: null,
+    OR: [{ visibilityPolicy: { shareMetadataWithOrg: true } }, { visibilityPolicy: null }],
+  },
+};
+
+export type SearchCount = { count: number; name: string };
+
+/**
+ * How many searchable sessions each agent has, and each shape, for a reader who gets counts
+ * and no sessions. Sessions without a shape are part of the agent counts, so they are the
+ * remainder of the shapes.
+ */
+export async function getOrgSearchCounts(
+  canViewIndividuals: boolean,
+): Promise<{ agents: Held<SearchCount>; shapes: Held<SearchCount> }> {
+  // run-kind-exempt: counts what org search finds, which includes CI runs (getOrgSearchFacets).
+  const prisma = getAllRunsPrisma('search counts mirror the search scope');
+  const groups = await prisma.session.groupBy({
+    _count: { _all: true },
+    by: ['agentType', 'shapeLabel', 'userId'],
+    where: orgVisibleSession,
+  });
+  const by = (nameOf: (g: (typeof groups)[number]) => string | null) => {
+    const rows = [...Map.groupBy(groups, nameOf)].map(([name, list]) => ({
+      count: list.reduce((n, g) => n + g._count._all, 0),
+      name,
+      user_ids: list.map((g) => g.userId),
+    }));
+    return holdBack(
+      rows.sort((a, b) => b.count - a.count),
+      canViewIndividuals,
+      ({ count, name }) => ({ count, name: name ?? '' }),
+      { isRest: (r) => r.name === null, name: (r) => r.name ?? '' },
+    );
+  };
+  return { agents: by((g) => g.agentType), shapes: by((g) => g.shapeLabel) };
+}
+
 /** Filter-dropdown facets for org search (teams, repos, models, shapes, agents). */
 export async function getOrgSearchFacets(): Promise<{
   agentFacets: { _count: { _all: number }; agentType: string }[];
@@ -78,12 +121,6 @@ export async function getOrgSearchFacets(): Promise<{
   const prisma = getAllRunsPrisma('search facet counts mirror the search scope');
   // Facet dropdowns must respect visibility: a user who opted out of org metadata
   // sharing must not surface their models/shapes/agents in the org facet lists.
-  const orgVisibleSession = {
-    user: {
-      deactivatedAt: null,
-      OR: [{ visibilityPolicy: { shareMetadataWithOrg: true } }, { visibilityPolicy: null }],
-    },
-  };
   const [teams, repos, models, shapeFacets, agentFacets] = await Promise.all([
     prisma.team.findMany({
       orderBy: { name: 'asc' },

@@ -6,7 +6,10 @@ import { asUntrusted, McpToolError } from '../../registry';
 /** Ids reach `::uuid` columns, so a malformed one must be refused before the database sees it. */
 export function requireUuid(value: string, what: string): string {
   if (!isUuid(value)) {
-    throw new McpToolError('invalid_input', `${what} must be a UUID.`);
+    throw new McpToolError(
+      'invalid_input',
+      `${what} must be a UUID, as returned by the list tools.`,
+    );
   }
   return value;
 }
@@ -35,7 +38,10 @@ export async function ownSession(
     where: { sessionId, userId: ctx.principal.userId },
   });
   if (!row) {
-    throw new McpToolError('not_found', 'Session not found.');
+    throw new McpToolError(
+      'not_found',
+      'Session not found. Use a session_id from me_list_sessions.',
+    );
   }
   return { repoId: row.repoId ?? null };
 }

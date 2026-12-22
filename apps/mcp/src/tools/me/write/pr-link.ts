@@ -14,7 +14,10 @@ type Input = { session_id: string; repo: string; number: number };
 async function currentLink(ctx: ToolCtx, input: Input) {
   const { repoId } = await ownSession(ctx, input.session_id, { allRuns: true });
   if (!repoId) {
-    throw new McpToolError('invalid_input', 'This session has no repository context to link.');
+    throw new McpToolError(
+      'invalid_input',
+      'This session has no repository, so it cannot be linked to a pull request.',
+    );
   }
   const db = ctx.allRunsDb(OWN_SESSION_REASON);
   const repo = await db.repo.findUnique({
@@ -23,7 +26,10 @@ async function currentLink(ctx: ToolCtx, input: Input) {
   });
   const full = repo ? `${repo.githubOwner}/${repo.githubName}`.toLowerCase() : null;
   if (full !== input.repo.trim().toLowerCase()) {
-    throw new McpToolError('invalid_input', "That repository is not this session's repository.");
+    throw new McpToolError(
+      'invalid_input',
+      "That is not this session's repository. Use the repo that me_get_session shows.",
+    );
   }
   const link = await db.sessionPRLink.findFirst({
     select: { linkSource: true },
@@ -95,7 +101,10 @@ export const unlinkPullRequestTool = defineTool(
     async preview(ctx, input) {
       const link = await currentLink(ctx, input);
       if (link.linkSource !== 'MANUAL') {
-        throw new McpToolError('conflict', 'Only manually-added links can be removed.');
+        throw new McpToolError(
+          'conflict',
+          'This link was found automatically, so it cannot be removed. Only links added by hand can.',
+        );
       }
       return {
         beforeHash: await image(link),

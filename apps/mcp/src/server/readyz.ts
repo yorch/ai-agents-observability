@@ -1,4 +1,5 @@
-import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import { BUCKET_PROBE_TIMEOUT_MS, probeBucket } from '@ai-agents-observability/queries/s3';
+import { S3Client } from '@aws-sdk/client-s3';
 import { Hono } from 'hono';
 
 import type { Config } from '../config';
@@ -16,8 +17,6 @@ export type ReadinessProbes = {
   db(): Promise<void>;
   s3(): Promise<void>;
 };
-
-export const PROBE_TIMEOUT_MS = 3_000;
 
 type S3Config = Pick<
   Config,
@@ -50,9 +49,7 @@ export function createBucketProbe(config: S3Config): () => Promise<void> {
       forcePathStyle: config.s3_force_path_style,
       region: config.s3_region,
     });
-    await client.send(new HeadBucketCommand({ Bucket: config.s3_bucket }), {
-      abortSignal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
+    await probeBucket(client, config.s3_bucket);
   };
 }
 
@@ -68,7 +65,10 @@ export function createDefaultProbes(
   };
 }
 
-export function readyzRoutes(probes: ReadinessProbes, timeoutMs: number = PROBE_TIMEOUT_MS): Hono {
+export function readyzRoutes(
+  probes: ReadinessProbes,
+  timeoutMs: number = BUCKET_PROBE_TIMEOUT_MS,
+): Hono {
   const app = new Hono();
   app.get('/readyz', async (c) => {
     const run = async (probe: () => Promise<void>): Promise<'ok' | 'fail'> => {

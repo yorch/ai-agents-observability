@@ -44,7 +44,8 @@ APP_ENV_FILE=.env.production docker compose --env-file .env.production \
   -f docker-compose.infra.yml -f docker-compose.prod.yml up -d
 ```
 
-See [The production env file](#the-production-env-file) for what each step does.
+See [The production env file](#the-production-env-file) for what each step does. Next, create the
+[first user and first admin](#first-user-and-first-admin).
 
 Compose v2.30 or newer is required for raw service env files, which preserve literal
 `$` characters in application secrets. Values Compose interpolates into the model
@@ -121,6 +122,69 @@ curl -fsSL https://raw.githubusercontent.com/yorch/ai-agents-observability/main/
 ```
 
 After install, `aiot install` runs delivery as two resident background services (the default) or, with `--mode on-demand`, as a short-lived drainer started by agent hooks, with no service registered. See [hook-binary.md](./hook-binary.md).
+
+## First user and first admin
+
+A new install has no accounts, and nobody is an org admin until you name one. Do this once the
+stack is running.
+
+**With `just`:**
+
+```bash
+just prod-user --email you@example.com --role org-admin
+```
+
+If you built the images yourself (`just prod-source-up`), run `just prod-source-user` with the same
+arguments, so that your own image is used.
+
+It asks for a password, creates the account and makes it an org admin. Then open the dashboard
+and sign in.
+
+**Without `just`** (the `migrations` image carries the script):
+
+```bash
+APP_ENV_FILE=.env.production docker compose --env-file .env.production \
+  -f docker-compose.infra.yml -f docker-compose.prod.yml \
+  run --rm --no-deps migrations \
+  bun run create-password-user.ts --email you@example.com --role org-admin
+```
+
+If you built the images yourself, add `-f docker-compose.self-hosted.yml` after
+`docker-compose.prod.yml`, so that your own image is used.
+
+**From a source checkout** (needs `DATABASE_URL`, which bun reads from `.env`):
+
+```bash
+bun run scripts/create-password-user.ts --email you@example.com --role org-admin
+```
+
+**On Kubernetes or with the server binaries:** see [kubernetes.md](./kubernetes.md#first-user-and-first-admin)
+and [binaries.md](./binaries.md#first-user-and-first-admin).
+
+**If you sign in with GitHub,** sign in once so that your account exists, then run the same command
+with `--github-login <login> --role org-admin` and no `--email`.
+
+The same command adds more email users (leave `--role` out for an ordinary member) and resets a
+password. To create the account from a script, pipe the password in; `--password` also works but
+leaves it in the shell history. After the first admin, change roles in the dashboard under
+**Admin → Org roles**. The command refuses to demote the only org admin.
+
+Teams come from GitHub. They appear when a member signs in with GitHub, or when ingest runs its
+team sync job with `GITHUB_SYNC_TOKEN` set. Accounts that only use email and password have no teams.
+
+## HTTPS is required
+
+Open the dashboard over HTTPS. In production the sign-in cookies are marked `Secure`, and browsers
+do not store those for a plain `http://` address, so signing in there leads back to the login page.
+The page shows a warning when this happens. The one exception is `http://localhost` on the same
+machine, which an SSH tunnel also gives you:
+
+```bash
+ssh -L 3000:localhost:3000 your-server   # then open http://localhost:3000
+```
+
+Put a reverse proxy with a certificate in front of web (the [Traefik overlay](#1-pre-built-images--docker-compose-default)
+does this), and set `APP_BASE_URL` to the `https://` address.
 
 ## The production env file
 
@@ -199,6 +263,27 @@ rejected. Run `just prod-check` before upgrading. It fails when:
 - **Ownership.** The one-shot `data-permissions` container gives `./data/prometheus` and
   `./data/grafana` to the users those services run as. No action needed.
 - **TimescaleDB** is pinned; see below.
+
+### After upgrading from 3.3.0 or earlier
+
+These apply to Compose and Kubernetes alike.
+
+- **Secret flags.** Run the `backfill-redaction` job once (`/admin/jobs`, or
+  `POST /admin/jobs/backfill-redaction/run` on ingest with the `x-admin-secret` header). It
+  corrects the flags of sessions already stored. Let it finish before you turn on the
+  secret-exposure alert.
+- **MCP clients** that connected before may have been given only `me:read`. Remove the server
+  in the client and add it again to approve more. Unknown tool arguments are now refused.
+- **Org viewers** no longer see figures about fewer than three developers. In a small
+  organization many tables read "Hidden". Org admins see everything; over MCP they need
+  `org:sessions` for that.
+- **Transcript sharing.** Members who hid their sessions from the team but had left transcripts
+  shared stop sharing transcripts too.
+- **`aiot login`** sends the computer's name as the label of the token. Only the token's owner
+  sees it.
+- **Scripts that read exports.** The report CSV has the new columns `change` and
+  `change_percent` and says "Cost" and "Active developers"; the personal export has a last
+  column `agent`.
 
 ### Upgrading TimescaleDB
 

@@ -20,7 +20,7 @@ import { putJudgeRationale } from '../lib/judge-rationales';
 import { readTranscript } from '../lib/read-transcript';
 import type { SseRequest } from '../lib/s3';
 import { scoreUpserts } from '../lib/scores';
-import { type JobRawDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRawDb, withJobRun } from './job-run';
 
 /**
  * The LLM-as-judge runner (P13-009).
@@ -374,6 +374,7 @@ export async function runJudgeSessions(
     const candidates = await selectJudgeCandidates(db, config);
 
     let scored = 0;
+    let failed = 0;
     for (const candidate of candidates) {
       try {
         if (await judgeOneSession(db, s3, bucket, candidate, config, client, logger)) {
@@ -382,6 +383,7 @@ export async function runJudgeSessions(
       } catch (err) {
         // One bad session (a provider error, a corrupt object) must not abort
         // the pass — the rest of the batch is still worth judging.
+        failed++;
         logger?.warn(
           { err, jobName: JOB_NAME, sessionId: candidate.session_id },
           'judge: failed to score session',
@@ -399,5 +401,6 @@ export async function runJudgeSessions(
       },
       'Judge pass complete',
     );
+    return itemOutcome(failed, candidates.length, 'sessions');
   });
 }

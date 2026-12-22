@@ -1,5 +1,6 @@
+import { HeldRows } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, CardEmpty, Cell, ChartHover, Row, Stat, Table } from '@/components/ui';
+import { BarChart, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtDayShort, fmtHoursShort, fmtUsd } from '@/lib/fmt';
 import {
   getOrgCheckHealth,
@@ -8,8 +9,11 @@ import {
   getPRWeeklyTrend,
   getTopReposByPR,
 } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { MIN_GROUP_USERS, PR_COST_NOTE } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Delivery · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgDeliveryPage({
@@ -17,7 +21,8 @@ export default async function OrgDeliveryPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
+  const canView = canViewIndividuals(orgRole);
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
@@ -26,19 +31,21 @@ export default async function OrgDeliveryPage({
 
   const [stats, weeklyTrend, topRepos, reviews, checkHealth] = await Promise.all([
     getOrgPRDeliveryStats(since),
-    getPRWeeklyTrend(trendWeeks),
-    getTopReposByPR(since),
+    getPRWeeklyTrend(trendWeeks, canView),
+    getTopReposByPR(since, canView),
     getOrgReviewHealth(since),
     getOrgCheckHealth(since),
   ]);
 
-  const maxPRs = Math.max(...weeklyTrend.map((w) => w.mergedPRs), 1);
+  const anyWeekHidden = weeklyTrend.some((w) => w.totalCostUsd === null);
+  const weekCost = (usd: number | null) => (usd === null ? 'Hidden' : fmtUsd(usd));
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`PR throughput, cycle time, and cost · trailing ${range} days`}
+        description="Pull requests: how many, how fast, and what agent work on them cost"
+        population="all pull requests in the connected repos"
         range={range}
         title="Delivery"
       />
@@ -46,7 +53,7 @@ export default async function OrgDeliveryPage({
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat
-          label={`PRs opened (${range}d)`}
+          label="PRs opened"
           value={stats.totalPRs.toString()}
           sub={`${stats.mergedPRs} merged`}
         />
@@ -90,41 +97,18 @@ export default async function OrgDeliveryPage({
           <h2 className="mb-4 font-display text-sm font-semibold text-text">
             Weekly merged PRs ({trendWeeks} weeks)
           </h2>
-          {/*
-            `mergedPRs` is rendered above each bar, but `totalCostUsd` lived only
-            in `title` — unreachable by keyboard, unreliable to a screen reader,
-            absent on touch. House grammar instead: data-tip marks inside
-            ChartHover, each focusable with an aria-label carrying BOTH values,
-            plus the data table that makes the series readable rather than merely
-            reachable (tabbing N bars to hear N numbers is not reading a trend).
-          */}
-          <ChartHover>
-            <div className="flex items-end gap-1 h-24">
-              {weeklyTrend.map((w) => {
-                const height = Math.max(4, (w.mergedPRs / maxPRs) * 96);
-                const label = fmtDayShort(new Date(w.week));
-                const cost = fmtUsd(w.totalCostUsd);
-                return (
-                  <div
-                    key={w.week.toISOString()}
-                    className="flex-1 flex flex-col items-center gap-1"
-                  >
-                    <span className="text-[10px] text-text-3">{w.mergedPRs}</span>
-                    <div
-                      role="img"
-                      // biome-ignore lint/a11y/noNoninteractiveTabindex: chart marks need keyboard tooltip parity
-                      tabIndex={0}
-                      aria-label={`${label}: ${w.mergedPRs} merged PRs, ${cost} total`}
-                      data-tip={`${label}|${w.mergedPRs} PRs · ${cost}`}
-                      className="w-full rounded-t bg-accent-muted min-h-1 outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent"
-                      style={{ height: `${height}px` }}
-                    />
-                    <span className="text-[9px] text-text-3">{label}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </ChartHover>
+          <BarChart
+            data={weeklyTrend.map((w) => ({
+              label: fmtDayShort(new Date(w.week)),
+              tip: `${w.mergedPRs.toLocaleString()} ${w.mergedPRs === 1 ? 'PR' : 'PRs'} · ${w.totalCostUsd === null ? 'cost hidden' : fmtUsd(w.totalCostUsd)}`,
+              values: [w.mergedPRs],
+            }))}
+            format={(v) => v.toLocaleString()}
+            integer
+            series={['Merged PRs']}
+            xTitle="Week starting (UTC)"
+            yTitle="Merged PRs"
+          />
           <details className="mt-4 text-sm text-text-2">
             <summary className="cursor-pointer text-text-3">View chart data</summary>
             <Table
@@ -138,17 +122,23 @@ export default async function OrgDeliveryPage({
                 <Row key={w.week.toISOString()}>
                   <Cell>{fmtDayShort(new Date(w.week))}</Cell>
                   <Cell num>{w.mergedPRs.toLocaleString()}</Cell>
-                  <Cell num>{fmtUsd(w.totalCostUsd)}</Cell>
+                  <Cell num>{weekCost(w.totalCostUsd)}</Cell>
                 </Row>
               ))}
             </Table>
           </details>
+          {anyWeekHidden && (
+            <p className="mt-3 text-xs text-text-3">
+              A week without a cost is hidden to protect individuals: fewer than {MIN_GROUP_USERS}{' '}
+              developers worked on its pull requests.
+            </p>
+          )}
         </Card>
       )}
 
       {/* Review health */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">Review health ({range}d)</h2>
+        <h2 className="font-display text-sm font-semibold text-text">Review health</h2>
         {reviews.reviewedPrs === 0 ? (
           <CardEmpty>
             No submitted reviews recorded in this period. Review data arrives via the
@@ -177,9 +167,7 @@ export default async function OrgDeliveryPage({
 
       {/* CI check health */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Failing CI checks ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Failing CI checks</h2>
         {checkHealth.length === 0 ? (
           <CardEmpty>
             No failing check runs recorded in this period. Per-run outcomes arrive via the check_run
@@ -223,42 +211,41 @@ export default async function OrgDeliveryPage({
 
       {/* Top repos by PR activity */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Top repos by merged PRs ({range}d)
-        </h2>
-        {topRepos.length === 0 ? (
-          <CardEmpty>No merged PRs in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Repo' },
-              { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Median TTM' },
-              { align: 'right', label: 'Avg cost / PR' },
-            ]}
-          >
-            {topRepos.map((r) => (
-              <Row key={`${r.repoOwner}/${r.repoName}`}>
-                <Cell className="text-xs text-text">
-                  {r.repoOwner}/{r.repoName}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.mergedPRs}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {fmtHoursShort(r.medianTimeToMergeHours)}
-                </Cell>
-                <Cell num>{r.avgCostUsd > 0 ? fmtUsd(r.avgCostUsd) : '—'}</Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <h2 className="font-display text-sm font-semibold text-text">Top repos by merged PRs</h2>
+        <HeldRows
+          empty={<CardEmpty>No merged PRs in this period.</CardEmpty>}
+          noun="repo"
+          rows={topRepos}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Repo' },
+                { align: 'right', label: 'Merged PRs' },
+                { align: 'right', label: 'Median time to merge' },
+                { align: 'right', label: 'Avg cost / PR' },
+              ]}
+            >
+              {shown.map((r) => (
+                <Row key={`${r.repoOwner}/${r.repoName}`}>
+                  <Cell className="text-xs text-text">
+                    {r.repoOwner}/{r.repoName}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {r.mergedPRs}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {fmtHoursShort(r.medianTimeToMergeHours)}
+                  </Cell>
+                  <Cell num>{r.avgCostUsd > 0 ? fmtUsd(r.avgCostUsd) : '—'}</Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
-      <p className="text-xs text-text-3 text-center pt-2">
-        PR cost reflects sessions from users who share metadata with the org. TTM = time from PR
-        open to merge.
-      </p>
+      <p className="text-xs text-text-3 text-center pt-2">{PR_COST_NOTE}</p>
     </div>
   );
 }

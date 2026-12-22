@@ -47,6 +47,7 @@ function makeDb(store: Map<string, FakeToken>) {
       findFirst: vi.fn(
         async ({ where }: { where: { tokenHash: string } }) => store.get(where.tokenHash) ?? null,
       ),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
   };
 }

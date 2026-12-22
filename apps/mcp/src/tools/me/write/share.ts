@@ -1,11 +1,40 @@
 import { revokeShare, shareSession } from '@ai-agents-observability/actions';
-import { meRevokeSessionShare, meShareSession } from '@ai-agents-observability/schemas';
+import {
+  agentDisplayName,
+  meRevokeSessionShare,
+  meShareSession,
+} from '@ai-agents-observability/schemas';
 
 import type { ToolCtx } from '../../registry';
 import { defineTool, hashBeforeImage, McpToolError, unwrapAction } from '../../registry';
 import { ownSession, requireUuid, ut } from './shared';
 
 const DAY_MS = 86_400_000;
+
+/** What the session is, so an approver does not have to recognise it by its id. */
+async function sessionLabel(ctx: ToolCtx, sessionId: string): Promise<string> {
+  const s = await ctx.db.session.findFirst({
+    select: {
+      agentType: true,
+      gitBranch: true,
+      repo: { select: { githubName: true, githubOwner: true } },
+      startedAt: true,
+      userMessageCount: true,
+    },
+    where: { sessionId, userId: ctx.principal.userId },
+  });
+  if (!s) {
+    return sessionId;
+  }
+  const prompts = `${s.userMessageCount} ${s.userMessageCount === 1 ? 'prompt' : 'prompts'}`;
+  return [
+    s.repo ? `${s.repo.githubOwner}/${s.repo.githubName}` : 'no repository',
+    ...(s.gitBranch ? [`branch ${s.gitBranch}`] : []),
+    `started ${s.startedAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+    agentDisplayName(s.agentType),
+    prompts,
+  ].join(', ');
+}
 
 /** Ids of the shares currently live on the session: the state a new share is judged against. */
 async function liveShareIds(ctx: ToolCtx, sessionId: string): Promise<string[]> {
@@ -64,11 +93,16 @@ export const shareSessionTool = defineTool(
         where: { id: ctx.principal.userId },
       });
       if (self?.email?.trim().toLowerCase() === recipient) {
-        throw new McpToolError('forbidden', 'You cannot share a session with yourself.');
+        throw new McpToolError(
+          'forbidden',
+          'You cannot share a session with yourself. Send the email of someone else.',
+        );
       }
+      const session = ut(await sessionLabel(ctx, input.session_id));
       return {
         beforeHash: await hashBeforeImage({ live: await liveShareIds(ctx, input.session_id) }),
         diff: [
+          { after: session, before: session, field: 'session' },
           {
             after: ut(recipient),
             before: null,
@@ -78,7 +112,7 @@ export const shareSessionTool = defineTool(
         ],
         targets: [input.session_id],
         will_change:
-          'Give the recipient read access to this session, including its transcript, until the share expires.',
+          'Give the recipient read access to this session, including its transcript, until the share expires. Check the address: if no active account here uses it, nothing is shared.',
       };
     },
   },
@@ -117,7 +151,10 @@ async function resolveShare(ctx: ToolCtx, input: RevokeInput) {
           },
   });
   if (!grant) {
-    throw new McpToolError('not_found', 'Share not found.');
+    throw new McpToolError(
+      'not_found',
+      'Share not found. me_get_session with include ["shares"] lists them.',
+    );
   }
   return grant;
 }
@@ -145,13 +182,13 @@ export const revokeShareTool = defineTool(
     async preview(ctx, input) {
       const grant = await resolveShare(ctx, input);
       if (grant.revokedAt) {
-        throw new McpToolError('conflict', 'That share was already revoked.');
+        throw new McpToolError('conflict', 'That share was already revoked. Nothing more to do.');
       }
       // The owner ends shares they made. Access an admin approved is not theirs to end.
       if (grant.grantedByUserId !== ctx.principal.userId) {
         throw new McpToolError(
           'forbidden',
-          'An admin approved this access. You can see it, but only an admin can end it.',
+          'An admin approved this access. You can see it, but only an org admin can end it. Ask one.',
         );
       }
       const who = await ctx.db.user.findUnique({
@@ -161,9 +198,11 @@ export const revokeShareTool = defineTool(
       const recipient = ut(
         who?.email ?? who?.githubLogin ?? who?.displayName ?? grant.granteeUserId,
       );
+      const session = ut(await sessionLabel(ctx, input.session_id));
       return {
         beforeHash: await revokeImage(grant),
         diff: [
+          { after: session, before: session, field: 'session' },
           { after: null, before: recipient, field: 'recipient' },
           { after: true, before: false, field: 'revoked' },
         ],

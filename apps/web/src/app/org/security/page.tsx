@@ -1,10 +1,12 @@
 import { getSecurityAuditCounts } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
+import { HeldRows, HeldStat, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Badge, type BadgeTone, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtBytes, fmtDayShort } from '@/lib/fmt';
+import { orgViewIsHidden } from '@/lib/org-queries';
 import '@/lib/queries-config';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import {
   type CategoryExposureRow,
   getCategoryExposure,
@@ -14,8 +16,11 @@ import {
   getRedactionExposure,
   getRepoExposure,
 } from '@/lib/security-queries';
+import { held, shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 import { TOOL_CATEGORY_META } from '@/lib/tool-category-labels';
+
+export const metadata = { title: 'Security · Org' };
 
 export const dynamic = 'force-dynamic';
 
@@ -57,49 +62,61 @@ export default async function OrgSecurityPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
+  const canView = canViewIndividuals(orgRole);
+  if (await orgViewIsHidden(since, canView)) {
+    return <HiddenOrgView range={range} title="Security" />;
+  }
 
   const [categories, repoExposure, egress, largeOutputs, redaction, recentExposures, auditCounts] =
     await Promise.all([
-      getCategoryExposure(since),
-      getRepoExposure(since),
-      getEgressServers(since),
-      getLargeOutputEvents(since),
-      getRedactionExposure(since),
-      getRecentSecretExposures(since),
+      getCategoryExposure(since, canView),
+      getRepoExposure(since, canView),
+      getEgressServers(since, canView),
+      getLargeOutputEvents(since, canView),
+      getRedactionExposure(since, canView),
+      getRecentSecretExposures(since, canView),
       getSecurityAuditCounts(since),
     ]);
   const { exports, sessionViews, transcriptViews } = auditCounts;
 
-  const highRiskCalls = categories
-    .filter((c) => CATEGORY_META[c.category]?.risk === 'high')
-    .reduce((s, c) => s + c.totalCalls, 0);
-  const totalEgressCalls = egress.reduce((s, e) => s + e.totalCalls, 0);
+  const isHighRisk = (category: string) => CATEGORY_META[category]?.risk === 'high';
+  // Which categories are hidden is known, so the figure is only marked for one of its own.
+  const highRisk = held(
+    shownRows(categories).filter((c) => isHighRisk(c.category)),
+    categories.hidden?.names.some(isHighRisk) ? categories.hidden : undefined,
+  );
+  const highRiskCalls = shownRows(highRisk).reduce((s, c) => s + c.totalCalls, 0);
+  const totalEgressCalls = shownRows(egress).reduce((s, e) => s + e.totalCalls, 0);
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`AI-agent data-flow & access posture · trailing ${range} days · visibility-scoped, no individual content`}
+        description="What access agents used, and where data could go. Counts only, no content"
         range={range}
         title="Security"
       />
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat
+        <HeldStat
           label="High-risk tool calls"
-          value={highRiskCalls.toLocaleString()}
+          noun="category"
+          rows={highRisk}
+          value={() => highRiskCalls.toLocaleString()}
           sub="code execution + network"
-          accent={highRiskCalls > 0 ? 'warn' : undefined}
+          accent={() => (highRiskCalls > 0 ? 'warn' : undefined)}
         />
-        <Stat
+        <HeldStat
           label="External services (MCP)"
-          value={egress.length.toString()}
-          sub={`${totalEgressCalls.toLocaleString()} egress calls`}
+          noun="server"
+          rows={egress}
+          value={(shown) => shown.length.toString()}
+          sub={`${totalEgressCalls.toLocaleString()} calls`}
         />
         <Stat
           label="Privileged views"
@@ -112,187 +129,220 @@ export default async function OrgSecurityPage({
       {/* Tool-category exposure */}
       <Card
         title="Tool-category exposure"
-        caption="What kinds of powerful access the agents used, and how widely. Includes sub-agent spawns; uncategorised calls excluded."
+        caption="What kinds of access agents used, and how widely. Includes calls that start a subagent; leaves out calls with no category."
         contentClassName="space-y-3"
       >
-        {categories.length === 0 ? (
-          <CardEmpty>No tool activity in this period.</CardEmpty>
-        ) : (
-          <CategoryTable rows={categories} />
-        )}
+        <HeldRows
+          empty={<CardEmpty>No tool activity in this period.</CardEmpty>}
+          noun="category"
+          rows={categories}
+        >
+          {(shown) => <CategoryTable rows={shown} />}
+        </HeldRows>
       </Card>
 
       {/* Per-repo exposure */}
       <Card
         title="Exposure by repo"
-        caption="Repos ranked by code-execution and network egress — where a data-exposure review starts."
+        caption="Repos with the most code execution and network calls. Start a review of data exposure here."
         contentClassName="space-y-3"
       >
-        {repoExposure.length === 0 ? (
-          <CardEmpty>No exec/web/write activity in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Repo' },
-              { align: 'right', label: 'Exec' },
-              { align: 'right', label: 'Network' },
-              { align: 'right', label: 'Writes' },
-            ]}
-          >
-            {repoExposure.map((r) => (
-              <Row key={r.repoName}>
-                <Cell className="text-xs text-text">{r.repoName}</Cell>
-                <Cell num className="text-text">
-                  {r.execCalls.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text">
-                  {r.webCalls.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.writeCalls.toLocaleString()}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No exec/web/write activity in this period.</CardEmpty>}
+          noun="repo"
+          rows={repoExposure}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Repo' },
+                { align: 'right', label: 'Exec' },
+                { align: 'right', label: 'Network' },
+                { align: 'right', label: 'Writes' },
+              ]}
+            >
+              {shown.map((r) => (
+                <Row key={r.repoName}>
+                  <Cell className="text-xs text-text">{r.repoName}</Cell>
+                  <Cell num className="text-text">
+                    {r.execCalls.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text">
+                    {r.webCalls.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {r.writeCalls.toLocaleString()}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       {/* External egress */}
       <Card
         title="External egress (MCP servers)"
-        caption="Each MCP server is an external service the agents reached — an egress inventory for security review."
+        caption="Every MCP server is a service outside the agent that data can go to."
         contentClassName="space-y-3"
       >
-        {egress.length === 0 ? (
-          <CardEmpty>No MCP calls in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Server' },
-              { align: 'right', label: 'Calls' },
-              { align: 'right', label: 'Users' },
-              { align: 'right', label: 'Repos' },
-              { align: 'right', label: 'Data out' },
-            ]}
-          >
-            {egress.map((e) => (
-              <Row key={e.server}>
-                <Cell className="text-xs text-text">{e.server}</Cell>
-                <Cell num className="text-text-2">
-                  {e.totalCalls.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {e.distinctUsers}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {e.distinctRepos}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {fmtBytes(e.totalOutputBytes)}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No MCP calls in this period.</CardEmpty>}
+          noun="server"
+          rows={egress}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Server' },
+                { align: 'right', label: 'Calls' },
+                { align: 'right', label: 'Developers' },
+                { align: 'right', label: 'Repos' },
+                { align: 'right', label: 'Data out' },
+              ]}
+            >
+              {shown.map((e) => (
+                <Row key={e.server}>
+                  <Cell className="text-xs text-text">{e.server}</Cell>
+                  <Cell num className="text-text-2">
+                    {e.totalCalls.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {e.distinctUsers}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {e.distinctRepos}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {fmtBytes(e.totalOutputBytes)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       {/* Secret exposure by class */}
       <Card
         title="Secret exposure by class"
-        caption="Sessions whose shipped transcript matched a redaction class before it hit storage. Forward-looking only — historical transcripts are not backfilled."
+        caption="Sessions in which a key, token or password was found. It was removed before the transcript was stored."
         contentClassName="space-y-3"
       >
         <p className="text-xs text-text-2">
-          <span className="font-mono text-text">{redaction.sessionsWithSecrets}</span> of{' '}
-          <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
-          transcripts in this window matched a redaction class.
+          <span className="font-mono text-text">
+            {redaction.sessionsWithSecrets ?? 'Hidden to protect individuals:'}
+          </span>{' '}
+          of <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
+          transcripts in this period had a secret removed.
         </p>
-        {redaction.classes.length === 0 ? (
-          <CardEmpty>
-            No redaction classes recorded in this period. Capture began when the{' '}
-            <code className="font-mono text-text-2">redaction_flags</code> column was added;
-            historical transcripts are not backfilled.
-          </CardEmpty>
-        ) : (
-          <Table columns={[{ label: 'Class' }, { align: 'right', label: 'Sessions' }]}>
-            {redaction.classes.map((c) => (
-              <Row key={c.redactionClass}>
-                <Cell className="text-text">
-                  {REDACTION_CLASS_LABELS[c.redactionClass] ?? c.redactionClass}
-                </Cell>
-                <Cell num className="text-text">
-                  {c.sessionCount.toLocaleString()}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={
+            <CardEmpty>
+              No secrets were redacted in this period. Sessions from before an upgrade may be
+              missing: ask your operator to run the backfill-redaction job.
+            </CardEmpty>
+          }
+          noun="class"
+          rows={redaction.classes}
+        >
+          {(shown) => (
+            <Table columns={[{ label: 'Class' }, { align: 'right', label: 'Sessions' }]}>
+              {shown.map((c) => (
+                <Row key={c.redactionClass}>
+                  <Cell className="text-text">
+                    {REDACTION_CLASS_LABELS[c.redactionClass] ?? c.redactionClass}
+                  </Cell>
+                  <Cell num className="text-text">
+                    {c.sessionCount.toLocaleString()}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
-      {/* Recent secret exposures */}
-      <Card
-        title="Recent secret exposures"
-        caption="Sessions whose shipped transcript matched a redaction class — where a secret-exposure review starts. Classes only; no secret values are stored."
-        contentClassName="space-y-3"
-      >
-        {recentExposures.length === 0 ? (
-          <CardEmpty>No sessions with redaction flags in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'When' },
-              { label: 'Agent' },
-              { label: 'Repo' },
-              { label: 'Classes' },
-            ]}
-          >
-            {recentExposures.map((r) => (
-              <Row key={r.sessionId}>
-                <Cell className="text-xs text-text-2">{fmtDayShort(r.startedAt)}</Cell>
-                <Cell className="text-xs text-text">{agentDisplayName(r.agentType)}</Cell>
-                <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
-                <Cell className="text-xs text-text-2">
-                  {r.redactionClasses.map((c) => REDACTION_CLASS_LABELS[c] ?? c).join(', ')}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+      {/* Not a secret, and in nearly every session, so it is kept out of the numbers above. */}
+      <Card title="Personal data" caption="Email addresses, removed before storage like secrets.">
+        <p className="text-xs text-text-2">
+          <span className="font-mono text-text">
+            {redaction.sessionsWithPersonalData ?? 'Hidden to protect individuals:'}
+          </span>{' '}
+          of <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
+          transcripts in this period had an email address removed. Most come from commit authors, so
+          a high number is normal. They do not count as secrets or trigger the secret alert.
+        </p>
       </Card>
+
+      {/* One row is one session, so only for a reader who may see individuals. */}
+      {canView && (
+        <Card
+          title="Recent secret exposures"
+          caption="The latest sessions in which a secret was found. Start a review here. Only the kind of secret is kept, never its value."
+          contentClassName="space-y-3"
+        >
+          {recentExposures.length === 0 ? (
+            <CardEmpty>No secrets were redacted in this period.</CardEmpty>
+          ) : (
+            <Table
+              columns={[
+                { label: 'When' },
+                { label: 'Agent' },
+                { label: 'Repo' },
+                { label: 'Classes' },
+              ]}
+            >
+              {recentExposures.map((r) => (
+                <Row key={r.sessionId}>
+                  <Cell className="text-xs text-text-2">{fmtDayShort(r.startedAt)}</Cell>
+                  <Cell className="text-xs text-text">{agentDisplayName(r.agentType)}</Cell>
+                  <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
+                  <Cell className="text-xs text-text-2">
+                    {r.redactionClasses.map((c) => REDACTION_CLASS_LABELS[c] ?? c).join(', ')}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </Card>
+      )}
 
       {/* Large data movements */}
-      <Card
-        title="Largest data movements"
-        caption="Biggest single tool outputs on network / MCP / file-read — the rows to eyeball first. Sizes only; no content is stored."
-        contentClassName="space-y-3"
-      >
-        {largeOutputs.length === 0 ? (
-          <CardEmpty>No sized tool outputs in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'When' },
-              { label: 'Tool' },
-              { label: 'Repo' },
-              { align: 'right', label: 'Output' },
-            ]}
-          >
-            {largeOutputs.map((r, i) => (
-              <Row key={`${r.sessionId}-${i}`}>
-                <Cell className="text-xs text-text-2">{fmtDayShort(r.ts)}</Cell>
-                <Cell className="text-xs">
-                  <span className="font-mono text-text">{r.toolName ?? '—'}</span>
-                  {r.category && <span className="ml-1.5 text-text-3">{r.category}</span>}
-                </Cell>
-                <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
-                <Cell num className="text-text-2">
-                  {fmtBytes(r.outputBytes)}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
-      </Card>
+      {canView && (
+        <Card
+          title="Largest data movements"
+          caption="Biggest single tool outputs on network / MCP / file-read — the rows to eyeball first. Sizes only; no content is stored."
+          contentClassName="space-y-3"
+        >
+          {largeOutputs.length === 0 ? (
+            <CardEmpty>No sized tool outputs in this period.</CardEmpty>
+          ) : (
+            <Table
+              columns={[
+                { label: 'When' },
+                { label: 'Tool' },
+                { label: 'Repo' },
+                { align: 'right', label: 'Output' },
+              ]}
+            >
+              {largeOutputs.map((r, i) => (
+                <Row key={`${r.sessionId}-${i}`}>
+                  <Cell className="text-xs text-text-2">{fmtDayShort(r.ts)}</Cell>
+                  <Cell className="text-xs">
+                    <span className="font-mono text-text">{r.toolName ?? '—'}</span>
+                    {r.category && <span className="ml-1.5 text-text-3">{r.category}</span>}
+                  </Cell>
+                  <Cell className="text-xs text-text-2">{r.repoName ?? '—'}</Cell>
+                  <Cell num className="text-text-2">
+                    {fmtBytes(r.outputBytes)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </Card>
+      )}
 
       <p className="text-xs text-text-3 text-center pt-2">
         Aggregate and visibility-scoped: only developers who share metadata with the org contribute,
@@ -312,7 +362,7 @@ function CategoryTable({ rows }: { rows: CategoryExposureRow[] }) {
         { label: 'Risk' },
         { label: 'Volume' },
         { align: 'right', label: 'Calls' },
-        { align: 'right', label: 'Users' },
+        { align: 'right', label: 'Developers' },
         { align: 'right', label: 'Repos' },
       ]}
     >

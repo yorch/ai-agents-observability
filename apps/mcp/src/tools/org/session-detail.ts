@@ -84,7 +84,7 @@ export async function loadSessionDetail(
 ): Promise<DetailOut> {
   const session = await getSession(owner.ownerUserId, sessionId);
   if (!session) {
-    throw new McpToolError('not_found', 'Not found.');
+    throw new McpToolError('not_found', 'Session not found. Use a session_id from a session list.');
   }
   const want = new Set((include ?? []).filter((i) => SUPPORTED.has(i)));
   const uid = owner.ownerUserId;

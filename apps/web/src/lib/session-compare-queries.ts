@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import type {
   SessionComparison,
   SessionComparisonError,
@@ -120,7 +121,7 @@ export async function getComparePickSummary(sessionId: string): Promise<CompareP
     return null;
   }
   return {
-    ownerLabel: ctx.displayName ?? (ctx.ownerLogin ? `@${ctx.ownerLogin}` : 'Unknown user'),
+    ownerLabel: personLabel({ ...ctx, githubLogin: ctx.ownerLogin }),
     repoName: detail.repoName,
     startedAt: detail.startedAt,
   };

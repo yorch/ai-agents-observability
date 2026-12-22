@@ -974,6 +974,7 @@ describe('redirect URI rules at registration and authorization', () => {
     'http://127.0.0.1/cb',
     'http://127.0.0.1:53124/callback',
     'http://[::1]:8080/cb',
+    'http://localhost:33418/callback',
     'cursor://anysphere.cursor-mcp/oauth/callback',
     'vscode://ms-vscode.mcp/cb',
     'com.example.app:/oauth2redirect',
@@ -984,8 +985,7 @@ describe('redirect URI rules at registration and authorization', () => {
   });
 
   it.each([
-    ['localhost', 'http://localhost/cb'],
-    ['localhost with port', 'http://localhost:3000/cb'],
+    ['an http subdomain of localhost', 'http://app.localhost:3000/cb'],
     ['https localhost', 'https://localhost/cb'],
     ['a subdomain of localhost', 'https://app.localhost/cb'],
     ['http on a real host', 'http://app.example.com/cb'],
@@ -1036,6 +1036,32 @@ describe('redirect URI rules at registration and authorization', () => {
       'http://localhost:60123/cb',
       'https://127.0.0.1:60123/cb',
       'http://[::1]:60123/cb',
+    ]) {
+      const q = new URLSearchParams({
+        client_id: clientId,
+        code_challenge: await sha256Base64Url(VERIFIER),
+        code_challenge_method: 'S256',
+        redirect_uri: redirect,
+        resource: RESOURCE,
+        response_type: 'code',
+      });
+      const res = await s.req(`/oauth/authorize?${q}`);
+      expect(res.status, redirect).toBe(400);
+      expect(res.headers.get('location')).toBeNull();
+    }
+  });
+
+  it('localhost redirects need a port, ignore which one, and never match an IP literal', async () => {
+    const clientId = await s.newClient({ redirect_uris: ['http://localhost:1111/callback'] });
+    const ok = await s.consent(clientId, { redirect: 'http://localhost:60123/callback' });
+    expect(new URL(ok.location).host).toBe('localhost:60123');
+    for (const redirect of [
+      'http://localhost/callback',
+      'http://localhost:60123/other',
+      'http://127.0.0.1:60123/callback',
+      'http://[::1]:60123/callback',
+      'http://a.localhost:60123/callback',
+      'https://localhost:60123/callback',
     ]) {
       const q = new URLSearchParams({
         client_id: clientId,

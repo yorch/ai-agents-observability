@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { navGroupsFor, ORG_NAV } from '../src/components/shell/nav-model';
-import { railTeams } from '../src/components/shell/rail-teams';
+import { flatten } from '../src/components/shell/CommandPalette';
+import { meNav, navGroupsFor } from '../src/components/shell/nav-model';
+import { homeTeam, railTeams } from '../src/components/shell/rail-teams';
 
 const team = (name: string) => ({ githubSlug: name.toLowerCase(), name });
 const hrefs = (groups: ReturnType<typeof navGroupsFor>) =>
@@ -34,8 +35,27 @@ describe('railTeams', () => {
   });
 });
 
+describe('homeTeam', () => {
+  const teams = [team('Gamma'), team('Zeta')];
+
+  it('reopens the last team, and only one the viewer can still open', () => {
+    expect(homeTeam(teams, 'zeta')).toBe('zeta');
+    expect(homeTeam(teams, 'left-this-one')).toBe('gamma');
+    expect(homeTeam(teams, null)).toBe('gamma');
+    expect(homeTeam([], 'zeta')).toBeNull();
+  });
+});
+
+describe('the command palette', () => {
+  it('finds the settings tabs, which have no rail row', () => {
+    const found = flatten(meNav(), 'Me').map((c) => c.href);
+    expect(found).toContain('/me/settings/tokens');
+    expect(found).toContain('/me/settings/audit');
+  });
+});
+
 describe('navGroupsFor', () => {
-  const member = { activeTeam: null, canViewOrg: false, isAdmin: false, showGrants: false };
+  const member = { activeTeam: null, canViewOrg: false, isAdmin: false };
 
   it('gives a grant holder on /org/sessions/<id> their own nav, not the org one', () => {
     const links = hrefs(navGroupsFor('org', member));
@@ -43,8 +63,17 @@ describe('navGroupsFor', () => {
     expect(links.some((h) => h.startsWith('/org'))).toBe(false);
   });
 
-  it('keeps the org nav for an org viewer', () => {
-    expect(navGroupsFor('org', { ...member, canViewOrg: true })).toBe(ORG_NAV);
+  it('offers an org viewer only org pages they can open; session search is for admins', () => {
+    const viewer = hrefs(navGroupsFor('org', { ...member, canViewOrg: true }));
+    expect(viewer).toContain('/org/dashboard');
+    expect(viewer).not.toContain('/org/search');
+    expect(viewer).not.toContain('/org/sessions/compare');
+    const admin = hrefs(navGroupsFor('org', { ...member, canViewOrg: true, isAdmin: true }));
+    expect(admin).toEqual(expect.arrayContaining(['/org/search', '/org/sessions/compare']));
+  });
+
+  it('leads every member to what is shared with them', () => {
+    expect(hrefs(navGroupsFor('me', member))).toContain('/me/grants');
   });
 
   it('does not render admin or team links the viewer cannot open', () => {

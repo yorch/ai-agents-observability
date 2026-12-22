@@ -6,6 +6,7 @@ import {
   MODEL_TIERS,
   type ModelTier,
   parseTierOverrides,
+  TOOL_CATEGORIES,
 } from '@ai-agents-observability/schemas';
 
 import type { ActionCtx } from './ctx';
@@ -43,14 +44,25 @@ function summarizeList(entries: readonly string[]): string {
   return joined.length <= AUDIT_LIST_CHARS ? joined : `${joined.slice(0, AUDIT_LIST_CHARS)}…`;
 }
 
-/** Comma-separated text or a list -> trimmed, de-duplicated, capped entries. */
+/** Comma-separated text or a list -> trimmed, de-duplicated entries. */
 export function parseModelList(raw: string | readonly string[] | null | undefined): string[] {
   const parts = typeof raw === 'string' ? raw.split(',') : [...(raw ?? [])];
-  return [
-    ...new Set(
-      parts.map((e) => e.trim()).filter((e) => e.length > 0 && e.length <= MAX_ENTRY_LENGTH),
-    ),
-  ].slice(0, MAX_ENTRIES);
+  return [...new Set(parts.map((e) => e.trim()).filter((e) => e.length > 0))];
+}
+
+// Model ids as price tables and providers spell them: no spaces or punctuation beyond these.
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
+
+/** Why the list cannot be saved as typed, or null. Nothing is dropped silently. */
+function listProblem(entries: readonly string[], noun: string): string | null {
+  if (entries.length > MAX_ENTRIES) {
+    return `Too many ${noun}: ${entries.length} (at most ${MAX_ENTRIES}). Nothing was saved.`;
+  }
+  const long = entries.find((e) => e.length > MAX_ENTRY_LENGTH);
+  if (long) {
+    return `"${long.slice(0, 40)}…" is longer than ${MAX_ENTRY_LENGTH} characters. Nothing was saved.`;
+  }
+  return null;
 }
 
 export type ModelPolicyWriteValue = { message: string };
@@ -141,6 +153,13 @@ export async function setAllowedModels(
     return unknownAgent(input.agentType);
   }
   const allowedModels = parseModelList(input.models);
+  const invalid = allowedModels.find((m) => !MODEL_ID.test(m));
+  const problem =
+    listProblem(allowedModels, 'models') ??
+    (invalid ? `"${invalid}" is not a model id. Nothing was saved.` : null);
+  if (problem) {
+    return actionFail('invalid_input', problem);
+  }
   return adminWrite(ctx, async (tx) => {
     const before = await tx.modelPolicy.findUnique({
       select: { allowedModels: true },
@@ -188,6 +207,15 @@ export async function setCheapCategories(
     return unknownAgent(input.agentType);
   }
   const cheapCategories = parseModelList(input.categories);
+  const unknown = cheapCategories.find((c) => !(TOOL_CATEGORIES as readonly string[]).includes(c));
+  const problem =
+    listProblem(cheapCategories, 'categories') ??
+    (unknown
+      ? `"${unknown}" is not a tool category. Use: ${TOOL_CATEGORIES.join(', ')}. Nothing was saved.`
+      : null);
+  if (problem) {
+    return actionFail('invalid_input', problem);
+  }
   return adminWrite(ctx, async (tx) => {
     const before = await tx.modelPolicy.findUnique({
       select: { cheapCategories: true },

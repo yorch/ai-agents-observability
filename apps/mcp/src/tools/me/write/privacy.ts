@@ -34,7 +34,11 @@ function requested(
   return out;
 }
 
-const noop = () => new McpToolError('conflict', 'None of those privacy settings would change.');
+const noop = () =>
+  new McpToolError(
+    'conflict',
+    'None of those privacy settings would change: they already have these values. me_get_privacy_settings shows them.',
+  );
 
 export const updatePrivacyTool = defineTool(
   meUpdatePrivacySettings,

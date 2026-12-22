@@ -1,7 +1,7 @@
 import { Prisma } from '@ai-agents-observability/db';
 import { priceForModel } from '@ai-agents-observability/schemas';
 import { getPrisma } from './db';
-import { orgVisibleUserIds } from './org-queries';
+import { modelUsageSql, ORG_SESSIONS } from './model-usage';
 import { loadModelPrices, type ModelRates } from './price-source';
 
 export type CacheReadUsage = { agentType: string; cacheReadTokens: number; model: string };
@@ -41,18 +41,11 @@ export function computeCacheSavings(
 }
 
 export async function getOrgCacheSavings(since: Date): Promise<CacheSavings> {
-  const userIds = await orgVisibleUserIds(since);
-  if (userIds.length === 0) {
-    return { savedUsd: null, unpricedModels: [] };
-  }
   const rows = await getPrisma().$queryRaw<
     { agent_type: string; cache_read_tokens: bigint; model: string }[]
   >(Prisma.sql`
-    SELECT agent_type::text AS agent_type, model,
-           COALESCE(SUM(total_cache_read), 0)::bigint AS cache_read_tokens
-    FROM daily_cost_by_model
-    WHERE user_id = ANY(${userIds}::uuid[])
-      AND day >= date_trunc('day', ${since}::timestamptz)
+    SELECT agent_type, model, SUM(cache_read)::bigint AS cache_read_tokens
+    FROM ${modelUsageSql(ORG_SESSIONS, since)} m
     GROUP BY agent_type, model
   `);
   const usage = rows.map((r) => ({

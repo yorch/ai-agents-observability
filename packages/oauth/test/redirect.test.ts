@@ -15,6 +15,8 @@ describe('parseRedirectUri: accepted forms', () => {
     ['http://127.0.0.1:8123/callback', 'loopback'],
     ['http://127.0.0.1/callback', 'loopback'],
     ['http://[::1]:9000/cb', 'loopback'],
+    ['http://localhost:3000/callback', 'loopback'],
+    ['http://localhost/callback', 'loopback'],
     ['cursor://anysphere.cursor-mcp/oauth/callback', 'custom'],
     ['vscode://vscode.github-authentication/did-authenticate', 'custom'],
     ['com.example.app:/oauth2redirect', 'custom'],
@@ -28,8 +30,11 @@ describe('parseRedirectUri: accepted forms', () => {
 
 describe('parseRedirectUri: rejected forms', () => {
   it.each([
-    ['http://localhost:3000/cb', 'localhost'],
-    ['http://LOCALHOST/cb', 'localhost'],
+    ['http://foo.localhost:3000/cb', 'localhost subdomain'],
+    ['http://localhost.:3000/cb', 'localhost with a trailing dot'],
+    ['http://localhost.evil.example:3000/cb', 'localhost lookalike'],
+    ['http://user@localhost:3000/cb', 'userinfo'],
+    ['http://localhost:3000/cb#x', 'fragment'],
     ['https://localhost/cb', 'localhost'],
     ['https://foo.localhost/cb', 'localhost'],
     ['https://app.example.com/cb#frag', 'fragment'],
@@ -116,7 +121,7 @@ describe('validateRegisteredRedirectUris', () => {
 
   it('fails the whole list on one bad entry', () => {
     expect(
-      validateRegisteredRedirectUris(['https://a.example.com/cb', 'http://localhost/x']).ok,
+      validateRegisteredRedirectUris(['https://a.example.com/cb', 'https://localhost/x']).ok,
     ).toBe(false);
   });
 });
@@ -150,6 +155,28 @@ describe('matchRedirectUri', () => {
     expect(matchRedirectUri(['http://127.0.0.1/cb'], 'http://[::1]:7/cb')).toBeNull();
     // https on the same host is not loopback http.
     expect(matchRedirectUri(registered, 'https://127.0.0.1:1111/callback')).toBeNull();
+  });
+
+  it('matches localhost only with a port, any port, the same path and the same name', () => {
+    const named = ['http://localhost:3118/callback'];
+    expect(matchRedirectUri(named, 'http://localhost:60000/callback')).toBe(named[0]);
+    expect(matchRedirectUri(named, 'http://localhost:80/callback')).toBe(named[0]);
+    expect(matchRedirectUri(['http://localhost/callback'], 'http://localhost:60000/callback')).toBe(
+      'http://localhost/callback',
+    );
+    for (const no of [
+      'http://localhost/callback',
+      'http://localhost:60000/other',
+      'http://localhost:60000/callback?x=1',
+      'http://127.0.0.1:60000/callback',
+      'http://[::1]:60000/callback',
+      'https://localhost:60000/callback',
+    ]) {
+      expect(matchRedirectUri(named, no), no).toBeNull();
+    }
+    expect(
+      matchRedirectUri(['http://127.0.0.1/callback'], 'http://localhost:1/callback'),
+    ).toBeNull();
   });
 
   it('matches custom schemes exactly', () => {

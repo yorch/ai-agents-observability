@@ -37,10 +37,10 @@ vi.mock('@/lib/prisma', () => ({
 
 import { POST } from '../src/app/api/auth/device/poll/route';
 
-const poll = () =>
+const poll = (extra: object = {}) =>
   POST(
     new Request('http://x/api/auth/device/poll', {
-      body: JSON.stringify({ device_code: crypto.randomUUID() }),
+      body: JSON.stringify({ device_code: crypto.randomUUID(), ...extra }),
       method: 'POST',
     }),
   );
@@ -56,6 +56,16 @@ beforeEach(() => {
 });
 
 describe('POST /api/auth/device/poll', () => {
+  it.each([
+    ['a hostname', 'anns-laptop', 'anns-laptop'],
+    ['control characters and length', ` a\n\u202eb${'x'.repeat(200)}`, `a b${'x'.repeat(97)}`],
+    ['nothing, from an older CLI', undefined, undefined],
+    ['a value of the wrong type', 7, undefined],
+  ])('labels the token with the machine: %s', async (_, machine, label) => {
+    expect((await poll({ machine })).status).toBe(200);
+    expect(mocks.issueHookToken).toHaveBeenCalledWith(expect.anything(), 'u1', 365, label);
+  });
+
   it('issues an audited hook token', async () => {
     const res = await poll();
     expect(await res.json()).toEqual({

@@ -1,5 +1,6 @@
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { fmtDate, fmtHoursShort, fmtUsd } from '@/lib/fmt';
+import { PR_COST_NOTE } from '@/lib/small-groups';
 import type { TeamPrRollupRow } from '@/lib/team-queries';
 
 export function TeamPrRollupTable({ rows }: { rows: TeamPrRollupRow[] }) {
@@ -20,7 +21,7 @@ export function TeamPrRollupTable({ rows }: { rows: TeamPrRollupRow[] }) {
           { label: 'Author' },
           { label: 'Merged' },
           { label: 'Cost' },
-          { align: 'right', label: 'Sessions' },
+          { align: 'right', label: 'Sessions you can see' },
           { align: 'right', label: 'Time to merge' },
         ]}
       >
@@ -36,7 +37,7 @@ export function TeamPrRollupTable({ rows }: { rows: TeamPrRollupRow[] }) {
                 #{row.prNumber}
               </a>
             </Cell>
-            <Cell className="text-text-2 truncate max-w-xs">{row.title || '(untitled)'}</Cell>
+            <Cell className="text-text-2 min-w-48 max-w-xs">{row.title || '(untitled)'}</Cell>
             <Cell className="text-text-2 text-xs">{row.authorGithubLogin}</Cell>
             <Cell className="text-text-2 text-xs">{fmtDate(row.mergedAt)}</Cell>
             <Cell>
@@ -53,6 +54,7 @@ export function TeamPrRollupTable({ rows }: { rows: TeamPrRollupRow[] }) {
           </Row>
         ))}
       </Table>
+      <p className="text-xs text-text-3">{PR_COST_NOTE}</p>
     </Card>
   );
 }

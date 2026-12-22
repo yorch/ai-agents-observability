@@ -7,13 +7,18 @@ import { listSubagentFiles, subagentIdFromPath } from '../lib/claude-projects';
 import {
   type AssistantTurn,
   isAssistantEntry,
+  isTranscriptEntry,
   type NumberedTurn,
+  type OpenCall,
+  type RejectedCall,
+  RejectionReader,
   subagentMetadata,
   TurnGrouper,
   toolUseIdsMetadata,
 } from '../lib/claude-turns';
 import { dirExists, homeDir, mergeOwnedHooks, removeOwnedHooks } from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
+import { rejectedToolEvent } from '../lib/import-synth';
 import { log } from '../lib/log';
 import { agentStateDir } from '../lib/paths';
 import {
@@ -112,6 +117,8 @@ function renderSnippet(bin: string): string {
  * was measured in; `turns` is the assistant-turn ordinal, carried across reads so
  * `turn_number` keeps counting from where the previous Stop left off. `messageIds`
  * are the last API messages read, so one whose lines straddle two reads is billed once.
+ * `openCalls` are the tool calls read without their result, so a refusal that is written (or
+ * read) later still finds its call.
  *
  * WHY HERE AND NOT THE SQLITE QUEUE. The queue (lib/queue.ts) is the transport's,
  * opened by `hook-entry` purely to append rows; adding a cursor table would put a
@@ -122,7 +129,13 @@ function renderSnippet(bin: string): string {
  * once survived a "delete all local telemetry data". Codex's rollout cursors and
  * Gemini's token accumulators are already there; this is the same kind of thing.
  */
-type TurnCursor = { messageIds: string[]; offset: number; path: string | null; turns: number };
+type TurnCursor = {
+  messageIds: string[];
+  offset: number;
+  openCalls: OpenCall[];
+  path: string | null;
+  turns: number;
+};
 
 function cursorDir(): string {
   return agentStateDir('claude-code');
@@ -158,6 +171,7 @@ function readCursor(key: string, forPath: string): { cursor: TurnCursor; existed
         cursor: {
           messageIds: parsed.messageIds,
           offset: parsed.offset,
+          openCalls: Array.isArray(parsed.openCalls) ? parsed.openCalls : [],
           path: forPath,
           turns: typeof parsed.turns === 'number' ? parsed.turns : 0,
         },
@@ -167,7 +181,10 @@ function readCursor(key: string, forPath: string): { cursor: TurnCursor; existed
   } catch {
     // no cursor yet, or an unreadable one — start from the top of the file
   }
-  return { cursor: { messageIds: [], offset: 0, path: forPath, turns: 0 }, existed: false };
+  return {
+    cursor: { messageIds: [], offset: 0, openCalls: [], path: forPath, turns: 0 },
+    existed: false,
+  };
 }
 
 function writeCursor(key: string, cursor: TurnCursor): void {
@@ -214,6 +231,23 @@ function mintTurn(
     },
     ts: turn.ts,
     ...(agentId === null ? { turn_number: turnNumber } : {}),
+  } as ConformantEvent;
+}
+
+/**
+ * A call the developer refused, as the PostToolUse no hook sends for it. Built from the Stop
+ * template like the turns; ingest links it to its turn by `tool_use_id`.
+ */
+function mintRejection(
+  template: ConformantEvent,
+  call: RejectedCall,
+  agentId: string | null = null,
+): ConformantEvent {
+  return {
+    ...template,
+    ...rejectedToolEvent(call),
+    event_type: 'PostToolUse',
+    metadata: { source: 'claude-jsonl', ...subagentMetadata(agentId) },
   } as ConformantEvent;
 }
 
@@ -267,9 +301,14 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
     const { lines, newOffset } = readNewLines(transcriptPath, cursor.offset);
 
     const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
+    const rejections = new RejectionReader(cursor.openCalls);
+    const rejected: ConformantEvent[] = [];
     const minted: NewTurn[] = [];
     for (const line of lines) {
       const entry = safeJsonLine(line);
+      if (isTranscriptEntry(entry)) {
+        rejected.push(...rejections.add(entry).map((call) => mintRejection(template, call)));
+      }
       // A malformed line costs its own turn's usage and nothing else — the ordinal
       // does not advance for a line we could not read as an assistant entry, which
       // keeps live and import numbering in step (import skips it identically).
@@ -297,13 +336,17 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
       writeCursor(template.session_id, {
         messageIds: grouper.messageIdsThrough(grouper.count),
         offset: newOffset,
+        openCalls: rejections.open,
         path: transcriptPath,
         turns: grouper.count,
       }),
     );
     // No new turns (a Stop with nothing appended since the last one) falls back to
     // the ordinary single Stop, so the session's end signal is never lost.
-    return events.length > 0 ? events : null;
+    if (events.length === 0) {
+      return rejected.length > 0 ? [...rejected, template] : null;
+    }
+    return [...rejected, ...events];
   } catch (err) {
     log('warn', 'claude.usage.read_failed', { message: (err as Error).message });
     return null;
@@ -474,6 +517,8 @@ function* transcriptTail(
     return; // SessionEnd reads this file, after the parent's
   }
   const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
+  const rejections = new RejectionReader(cursor.openCalls);
+  let rejected: ConformantEvent[] = [];
   let pending: NewTurn[] = [];
   let offset = cursor.offset; // where the next window starts
   let covered = offset; // the byte just past the last line looked at
@@ -484,10 +529,15 @@ function* transcriptTail(
     const next: TurnCursor = {
       messageIds: grouper.messageIdsThrough(turns),
       offset: covered,
+      openCalls: rejections.open,
       path: transcriptPath,
       turns,
     };
-    const events = pending.map((t) => mintTurn(template, t.turn, t.turnNumber, agentId));
+    const events = [
+      ...rejected,
+      ...pending.map((t) => mintTurn(template, t.turn, t.turnNumber, agentId)),
+    ];
+    rejected = [];
     pending = [];
     doneAt = covered;
     return { commit: () => writeCursor(key, next), events };
@@ -530,6 +580,11 @@ function* transcriptTail(
             }
           }
           pending.push(added);
+        }
+      }
+      if (isTranscriptEntry(entry) && !parentUuids.has(entry.uuid ?? '')) {
+        for (const call of rejections.add(entry)) {
+          rejected.push(mintRejection(template, call, agentId));
         }
       }
       covered = end;

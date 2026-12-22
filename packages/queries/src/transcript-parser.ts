@@ -84,6 +84,8 @@ type Rec = Record<string, unknown>;
 
 /** What a parser remembers between lines. Every field is a join key from an earlier line. */
 type ParserState = {
+  /** Usage already given out, by Claude Code message id. */
+  claudeUsage: Map<string, TokenUsage>;
   /** Codex names the model on `turn_context`, not on the message. */
   codexModel: string | undefined;
   /** Gemini re-appends a message when it grows; what was already emitted for each id. */
@@ -184,6 +186,38 @@ function assistantLine(
     ...(extra.timestamp !== undefined && { timestamp: extra.timestamp }),
     ...(extra.usage !== undefined && { usage: extra.usage }),
   };
+}
+
+/**
+ * Claude Code writes one line per content block and repeats the message's whole usage on
+ * each. A line gets only what the message's earlier lines did not have, so adding up the
+ * lines gives the message once.
+ */
+function unreportedUsage(
+  state: ParserState,
+  messageId: unknown,
+  usage: TokenUsage,
+): TokenUsage | undefined {
+  const id = strOf(messageId);
+  if (!id) {
+    return usage;
+  }
+  const before = state.claudeUsage.get(id);
+  if (!before) {
+    state.claudeUsage.set(id, usage);
+    return usage;
+  }
+  const rest = {
+    cacheReadTokens: Math.max(0, usage.cacheReadTokens - before.cacheReadTokens),
+    inputTokens: Math.max(0, usage.inputTokens - before.inputTokens),
+    outputTokens: Math.max(0, usage.outputTokens - before.outputTokens),
+  };
+  state.claudeUsage.set(id, {
+    cacheReadTokens: before.cacheReadTokens + rest.cacheReadTokens,
+    inputTokens: before.inputTokens + rest.inputTokens,
+    outputTokens: before.outputTokens + rest.outputTokens,
+  });
+  return Object.values(rest).some((n) => n > 0) ? rest : undefined;
 }
 
 function toolUse(state: ParserState, id: unknown, name: unknown, input: unknown): ToolUseBlock {
@@ -319,13 +353,14 @@ function parseClaude(obj: Rec, message: Rec, type: string, state: ParserState): 
       : [];
 
     const rawUsage = message.usage as Record<string, number> | undefined;
-    const usage: TokenUsage | undefined = rawUsage
+    const reported: TokenUsage | undefined = rawUsage
       ? {
           cacheReadTokens: rawUsage.cache_read_input_tokens ?? 0,
           inputTokens: (rawUsage.input_tokens ?? 0) + (rawUsage.cache_creation_input_tokens ?? 0),
           outputTokens: rawUsage.output_tokens ?? 0,
         }
       : undefined;
+    const usage = reported && unreportedUsage(state, message.id, reported);
 
     const model = message.model as string | undefined;
     return {
@@ -702,6 +737,7 @@ export type TranscriptParser = {
  */
 export function createTranscriptParser(): TranscriptParser {
   const state: ParserState = {
+    claudeUsage: new Map(),
     codexModel: undefined,
     gemini: new Map(),
     opencode: new Map(),

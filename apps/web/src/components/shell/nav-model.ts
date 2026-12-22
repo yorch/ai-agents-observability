@@ -14,6 +14,7 @@ import {
   GearIcon,
   KeyIcon,
   ListIcon,
+  LockIcon,
   LogIcon,
   PeopleIcon,
   PolicyIcon,
@@ -24,6 +25,7 @@ import {
   StackIcon,
   StarIcon,
   TargetIcon,
+  UserIcon,
 } from '@/components/icons';
 import { teamHref } from '@/lib/team-path';
 
@@ -34,8 +36,22 @@ export type NavItem = {
   exact?: boolean;
   href: string;
   icon: ComponentType<{ size?: number; className?: string }>;
+  /**
+   * Pages under this one that have their own tabs instead of a rail row. The
+   * rail does not draw them; the command palette finds them.
+   */
+  children?: NavItem[];
   label: string;
 };
+
+/** The tabs of /me/settings (`SettingsNav`), and what the palette lists for them. */
+export const SETTINGS_NAV_ITEMS: NavItem[] = [
+  { href: '/me/settings/profile', icon: UserIcon, label: 'Profile' },
+  { href: '/me/settings/privacy', icon: LockIcon, label: 'Privacy' },
+  { href: '/me/settings/tokens', icon: KeyIcon, label: 'Tokens' },
+  { href: '/me/settings/connections', icon: StackIcon, label: 'Connections' },
+  { href: '/me/settings/audit', icon: LogIcon, label: 'Audit log' },
+];
 
 export type NavGroup = { items: NavItem[]; label: string };
 
@@ -45,7 +61,7 @@ export type NavGroup = { items: NavItem[]; label: string };
  * sixteen org sections no longer compete for one row, and grouping them makes
  * the shape of each scope legible at a glance.
  */
-export function meNav(showGrants: boolean): NavGroup[] {
+export function meNav(): NavGroup[] {
   return [
     {
       items: [
@@ -61,8 +77,8 @@ export function meNav(showGrants: boolean): NavGroup[] {
     },
     {
       items: [
-        ...(showGrants ? [{ href: '/me/grants', icon: KeyIcon, label: 'Grants' }] : []),
-        { href: '/me/settings', icon: GearIcon, label: 'Settings' },
+        { href: '/me/grants', icon: KeyIcon, label: 'Sharing and access' },
+        { children: SETTINGS_NAV_ITEMS, href: '/me/settings', icon: GearIcon, label: 'Settings' },
       ],
       label: 'Account',
     },
@@ -86,7 +102,7 @@ export function teamNav(slug: string): NavGroup[] {
     {
       items: [
         { href: `${base}/adoption`, icon: BarsIcon, label: 'Adoption' },
-        { href: `${base}/agents`, icon: AgentIcon, label: 'Agents' },
+        { href: `${base}/agents`, icon: AgentIcon, label: 'Subagents' },
         { href: `${base}/tools`, icon: CodeIcon, label: 'Tools' },
         { href: `${base}/mcp`, icon: StackIcon, label: 'MCP' },
         { href: `${base}/skills`, icon: StarIcon, label: 'Skills' },
@@ -96,7 +112,7 @@ export function teamNav(slug: string): NavGroup[] {
   ];
 }
 
-export const ORG_NAV: NavGroup[] = [
+const ORG_NAV: NavGroup[] = [
   {
     items: [
       { href: '/org/dashboard', icon: DashboardIcon, label: 'Dashboard' },
@@ -134,6 +150,15 @@ export const ORG_NAV: NavGroup[] = [
   },
 ];
 
+/** Pages about individual sessions, which only an org admin can open. */
+const ADMIN_ONLY = new Set(['/org/search', '/org/sessions/compare']);
+
+export function orgNav(isAdmin: boolean): NavGroup[] {
+  return isAdmin
+    ? ORG_NAV
+    : ORG_NAV.map((g) => ({ ...g, items: g.items.filter((i) => !ADMIN_ONLY.has(i.href)) }));
+}
+
 export const ADMIN_NAV: NavGroup[] = [
   {
     items: [
@@ -148,6 +173,7 @@ export const ADMIN_NAV: NavGroup[] = [
       { href: '/admin/org-roles', icon: KeyIcon, label: 'Org roles' },
       { href: '/admin/team-roles', icon: PeopleIcon, label: 'Team roles' },
       { href: '/admin/access-grants', icon: KeyIcon, label: 'Access grants' },
+      { href: '/admin/audit', icon: LogIcon, label: 'Audit log' },
     ],
     label: 'Access',
   },
@@ -172,7 +198,6 @@ export function navGroupsFor(
     activeTeam: string | null;
     canViewOrg: boolean;
     isAdmin: boolean;
-    showGrants: boolean;
   },
 ): NavGroup[] {
   if (scope === null) {
@@ -182,12 +207,12 @@ export function navGroupsFor(
     return teamNav(viewer.activeTeam);
   }
   if (scope === 'org' && viewer.canViewOrg) {
-    return ORG_NAV;
+    return orgNav(viewer.isAdmin);
   }
   if (scope === 'admin' && viewer.isAdmin) {
     return ADMIN_NAV;
   }
-  return meNav(viewer.showGrants);
+  return meNav();
 }
 
 export function scopeOf(pathname: string): Scope | null {

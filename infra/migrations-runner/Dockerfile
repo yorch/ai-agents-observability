@@ -68,6 +68,14 @@ COPY --from=deps --chown=runner:runner /app/packages/db/src/generated ./packages
 COPY --chown=runner:runner packages/db/package.json ./packages/db/package.json
 COPY --chown=runner:runner infra/migrations-runner/run.ts ./run.ts
 
+# Not used by the runner itself: the operator script that creates the first user and admin,
+# with the one auth module it needs. A production host may have no checkout or bun, and this
+# is the only image with the database client and its credentials
+# (docs/deploy/README.md, "First user and first admin").
+COPY --chown=runner:runner scripts/create-password-user.ts ./create-password-user.ts
+COPY --chown=runner:runner packages/auth/package.json ./packages/auth/package.json
+COPY --chown=runner:runner packages/auth/src/password.ts ./packages/auth/src/password.ts
+
 # Root package.json and bunfig.toml — needed for workspace resolution of
 # @ai-agents-observability/db and for `bun run.ts` to work.
 COPY --chown=runner:runner package.json ./package.json

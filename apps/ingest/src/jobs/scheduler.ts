@@ -19,6 +19,7 @@ import { runComputeSubjectScores } from './compute-subject-scores';
 import { runComputeTrajectoryScores, runRescoreTrajectory } from './compute-trajectory-scores';
 import { runEvaluateAlerts } from './evaluate-alerts';
 import { runIndexTranscripts } from './index-transcripts';
+import { withJobRun } from './job-run';
 import { type JudgeRunConfig, runJudgeSessions } from './judge-sessions';
 import { runLinkTurnEvents } from './link-turn-events';
 import { type BillingSource, NullBillingSource, runReconcileCost } from './reconcile-cost';
@@ -77,7 +78,7 @@ export type SchedulerHandle = {
 
 // All job names accepted by the manual-trigger endpoint. sync-jira is included
 // so an operator can trigger a first sync right after configuring credentials —
-// it no-ops with a warning when Jira is not configured. backfill-redaction is
+// it fails with what to set when Jira is not configured. backfill-redaction is
 // included so an operator can drain the pre-column redaction_flags backlog
 // after deploy (one trigger drains the whole backlog — see backfill-redaction.ts).
 //
@@ -143,6 +144,18 @@ export async function closeInterruptedRuns(
   }
 }
 
+/** Records an asked-for run that cannot happen, so /admin/jobs says why instead of nothing. */
+async function cannotRun(
+  db: PrismaClient,
+  jobName: string,
+  logger: Logger | undefined,
+  reason: string,
+): Promise<void> {
+  await withJobRun(db, jobName, logger, async () => {
+    throw new Error(reason);
+  });
+}
+
 /**
  * Dispatch a named job using the full deps context. `scheduled` marks a run started by its
  * `job_config` cadence rather than by a person.
@@ -178,7 +191,12 @@ export async function triggerJob(
       if (jiraConfig) {
         await runSyncJira(db, jiraConfig, logger);
       } else {
-        logger?.warn('sync-jira: skipped, Jira is not configured');
+        await cannotRun(
+          db,
+          jobName,
+          logger,
+          'Jira is not configured. Set JIRA_BASE_URL and JIRA_API_TOKEN on the ingest service, then restart it.',
+        );
       }
       break;
     case 'sweep-abandoned':
@@ -278,7 +296,12 @@ export async function triggerJob(
           logger,
         );
       } else {
-        logger?.warn('judge-sessions: skipped, the judge is not configured');
+        await cannotRun(
+          db,
+          jobName,
+          logger,
+          'The judge is not configured. Set JUDGE_ANTHROPIC_API_KEY and JUDGE_OPERATOR_USER_ID (and a supported JUDGE_MODEL) on the ingest service, then restart it.',
+        );
       }
       break;
     // Scheduled alert evaluation (P9-001). Records firing/resolving transitions.

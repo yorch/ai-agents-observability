@@ -6,6 +6,7 @@ import {
 } from '@ai-agents-observability/schemas';
 
 import { getPrisma } from './db';
+import { type Held, held, holdBack, shownRows } from './small-groups';
 
 // Quality-correlation queries (org scope, §3.5 of OPPORTUNITIES): join agent
 // session characteristics to PR outcome signals. Everything here is
@@ -48,7 +49,10 @@ export type FrictionBandOutcomeRow = {
 // CI-failure come from internal data; bug-linked requires the Jira sync. PRs
 // with no scored contributing session are excluded — an unknown-friction
 // bucket would say nothing about the correlation.
-export async function getOutcomesByFrictionBand(since: Date): Promise<FrictionBandOutcomeRow[]> {
+export async function getOutcomesByFrictionBand(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<FrictionBandOutcomeRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       avg_cost: number | null;
@@ -57,12 +61,15 @@ export async function getOutcomesByFrictionBand(since: Date): Promise<FrictionBa
       ci_failed: bigint;
       merged_prs: bigint;
       reverted: bigint;
+      /** Per PR: who had a scored session on it. */
+      user_ids: string[][];
     }[]
   >(Prisma.sql`
     WITH pr_friction AS (
       -- Window applied inside the CTE so only in-window merged PRs' links are
       -- aggregated, not the whole session_pr_links history.
-      SELECT l.repo_id, l.pr_number, AVG(s.friction_score) AS mean_friction
+      SELECT l.repo_id, l.pr_number, AVG(s.friction_score) AS mean_friction,
+             ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
       FROM pull_requests pr
       JOIN session_pr_links l ON l.repo_id = pr.repo_id AND l.pr_number = pr.pr_number
       JOIN interactive_sessions s ON s.session_id = l.session_id
@@ -81,7 +88,8 @@ export async function getOutcomesByFrictionBand(since: Date): Promise<FrictionBa
       COUNT(*) FILTER (WHERE pr.reverted_at IS NOT NULL)             AS reverted,
       COUNT(*) FILTER (WHERE COALESCE(prr.check_failures_count, 0) > 0) AS ci_failed,
       COUNT(*) FILTER (WHERE blt.ticket_key IS NOT NULL)             AS bug_linked,
-      AVG(prr.total_cost_usd)                                        AS avg_cost
+      AVG(prr.total_cost_usd)                                        AS avg_cost,
+      JSON_AGG(pf.user_ids)                                          AS user_ids
     FROM pull_requests pr
     JOIN pr_friction pf ON pf.repo_id = pr.repo_id AND pf.pr_number = pr.pr_number
     LEFT JOIN pr_rollups prr ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
@@ -91,16 +99,23 @@ export async function getOutcomesByFrictionBand(since: Date): Promise<FrictionBa
   `);
 
   const bandOrder: FrictionBandOutcomeRow['band'][] = ['low', 'medium', 'high'];
-  return rows
-    .map((r) => ({
+  const outcomes = holdBack(
+    rows.map((r) => ({ ...r, user_ids: r.user_ids.flat() })),
+    canViewIndividuals,
+    (r) => ({
       avgCostUsd: Number(r.avg_cost ?? 0),
       band: r.band as FrictionBandOutcomeRow['band'],
       bugLinked: Number(r.bug_linked),
       ciFailed: Number(r.ci_failed),
       mergedPrs: Number(r.merged_prs),
       reverted: Number(r.reverted),
-    }))
-    .sort((a, b) => bandOrder.indexOf(a.band) - bandOrder.indexOf(b.band));
+    }),
+    { name: (r) => `${r.band} friction` },
+  );
+  return held(
+    shownRows(outcomes).sort((a, b) => bandOrder.indexOf(a.band) - bandOrder.indexOf(b.band)),
+    outcomes.hidden,
+  );
 }
 
 export type DefectAttributionRow = {
@@ -124,8 +139,9 @@ export type DefectAttributionRow = {
 // row, and letting it bypass the window would pin it into every range.
 export async function getDefectAttributions(
   since: Date,
+  canViewIndividuals: boolean,
   limit = 20,
-): Promise<DefectAttributionRow[]> {
+): Promise<Held<DefectAttributionRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       bug_created_at: Date | null;
@@ -136,6 +152,7 @@ export async function getDefectAttributions(
       origin_key: string;
       origin_merged: bigint;
       origin_spend: number | null;
+      user_ids: string[] | null;
     }[]
   >(Prisma.sql`
     WITH bug_origin AS (
@@ -164,7 +181,13 @@ export async function getDefectAttributions(
       bo.link_phrase                                          AS link_phrase,
       bo.origin_key                                           AS origin_key,
       COUNT(pr.github_id) FILTER (WHERE pr.state = 'MERGED')  AS origin_merged,
-      COALESCE(SUM(prr.total_cost_usd), 0)                    AS origin_spend
+      COALESCE(SUM(prr.total_cost_usd), 0)                    AS origin_spend,
+      -- Whoever the origin ticket's PR spend is about: the small-group rule reads it.
+      (SELECT ARRAY_AGG(DISTINCT c.user_id)
+       FROM pull_requests p2
+       JOIN pr_rollups r2 ON r2.repo_id = p2.repo_id AND r2.pr_number = p2.pr_number
+       CROSS JOIN LATERAL unnest(r2.contributing_user_ids) AS c(user_id)
+       WHERE p2.jira_key = bo.origin_key)                     AS user_ids
     FROM bug_origin bo
     JOIN pull_requests pr ON pr.jira_key = bo.origin_key
     LEFT JOIN pr_rollups prr ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
@@ -173,10 +196,9 @@ export async function getDefectAttributions(
     GROUP BY bo.bug_key, bo.bug_summary, bo.bug_status, bo.bug_created_at,
              bo.link_phrase, bo.origin_key
     ORDER BY bo.bug_created_at DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((r) => ({
+  const toRow = (r: (typeof rows)[number]): DefectAttributionRow => ({
     bugCreatedAt: r.bug_created_at,
     bugKey: r.bug_key,
     bugStatus: r.bug_status,
@@ -185,5 +207,6 @@ export async function getDefectAttributions(
     originKey: r.origin_key,
     originMergedPrs: Number(r.origin_merged),
     originSpendUsd: Number(r.origin_spend ?? 0),
-  }));
+  });
+  return holdBack(rows, canViewIndividuals, toRow, { limit });
 }

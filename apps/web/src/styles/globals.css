@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* The rail's link list, by window height (desktop rail only). 1000px and 800px
+   are where the longest section, Org with 20 links, stops fitting at the
+   roomier row height; at 768px it still shows every link. */
+@custom-variant rail-md (@media (min-width: 64rem) and (max-height: 1000px));
+@custom-variant rail-sm (@media (min-width: 64rem) and (max-height: 800px));
+
 /* ── Design tokens ────────────────────────────────────────────────────────── */
 /* Fonts are injected by next/font/google as CSS variables (--font-syne etc)   */
 /* on <html>; @theme maps them to Tailwind utility names.                      */
@@ -258,10 +264,101 @@ html {
       radial-gradient(farthest-side at 100% 50%, var(--cue-r), transparent) right / 16px 100%
       no-repeat;
   }
+  /* The same cue for a vertical scroller (the rail's link list). `--cue-l` is
+     the top edge and `--cue-r` the bottom one, so the keyframes are shared. */
+  .scroll-cue-y {
+    --cue-ink: color-mix(in oklab, var(--c-text) 30%, transparent);
+    background:
+      radial-gradient(farthest-side at 50% 0, var(--cue-l), transparent) top / 100% 16px no-repeat,
+      radial-gradient(farthest-side at 50% 100%, var(--cue-r), transparent) bottom / 100% 16px
+      no-repeat;
+  }
   @supports (animation-timeline: scroll()) {
     .scroll-cue-x {
       animation: scroll-cue-x linear both;
       animation-timeline: scroll(self inline);
     }
+    .scroll-cue-y {
+      animation: scroll-cue-x linear both;
+      animation-timeline: scroll(self block);
+    }
+  }
+}
+
+/* ── Print ────────────────────────────────────────────────────────────────── */
+/* Paper is the light theme whatever the screen shows: these are the values of
+   `html.light`, repeated because a media query cannot borrow another rule's
+   (test/print-styles.test.ts keeps the two equal). Controls and navigation are
+   left out by `print:hidden` on the shell, and by the element rules below. */
+@media print {
+  :root {
+    color-scheme: light;
+    --c-bg: #f6f6f9;
+    --c-surface: #ffffff;
+    --c-surface-2: #f0f0f5;
+    --c-surface-3: #e7e7ee;
+    --c-border: #e2e2ea;
+    --c-border-subtle: #edeef3;
+    --c-border-strong: #d2d2dd;
+    --c-text: #14141c;
+    --c-text-2: #5f6071;
+    --c-text-3: #66677a;
+    --c-accent: #466b00;
+    --c-accent-muted: rgba(70, 107, 0, 0.55);
+    --c-accent-soft: rgba(70, 107, 0, 0.14);
+    --c-accent-dim: rgba(70, 107, 0, 0.08);
+    --c-accent-line: rgba(70, 107, 0, 0.32);
+    --c-good: #06724f;
+    --c-good-soft: rgba(6, 114, 79, 0.1);
+    --c-good-line: rgba(6, 114, 79, 0.32);
+    --c-warn: #8a5a00;
+    --c-warn-soft: rgba(138, 90, 0, 0.1);
+    --c-warn-line: rgba(138, 90, 0, 0.32);
+    --c-crit: #b83137;
+    --c-crit-soft: rgba(184, 49, 55, 0.1);
+    --c-crit-line: rgba(184, 49, 55, 0.32);
+    --c-merged: #7c3fbe;
+    --c-merged-soft: rgba(124, 63, 190, 0.1);
+    --c-merged-line: rgba(124, 63, 190, 0.32);
+    --c-grid: rgba(20, 20, 28, 0.08);
+  }
+
+  @page {
+    margin: 12mm;
+  }
+  html,
+  body {
+    background: var(--c-surface);
+  }
+
+  /* Bars, heat cells and status tints are backgrounds, which browsers drop. */
+  * {
+    print-color-adjust: exact;
+  }
+
+  /* `fieldset` is the range picker; a closed `details` prints as a lone label. */
+  main :is(button, fieldset, form, input, select, textarea, details:not([open])) {
+    display: none;
+  }
+
+  /* A row or a chart cut in half by a page edge cannot be read. */
+  tr,
+  svg,
+  [data-chart],
+  [data-card]:has([data-chart]) {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  thead {
+    display: table-header-group;
+  }
+
+  /* Paper does not scroll. */
+  .scroll-cue-x {
+    overflow: visible;
   }
 }

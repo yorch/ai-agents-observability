@@ -1,13 +1,20 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
+import { TeamOverlapNote } from '@/components/team-org/TeamOverlapNote';
 import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { fmtUsd } from '@/lib/fmt';
+import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { teamHref } from '@/lib/team-path';
 import { getTeamRoster } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  return teamTitle(params, 'Roster');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -34,7 +41,7 @@ export default async function TeamRosterPage({
 
   // Audit write is fire-and-forget per P3-005: never throws, errors logged to stderr.
   void writeAuditLog({
-    action: AuditAction.EXPORT_TEAM,
+    action: AuditAction.VIEW_SESSION,
     actorUserId: user.id,
     targetTeamId: teamId,
   });
@@ -44,7 +51,8 @@ export default async function TeamRosterPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`${members.length} ${members.length === 1 ? 'member' : 'members'} · trailing ${range} days`}
+        description="The people on the team, with the activity they share"
+        population={teamPopulation(members.filter((m) => m.canViewStats).length, members.length)}
         range={range}
         title="Roster"
       />
@@ -57,32 +65,29 @@ export default async function TeamRosterPage({
             columns={[
               { label: 'Member' },
               { label: 'Role' },
-              { align: 'right', label: `Sessions (${range}d)` },
-              { align: 'right', label: `Cost (${range}d)` },
+              { align: 'right', label: 'Sessions' },
+              { align: 'right', label: 'Cost' },
             ]}
           >
             {members.map((m) => {
-              // githubLogin is nullable (password-auth users); the member route is
-              // keyed on it, so no login means no link and no "@" line.
-              const name =
-                m.displayName ?? (m.githubLogin ? `@${m.githubLogin}` : 'Unknown member');
+              const label = personLabel(m);
               return (
                 <Row key={m.userId}>
                   <Cell>
                     <div className="flex items-center gap-3">
                       <div>
-                        {m.canViewStats && m.githubLogin ? (
+                        {m.canViewStats ? (
                           <Link
-                            href={teamHref(slug, 'member', m.githubLogin)}
+                            href={teamHref(slug, 'member', m.githubLogin ?? m.userId)}
                             className="font-medium text-text hover:text-text-2"
                           >
-                            {name}
+                            {label}
                           </Link>
                         ) : (
-                          <p className="font-medium text-text">{name}</p>
+                          <p className="font-medium text-text">{label}</p>
                         )}
-                        {m.displayName && m.githubLogin && (
-                          <p className="text-xs text-text-3">@{m.githubLogin}</p>
+                        {m.displayName && m.displayName !== label && (
+                          <p className="text-xs text-text-3">{m.displayName}</p>
                         )}
                       </div>
                     </div>
@@ -103,7 +108,7 @@ export default async function TeamRosterPage({
                     </>
                   ) : (
                     <Cell colSpan={2} num className="text-xs text-text-3 italic">
-                      Privacy opted out
+                      not shared
                     </Cell>
                   )}
                 </Row>
@@ -113,8 +118,9 @@ export default async function TeamRosterPage({
         </Card>
       )}
 
+      <TeamOverlapNote />
       <p className="text-xs text-text-3">
-        Members who have set their privacy to not share team metadata are shown without stats.{' '}
+        Members who do not share activity with the team are shown without numbers.{' '}
         <Link href="/me/settings/privacy" className="underline hover:text-text-2">
           Manage your own privacy settings.
         </Link>

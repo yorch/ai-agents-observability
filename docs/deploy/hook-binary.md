@@ -120,7 +120,7 @@ Once the binary is on your `PATH`, run:
 aiot config set web-url https://observability.example.com
 aiot config set ingest-url https://ingest.example.com
 
-aiot login      # GitHub device-code OAuth flow
+aiot login      # GitHub device-code flow; with email and password: aiot login --password
 aiot install    # resident (default): launchd/systemd services + auto-wires detected agents
                 # or: aiot install --mode on-demand  (no service; see below)
 aiot status     # verify everything is healthy
@@ -135,7 +135,7 @@ aiot status     # verify everything is healthy
    - **Linux**: `~/.config/systemd/user/aiot-{flusher,shipper}.service` (systemd user units)
 4. **Handles upgrades** — if service files already exist, unloads/disables them first, then rewrites and reloads. This makes `install` idempotent — re-running it after a binary upgrade restarts the daemons cleanly.
 5. **Starts the services** (resident mode, default `--start`): runs `launchctl load` / `systemctl --user enable --now`. If any start step fails, exits 1 with a clear error. Use `--no-start` to write files without starting (prints the commands instead).
-6. **Auto-detects and wires agent harnesses** — scans for installed agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Pi, OMP, opencode) and automatically writes hook configuration into each detected agent's config. In interactive mode, shows a checkbox list of detected agents; use `--yes` to wire all without prompting. For shared config files, creates a `.aiot-backup` before first modification, preserves user-defined hooks, and strips only aiot-owned entries on re-install (idempotent). A symlinked config file (a dotfile manager) is updated through the link, which stays in place and whose target keeps its permissions; a target in a read-only location (a Nix store) makes the install fail with a message naming it. A symlinked parent directory that cannot take a new file is named in the message too. Writes are atomic but not locked: if the agent or you rewrite the same file at the same instant, the later write can drop the earlier one's change, and re-running `aiot install` repairs it. Also not preserved: hard links (the rename breaks them), ownership, ACLs and xattrs; a dangling symlink whose parent directories are missing gets them created. Codex's `config.toml` is still edited in place, not atomically. Agents that are not detected get their snippet printed for manual setup.
+6. **Auto-detects and wires agent harnesses** — scans for installed agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Pi, OMP, opencode) and automatically writes hook configuration into each detected agent's config. In interactive mode, shows a checkbox list of detected agents; use `--yes` to wire all without prompting. For shared config files, creates a `.aiot-backup` before first modification, preserves user-defined hooks, and strips only aiot-owned entries on re-install (idempotent). A symlinked config file (a dotfile manager) is updated through the link, which stays in place and whose target keeps its permissions; a target in a read-only location (a Nix store) makes the install fail with a message naming it. A symlinked parent directory that cannot take a new file is named in the message too. Writes are atomic but not locked: if the agent or you rewrite the same file at the same instant, the later write can drop the earlier one's change, and re-running `aiot install` repairs it. Also not preserved: hard links (the rename breaks them), ownership, ACLs and xattrs; a dangling symlink whose parent directories are missing gets them created. Codex's `config.toml` is still edited in place, not atomically. Agents that are not detected are named; `aiot install --no-auto --dry-run --agent <name>` prints what to paste for one.
 
 | Flag | Description |
 |------|-------------|
@@ -143,7 +143,7 @@ aiot status     # verify everything is healthy
 | `--force` | With `--no-auto`, write service files even when running uncompiled (from the Bun runtime, not the binary). Agent hooks are never wired from the Bun runtime, with or without `--force` |
 | `--yes` | Wire all detected agents without prompting |
 | `--agent <name>` | Wire only this agent (repeatable); skips detection and prompting |
-| `--no-auto` | Skip auto-wiring entirely; print snippets for all agents (legacy behavior) |
+| `--no-auto` | Wire no agent; print the config to paste instead, for all agents or only those named with `--agent` |
 | `--dry-run` | Show what would be wired without modifying any files |
 | `--mode resident\|on-demand` | `resident` (default): launchd/systemd services. `on-demand`: no service units; a short-lived drainer runs after agent activity |
 

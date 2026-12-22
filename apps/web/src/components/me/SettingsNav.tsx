@@ -3,23 +3,19 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-import { KeyIcon, LockIcon, LogIcon, StackIcon, UserIcon } from '@/components/icons';
-
-export const SETTINGS_NAV_ITEMS = [
-  { href: '/me/settings/profile', icon: UserIcon, label: 'Profile' },
-  { href: '/me/settings/privacy', icon: LockIcon, label: 'Privacy' },
-  { href: '/me/settings/tokens', icon: KeyIcon, label: 'Tokens' },
-  { href: '/me/settings/connections', icon: StackIcon, label: 'Connections' },
-  { href: '/me/settings/audit', icon: LogIcon, label: 'Audit log' },
-];
+import { SETTINGS_NAV_ITEMS } from '@/components/shell/nav-model';
 
 export function SettingsNav() {
   const pathname = usePathname();
 
   return (
-    // A row of pills on phones (the 192px sidebar left ~103px of content at
-    // 375px wide); the stacked sidebar returns at md.
-    <nav className="flex gap-0.5 overflow-x-auto md:w-48 md:shrink-0 md:flex-col md:overflow-visible">
+    // Pills on phones (the 192px sidebar left ~103px of content at 375px wide);
+    // the stacked sidebar returns at md. They wrap rather than scroll: a
+    // scrolling row hid the tab you were on.
+    <nav
+      aria-label="Settings"
+      className="flex flex-wrap gap-0.5 md:w-48 md:shrink-0 md:flex-col md:flex-nowrap"
+    >
       {SETTINGS_NAV_ITEMS.map(({ href, icon: Icon, label }) => {
         const isActive = pathname.startsWith(href);
         return (

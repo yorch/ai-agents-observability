@@ -1,11 +1,24 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { TeamRole } from '@ai-agents-observability/db';
 import { listTeamsWithActiveMembers } from '@ai-agents-observability/queries/page-queries/admin';
-import { ActionForm, Button, Card, CardEmpty, ConfirmButton, PageHeader } from '@/components/ui';
+import { NoTeams } from '@/components/NoTeams';
+import {
+  ActionForm,
+  Badge,
+  Button,
+  Card,
+  CardEmpty,
+  ConfirmButton,
+  PageHeader,
+} from '@/components/ui';
 import { cx } from '@/components/ui/cx';
 import '@/lib/queries-config';
 import { LEAD_ROLES, requireOrgAdmin } from '@/lib/roles';
 
+import { PersonDetail } from '../PersonDetail';
 import { setTeamRole } from './actions';
+
+export const metadata = { title: 'Team roles · Admin' };
 
 export const dynamic = 'force-dynamic';
 
@@ -46,7 +59,7 @@ export default async function TeamRolesAdminPage() {
         ))}
       </dl>
 
-      {teams.length === 0 && <p className="text-sm text-text-3">No teams synced yet.</p>}
+      {teams.length === 0 && <NoTeams />}
 
       <div className="space-y-8">
         {teams.map((team) => (
@@ -63,14 +76,17 @@ export default async function TeamRolesAdminPage() {
                 <ul className="divide-y divide-border-subtle">
                   {team.members.map((m) => {
                     const isLead = LEAD_ROLES.includes(m.roleInTeam);
-                    const name = m.user.displayName ?? `@${m.user.githubLogin ?? m.user.id}`;
+                    const name = personLabel(m.user);
+                    const deactivated = m.user.deactivatedAt !== null;
                     return (
                       <li
                         key={m.userId}
                         className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm"
                       >
                         <div className="flex items-center gap-3">
-                          <span className="text-text">{name}</span>
+                          <span className="text-text">
+                            {name} <PersonDetail user={m.user} />
+                          </span>
                           <span
                             className={cx(
                               'rounded px-1.5 py-0.5 text-xs',
@@ -79,24 +95,27 @@ export default async function TeamRolesAdminPage() {
                           >
                             {TEAM_ROLE_LABEL[m.roleInTeam].label}
                           </span>
+                          {deactivated && <Badge tone="neutral">deactivated</Badge>}
                         </div>
-                        <ActionForm action={setTeamRole}>
-                          <input type="hidden" name="teamId" value={team.id} />
-                          <input type="hidden" name="userId" value={m.userId} />
-                          <input type="hidden" name="role" value={isLead ? 'MEMBER' : 'LEAD'} />
-                          {isLead ? (
-                            <ConfirmButton
-                              size="sm"
-                              confirmMessage="Revoke this member's team-lead access? They immediately lose the team views."
-                            >
-                              Revoke lead
-                            </ConfirmButton>
-                          ) : (
-                            <Button variant="secondary" size="sm" type="submit">
-                              Make lead
-                            </Button>
-                          )}
-                        </ActionForm>
+                        {(isLead || !deactivated) && (
+                          <ActionForm action={setTeamRole}>
+                            <input type="hidden" name="teamId" value={team.id} />
+                            <input type="hidden" name="userId" value={m.userId} />
+                            <input type="hidden" name="role" value={isLead ? 'MEMBER' : 'LEAD'} />
+                            {isLead ? (
+                              <ConfirmButton
+                                size="sm"
+                                confirmMessage={`Revoke team-lead access for ${name}? They immediately lose the team views.`}
+                              >
+                                Revoke lead
+                              </ConfirmButton>
+                            ) : (
+                              <Button variant="secondary" size="sm" type="submit">
+                                Make lead
+                              </Button>
+                            )}
+                          </ActionForm>
+                        )}
                       </li>
                     );
                   })}

@@ -41,6 +41,12 @@ bun run --cwd apps/web dev
 bun run --cwd apps/github-app dev  # requires the GitHub App values in .env
 ```
 
+Create an account to sign in with:
+
+```bash
+bun run scripts/create-password-user.ts --email you@example.com --role org-admin
+```
+
 Alternatively, `just dev-up` builds and runs ingest and web in containers. Use
 `just dev-pr-loop-up` to include the credential-gated GitHub App service.
 
@@ -110,7 +116,13 @@ just prod-keys     # generate the Ed25519 and MCP keys (never overwrites)
 # Edit .env.production and fill the remaining blank required values.
 just prod-check
 just prod-up       # runs prod-check again before starting
+just prod-user --email you@example.com --role org-admin   # the first account; asks for a password
+# After a source build (just prod-source-up), use prod-source-user instead.
 ```
+
+Open the dashboard over HTTPS (or on `localhost`): browsers do not keep the sign-in cookies for
+other plain `http://` addresses. For GitHub sign-in, Kubernetes and more, see
+[First user and first admin](./docs/deploy/README.md#first-user-and-first-admin).
 
 Set `ENV_FILE=/path/to/env` to use another production env filename. Additional recipes
 cover source builds, Traefik, and Watchtower; run `just --list` for the full matrix.

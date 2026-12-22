@@ -7,21 +7,20 @@ import { createPortal } from 'react-dom';
 import { SearchIcon } from '@/components/icons';
 import { cx } from '@/components/ui/cx';
 import { useFocusTrap } from '@/lib/use-focus-trap';
-import {
-  ADMIN_NAV,
-  meNav,
-  type NavGroup,
-  ORG_NAV,
-  type Scope,
-  scopeOf,
-  teamNav,
-} from './nav-model';
+import { ADMIN_NAV, meNav, type NavGroup, orgNav, type Scope, scopeOf, teamNav } from './nav-model';
 
 type Command = { group: string; href: string; label: string };
 
-function flatten(groups: NavGroup[], scope: string): Command[] {
+export function flatten(groups: NavGroup[], scope: string): Command[] {
   return groups.flatMap((g) =>
-    g.items.map((i) => ({ group: `${scope} · ${g.label}`, href: i.href, label: i.label })),
+    g.items.flatMap((i) => [
+      { group: `${scope} · ${g.label}`, href: i.href, label: i.label },
+      ...(i.children ?? []).map((c) => ({
+        group: `${scope} · ${i.label}`,
+        href: c.href,
+        label: c.label,
+      })),
+    ]),
   );
 }
 
@@ -33,13 +32,11 @@ function flatten(groups: NavGroup[], scope: string): Command[] {
 export function CommandPalette({
   canViewOrg,
   isAdmin,
-  showGrants,
   teamName,
   teamSlug,
 }: {
   canViewOrg: boolean;
   isAdmin: boolean;
-  showGrants: boolean;
   /** Display name of `teamSlug`, so Team entries say which team they open. */
   teamName: string | null;
   teamSlug: string | null;
@@ -61,12 +58,12 @@ export function CommandPalette({
   }, []);
 
   const commands = useMemo(() => {
-    const byScope: [Scope, Command[]][] = [['me', flatten(meNav(showGrants), 'Me')]];
+    const byScope: [Scope, Command[]][] = [['me', flatten(meNav(), 'Me')]];
     if (teamSlug) {
       byScope.push(['team', flatten(teamNav(teamSlug), `Team · ${teamName ?? teamSlug}`)]);
     }
     if (canViewOrg) {
-      byScope.push(['org', flatten(ORG_NAV, 'Org')]);
+      byScope.push(['org', flatten(orgNav(isAdmin), 'Org')]);
     }
     if (isAdmin) {
       byScope.push(['admin', flatten(ADMIN_NAV, 'Admin')]);
@@ -76,7 +73,7 @@ export function CommandPalette({
     return byScope
       .sort(([a], [b]) => Number(b === scope) - Number(a === scope))
       .flatMap(([, list]) => list);
-  }, [canViewOrg, isAdmin, scope, showGrants, teamName, teamSlug]);
+  }, [canViewOrg, isAdmin, scope, teamName, teamSlug]);
 
   const results = useMemo(() => {
     const needle = query.trim().toLowerCase();

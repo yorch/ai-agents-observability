@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { createInterface } from 'node:readline';
 
 import { getWebBaseUrl } from '../lib/config';
@@ -22,70 +23,97 @@ type TokenResult = { display_name: string; token: string };
 
 // ── Interactive prompts ───────────────────────────────────────────────────────
 
-function prompt(question: string): Promise<string> {
-  return new Promise((resolve) => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve(answer.trim());
+type Answers = {
+  ask(question: string): Promise<string>;
+  askSecret(question: string): Promise<string>;
+};
+
+/** Prompts on a terminal. */
+const terminal: Answers = {
+  ask(question) {
+    return new Promise((resolve) => {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      rl.question(question, (answer) => {
+        rl.close();
+        resolve(answer);
+      });
     });
-  });
-}
-
-function promptPassword(question: string): Promise<string> {
-  return new Promise((resolve) => {
-    process.stdout.write(question);
-
-    if (typeof process.stdin.setRawMode === 'function') {
-      // TTY: read char-by-char without echoing characters
+  },
+  askSecret(question) {
+    return new Promise((resolve) => {
+      process.stdout.write(question);
       process.stdin.setRawMode(true);
       process.stdin.resume();
       process.stdin.setEncoding('utf8');
-
-      let password = '';
-      const handler = (char: string) => {
-        if (char === '\r' || char === '\n') {
-          process.stdin.setRawMode?.(false);
-          process.stdin.pause();
-          process.stdin.removeListener('data', handler);
-          process.stdout.write('\n');
-          resolve(password);
-        } else if (char === '') {
-          // Ctrl+C
-          process.exit(1);
-        } else if (char === '' || char === '\b') {
-          // Backspace
-          password = password.slice(0, -1);
-        } else {
-          password += char;
+      let line = '';
+      const handler = (chunk: string) => {
+        const read = readKeys(line, chunk);
+        line = read.line;
+        if (read.end === null) {
+          return;
         }
+        process.stdin.setRawMode(false);
+        process.stdin.pause();
+        process.stdin.removeListener('data', handler);
+        process.stdout.write('\n');
+        if (read.end === 'interrupt') {
+          process.exit(1);
+        }
+        resolve(line);
       };
       process.stdin.on('data', handler);
-    } else {
-      // Non-TTY fallback (piped input, CI): readline without masking
-      const rl = createInterface({ input: process.stdin });
-      rl.once('line', (line) => {
-        rl.close();
-        process.stdout.write('\n');
-        resolve(line);
-      });
+    });
+  },
+};
+
+/**
+ * Applies what a raw terminal delivered to the line typed so far. A paste, or a fast typist,
+ * arrives as one chunk that can already contain the Enter.
+ */
+export function readKeys(
+  line: string,
+  chunk: string,
+): { end: 'enter' | 'interrupt' | null; line: string } {
+  let out = line;
+  for (const char of chunk) {
+    if (char === '\r' || char === '\n') {
+      return { end: 'enter', line: out };
     }
-  });
+    if (char === '\u0003') {
+      return { end: 'interrupt', line: out };
+    }
+    out = char === '\u007f' || char === '\b' ? out.slice(0, -1) : out + char;
+  }
+  return { end: null, line: out };
+}
+
+/** One answer per line of piped input. Read once: a reader per question would drop the rest. */
+function pipedAnswers(): Answers {
+  let lines: Promise<string[]> | undefined;
+  const next = async (question: string) => {
+    process.stdout.write(`${question}\n`);
+    lines ??= Bun.stdin.text().then((text) => text.split(/\r?\n/));
+    return (await lines).shift() ?? '';
+  };
+  return { ask: next, askSecret: next };
+}
+
+/** The name this machine's token gets in the dashboard, so its owner can tell their machines apart. */
+function machineName(): string {
+  return hostname();
 }
 
 // ── Password-based login ──────────────────────────────────────────────────────
 
 async function runPasswordLogin(api: string): Promise<number> {
-  process.stdout.write('\nGitHub OAuth is not configured on this server.\n');
-  process.stdout.write('Log in with your email and password instead.\n\n');
-
-  const email = await prompt('Email: ');
+  const answers = process.stdin.isTTY ? terminal : pipedAnswers();
+  const email = (await answers.ask('Email: ')).trim();
   if (!email) {
     process.stderr.write('Email is required.\n');
     return 1;
   }
 
-  const password = await promptPassword('Password: ');
+  const password = await answers.askSecret('Password: ');
   if (!password) {
     process.stderr.write('Password is required.\n');
     return 1;
@@ -94,7 +122,7 @@ async function runPasswordLogin(api: string): Promise<number> {
   let result: TokenResult;
   try {
     const res = await fetch(`${api}/api/auth/token`, {
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, machine: machineName(), password }),
       headers: { 'Content-Type': 'application/json' },
       method: 'POST',
     });
@@ -103,7 +131,8 @@ async function runPasswordLogin(api: string): Promise<number> {
       return 1;
     }
     if (!res.ok) {
-      process.stderr.write(`Login failed (${res.status}).\n`);
+      const reason = await serverMessage(res);
+      process.stderr.write(`Login failed (${res.status})${reason ? `: ${reason}` : '.'}\n`);
       return 1;
     }
     result = (await res.json()) as TokenResult;
@@ -112,9 +141,25 @@ async function runPasswordLogin(api: string): Promise<number> {
     return 1;
   }
 
-  saveIdentity(result.token, result.display_name);
-  process.stdout.write(`\nLogged in as ${result.display_name}\n`);
+  finishLogin(result.token, result.display_name);
   return 0;
+}
+
+/**
+ * What the server said about a refusal, or null. The body may come from a proxy, or anyone, so only
+ * a short JSON error is shown, without control characters.
+ */
+async function serverMessage(res: Response): Promise<string | null> {
+  if (!res.headers.get('content-type')?.includes('application/json')) {
+    return null;
+  }
+  try {
+    const text = await res.text();
+    const { error } = (text.length <= 4_096 ? JSON.parse(text) : {}) as { error?: unknown };
+    return typeof error === 'string' ? error.replace(/\p{C}/gu, '').slice(0, 200) || null : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Device flow (GitHub OAuth) ────────────────────────────────────────────────
@@ -124,6 +169,8 @@ async function runDeviceLogin(api: string): Promise<number> {
   try {
     const res = await fetch(`${api}/api/auth/device/start`, { method: 'POST' });
     if (res.status === 503) {
+      process.stdout.write('\nThis server does not use GitHub sign-in.\n');
+      process.stdout.write('Log in with your email and password instead.\n\n');
       return runPasswordLogin(api);
     }
     if (!res.ok) {
@@ -164,6 +211,10 @@ async function runDeviceLogin(api: string): Promise<number> {
   process.stdout.write('\nAuthenticate with GitHub:\n\n');
   process.stdout.write(`  Code: ${startResult.user_code}\n`);
   process.stdout.write(`  URL:  ${startResult.verification_uri}\n\n`);
+  process.stdout.write(
+    'If you sign in to the dashboard with email and password instead, press Ctrl+C and run\n' +
+      '`aiot login --password`.\n\n',
+  );
   process.stdout.write('Waiting for authorization...\n');
 
   let intervalMs = Math.max((startResult.interval ?? 5) * 1_000, 5_000);
@@ -175,12 +226,13 @@ async function runDeviceLogin(api: string): Promise<number> {
     let pollResult: PollResult;
     try {
       const res = await fetch(`${api}/api/auth/device/poll`, {
-        body: JSON.stringify({ device_code: startResult.device_code }),
+        body: JSON.stringify({ device_code: startResult.device_code, machine: machineName() }),
         headers: { 'Content-Type': 'application/json' },
         method: 'POST',
       });
       if (!res.ok) {
-        process.stderr.write(`Poll failed (${res.status})\n`);
+        const reason = await serverMessage(res);
+        process.stderr.write(`Login failed (${res.status})${reason ? `: ${reason}` : '.'}\n`);
         return 1;
       }
       pollResult = (await res.json()) as PollResult;
@@ -207,8 +259,7 @@ async function runDeviceLogin(api: string): Promise<number> {
     }
 
     const { hook_token, github_login } = pollResult;
-    saveIdentity(hook_token, github_login);
-    process.stdout.write(`\nLogged in as ${github_login}\n`);
+    finishLogin(hook_token, github_login);
     return 0;
   }
 
@@ -217,6 +268,14 @@ async function runDeviceLogin(api: string): Promise<number> {
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
+
+function finishLogin(token: string, who: string): void {
+  saveIdentity(token, who);
+  process.stdout.write(`\nLogged in as ${who}\n`);
+  process.stdout.write(
+    `Your dashboard lists this machine's token as "${machineName()}" (Settings, Tokens).\n`,
+  );
+}
 
 function saveIdentity(token: string, userIdClaim: string): void {
   ensureTelemetryHome();
@@ -238,9 +297,15 @@ function saveIdentity(token: string, userIdClaim: string): void {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
-export async function runLogin(): Promise<number> {
+export async function runLogin(args: readonly string[] = []): Promise<number> {
+  const unknown = args.filter((a) => a !== '--password' && a !== '--quiet');
+  if (unknown.length > 0) {
+    process.stderr.write(`Unknown option: ${unknown.join(' ')}\nUsage: aiot login [--password]\n`);
+    return 1;
+  }
   try {
-    return runDeviceLogin(getWebBaseUrl());
+    const api = getWebBaseUrl();
+    return await (args.includes('--password') ? runPasswordLogin(api) : runDeviceLogin(api));
   } catch (err) {
     process.stderr.write(`Configuration error: ${(err as Error).message}\n`);
     return 1;

@@ -1,4 +1,4 @@
-import { verifyAccessToken } from '@ai-agents-observability/auth';
+import { accessTokenUser } from '@ai-agents-observability/auth';
 import type { User } from '@ai-agents-observability/db';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -16,14 +16,13 @@ export async function currentUser(): Promise<User | null> {
     return null;
   }
 
-  let userId: string;
-  try {
-    ({ userId } = await verifyAccessToken(token));
-  } catch {
+  const db = getPrisma();
+  const userId = await accessTokenUser(db, token);
+  if (!userId) {
     return null;
   }
 
-  const user = await getPrisma().user.findUnique({ where: { id: userId } });
+  const user = await db.user.findUnique({ where: { id: userId } });
   if (!user || user.deactivatedAt) {
     return null;
   }

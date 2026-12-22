@@ -4,6 +4,7 @@ import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import { getHighErrorRate } from '@ai-agents-observability/queries/error-rate';
 import { getSpendSpike } from '@ai-agents-observability/queries/spend-spike';
+import { SECRET_CLASSES } from '@ai-agents-observability/redaction';
 import {
   AUTONOMY_SURGE_CRITICAL,
   AUTONOMY_SURGE_MIN_SESSIONS,
@@ -51,7 +52,7 @@ import { dispatchAlert } from '../lib/notify/channel';
 import type { EmailConfig } from '../lib/notify/email';
 import { buildAlertPayload } from '../lib/notify/payload';
 import { type AlertEvaluation, applyAlertTransition } from './alert-transition';
-import { type JobRunDb, withJobRun } from './job-run';
+import { itemOutcome, type JobRunDb, withJobRun } from './job-run';
 
 type AlertsDb = Pick<
   PrismaClient,
@@ -383,7 +384,8 @@ async function evalAutonomySurge(db: AlertsDb, params: unknown): Promise<Evaluat
 }
 
 // Secret exposure surge: count of sessions whose shipped transcript matched a
-// redaction class (packages/redaction) in the recent window. A spike in sessions
+// SECRET redaction class (packages/redaction) in the recent window. Personal data does
+// not count: commit authors alone would put nearly every session over the threshold. A spike in sessions
 // shipping secrets is a security signal worth alerting on even without a
 // configured budget. Aggregate and visibility-scoped like the other evaluators.
 //
@@ -391,7 +393,7 @@ async function evalAutonomySurge(db: AlertsDb, params: unknown): Promise<Evaluat
 // class names are categories (aws-access-key, github-token, …), not individuals,
 // so naming them keeps the aggregate-only guarantee alerts are held to — the
 // same reasoning as the model names in evalUnknownModelSurge.
-async function evalSecretExposure(db: AlertsDb, params: unknown): Promise<Evaluation> {
+export async function evalSecretExposure(db: AlertsDb, params: unknown): Promise<Evaluation> {
   const threshold = Number(paramsObject(params).threshold ?? SECRET_EXPOSURE_DEFAULT_THRESHOLD);
   const windowStart = new Date(Date.now() - SECRET_EXPOSURE_WINDOW_DAYS * 86_400_000);
   const [totalRows, classRows] = await Promise.all([
@@ -401,7 +403,7 @@ async function evalSecretExposure(db: AlertsDb, params: unknown): Promise<Evalua
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
       WHERE s.started_at >= ${windowStart}
-        AND array_length(s.redaction_flags, 1) > 0
+        AND s.redaction_flags && ${SECRET_CLASSES}::text[]
         AND COALESCE(vp.share_metadata_with_org, true) = true
     `),
     db.$queryRaw<{ c: number; flag: string }[]>(Prisma.sql`
@@ -411,7 +413,7 @@ async function evalSecretExposure(db: AlertsDb, params: unknown): Promise<Evalua
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
       CROSS JOIN LATERAL unnest(s.redaction_flags) AS flag
       WHERE s.started_at >= ${windowStart}
-        AND array_length(s.redaction_flags, 1) > 0
+        AND flag = ANY(${SECRET_CLASSES}::text[])
         AND COALESCE(vp.share_metadata_with_org, true) = true
       GROUP BY flag
       ORDER BY c DESC
@@ -423,7 +425,7 @@ async function evalSecretExposure(db: AlertsDb, params: unknown): Promise<Evalua
   }
   return {
     details: {
-      // `count` is distinct sessions with any redaction flag; the per-class
+      // `count` is distinct sessions with any secret class; the per-class
       // `sessionsWithClass` counts overlap (one session can carry several
       // classes), so their sum can exceed `count`. That is expected — the
       // threshold is on `count`, not on the sum.
@@ -631,7 +633,7 @@ export async function evalMcpTokenReuse(db: AlertsDb, params: unknown): Promise<
 }
 
 // MCP step-up denied burst: reads ONLY audit_log (+ users for the login) and, for the
-// cursor, the last successful `evaluate-alerts` job_runs row. Fires when ANY user has
+// cursor, the last completed `evaluate-alerts` job_runs row. Fires when ANY user has
 // at least `threshold` MCP_STEPUP_DENIED rows inside ANY sliding `windowMinutes` window.
 //
 // The job that runs this (evaluate-alerts) is a DAILY job, so counting only "the last
@@ -676,7 +678,8 @@ export async function evalMcpStepupDeniedBurst(
   const lastSuccess = await db.jobRun.findFirst({
     orderBy: { startedAt: 'desc' },
     select: { startedAt: true },
-    where: { jobName: 'evaluate-alerts', status: 'success' },
+    // A partly failed run still evaluated, so it moves the cursor like a successful one.
+    where: { jobName: 'evaluate-alerts', status: { in: ['success', 'partial'] } },
   });
   const cursorMs = lastSuccess ? lastSuccess.startedAt.getTime() : now - lookbackHours * 3_600_000;
   // `since`: only windows whose current row is newer than this are judged.
@@ -794,6 +797,8 @@ export async function runEvaluateAlerts(
     const channels = await db.alertChannelConfig.findMany({ where: { enabled: true } });
     let fired = 0;
     let resolved = 0;
+    let ruleFailures = 0;
+    let deliveryFailures = 0;
     const now = Date.now();
     for (const rule of rules) {
       try {
@@ -815,15 +820,23 @@ export async function runEvaluateAlerts(
               { details: evaluation.details, firedAt: new Date(), severity: evaluation.severity },
               appBaseUrl,
             );
-            await dispatchAlert(db, channels, payload, { emailConfig, logger });
+            const sent = await dispatchAlert(db, channels, payload, { emailConfig, logger });
+            deliveryFailures += sent.failed;
           }
         } else if (outcome === 'resolved') {
           resolved++;
         }
       } catch (err) {
+        ruleFailures++;
         logger?.warn({ err, ruleId: rule.id }, 'Alert rule evaluation failed');
       }
     }
     logger?.info({ fired, jobName, resolved, rules: rules.length }, 'Alert evaluation complete');
+    const rulesOutcome = itemOutcome(ruleFailures, rules.length, 'alert rules');
+    if (deliveryFailures === 0) {
+      return rulesOutcome;
+    }
+    const delivery = `${deliveryFailures} notification(s) could not be delivered. See Recent delivery failures on Admin > Alerts.`;
+    return { partial: rulesOutcome ? `${rulesOutcome.partial} ${delivery}` : delivery };
   });
 }

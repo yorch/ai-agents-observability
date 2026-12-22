@@ -53,11 +53,14 @@ function healthProps(errorRate: number | null): { dotCls: string; label: string;
 }
 
 export function McpServerCard({
+  anyToolHidden = false,
   avgDurationMs,
   data,
   errorRate,
   server,
 }: {
+  /** Some tools of this server are left out, so its figures are not its totals. */
+  anyToolHidden?: boolean | undefined;
   avgDurationMs: number | null;
   data: ServerData;
   errorRate: number | null;
@@ -76,9 +79,12 @@ export function McpServerCard({
           <span className={`text-[10px] font-mono ${health.textCls}`}>{health.label}</span>
         </div>
         <div className="flex items-center gap-4 text-xs text-text-3">
-          <span>{data.totalCalls.toLocaleString()} calls</span>
           <span>
-            {data.distinctUsers} user{data.distinctUsers !== 1 ? 's' : ''}
+            {data.totalCalls.toLocaleString()} {data.totalCalls === 1 ? 'call' : 'calls'}
+            {anyToolHidden && ', without hidden tools'}
+          </span>
+          <span>
+            {data.distinctUsers} {data.distinctUsers === 1 ? 'developer' : 'developers'}
           </span>
           {/* Named apart because they are not addable: one is the issuing
               turn's cost, the other is what this server's output cost the turn
@@ -101,7 +107,7 @@ export function McpServerCard({
           accent={
             errorRate === null || errorRate < 0.05 ? 'none' : errorRate >= 0.15 ? 'crit' : 'warn'
           }
-          label="error rate"
+          label="failed or denied"
           value={errorRate === null ? 'not reported' : `${(errorRate * 100).toFixed(1)}%`}
         />
         {avgDurationMs !== null && (
@@ -112,25 +118,26 @@ export function McpServerCard({
         )}
         <MetricPill
           accent={data.totalDenies > 0 ? 'warn' : 'none'}
-          label="denies"
+          label="denied"
           value={data.totalDenies.toString()}
         />
         <MetricPill
           accent={data.totalErrors > 0 ? 'crit' : 'none'}
-          label="errors"
+          label="failed"
           value={data.totalErrors.toString()}
         />
       </div>
 
       <Table
+        label={`Tools of ${server}`}
         columns={[
           { label: 'Tool' },
           { align: 'right', label: 'Calls' },
-          { align: 'right', label: 'Errors' },
-          { align: 'right', label: 'Denies' },
+          { align: 'right', label: 'Failed' },
+          { align: 'right', label: 'Denied' },
           { align: 'right', label: 'Avg duration' },
           { align: 'right', label: 'p95 duration' },
-          { align: 'right', label: 'Users' },
+          { align: 'right', label: 'Developers' },
           { align: 'right', label: 'Turn share' },
           { align: 'right', label: 'Downstream' },
         ]}

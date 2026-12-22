@@ -4,13 +4,12 @@ import {
   deny,
   type TeamAccess,
 } from '@ai-agents-observability/access';
-import { getMemberForTeam } from '@ai-agents-observability/queries/team-queries';
 import { teamGetMemberSessionTranscript } from '@ai-agents-observability/schemas';
 
 import { isUuid } from '../org/shared';
 import { transcriptPage } from '../org/transcripts';
 import { defineTool } from '../registry';
-import { teamAccessFor } from './access';
+import { findTeamMember, teamAccessFor } from './access';
 
 type TranscriptAccess = TeamAccess & { ownerUserId: string; s3Key: string };
 
@@ -42,7 +41,7 @@ export const teamGetMemberSessionTranscriptTool = defineTool(
       if (!team.ok) {
         return team;
       }
-      const member = await getMemberForTeam(team.value.teamId, input.login);
+      const member = await findTeamMember(team.value.teamId, input.login);
       const decided = decideMemberTranscriptAccess(
         team,
         member ? { canViewTranscripts: member.canViewTranscripts } : null,

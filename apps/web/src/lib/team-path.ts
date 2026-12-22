@@ -48,3 +48,26 @@ export function teamSlugFromPathname(pathname: string): string | null {
   const [, scope, param] = pathname.split('/');
   return scope === 'team' && param ? teamSlugFromParam(param) : null;
 }
+
+/** Search params that mean the same on every team. A repo filter or a page number does not. */
+const SHARED_PARAMS = ['range', 'from', 'to', 'tz'] as const;
+
+/**
+ * The page to open when the viewer picks another team: the same section and period. A page about
+ * one session or member of the old team maps to the list it came from, since the new team has no
+ * such row.
+ */
+export function switchTeamHref(slug: string, pathname: string, search: string): string {
+  const section = pathname.split('/')[3] ?? '';
+  const target = section === 'member' ? 'roster' : section;
+  const current = new URLSearchParams(search);
+  const kept = new URLSearchParams();
+  for (const key of SHARED_PARAMS) {
+    const value = current.get(key);
+    if (value) {
+      kept.set(key, value);
+    }
+  }
+  const query = kept.toString();
+  return `${teamHref(slug, ...(target ? [target] : []))}${query ? `?${query}` : ''}`;
+}

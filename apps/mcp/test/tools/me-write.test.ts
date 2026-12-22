@@ -152,19 +152,15 @@ describe('me_update_profile (tier 1)', () => {
     expect(p.diff[0]?.after).toEqual({ untrusted: true, value: INJECTION });
   });
 
-  it('has no email parameter: an email field is rejected or ignored, never applied', async () => {
+  it('has no email parameter: an email field is refused, never applied', async () => {
     const r = await ready();
     r.h.db.one('user', (u) => u.id === USER_A).email = 'me@example.com';
-    const p = await preview(r, 'me_update_profile', {
+    const res = await callTool(r, 'me_update_profile', {
+      confirm: false,
       display_name: 'X',
       email: 'evil@example.com',
     });
-    await apply(
-      r,
-      'me_update_profile',
-      { display_name: 'X', email: 'evil@example.com' },
-      p.confirm_token,
-    );
+    expect(code(res)).toBe('invalid_input');
     expect(r.h.db.one('user', (u) => u.id === USER_A).email).toBe('me@example.com');
   });
 });
@@ -281,7 +277,11 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     const args = { days: 7, recipient_email: 'Bob@Example.com', session_id: SESSION_A };
     const p = await preview(r, 'me_share_session', args);
     expect(p.approval_required).toBe(true);
-    expect(p.diff[0]).toEqual({
+    // The approver is told which session it is, not only its id.
+    const session = p.diff[0]?.after as { value: string };
+    expect(p.diff[0]).toMatchObject({ before: session, field: 'session' });
+    expect(session.value).toMatch(/started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+    expect(p.diff[1]).toEqual({
       after: { untrusted: true, value: 'bob@example.com' },
       before: null,
       field: 'recipient',
@@ -355,7 +355,7 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
         session_id: SESSION_A,
       });
       expect(p.approval_required).toBe(true);
-      expect(p.diff).toHaveLength(2);
+      expect(p.diff).toHaveLength(3);
     }
   });
 
@@ -405,7 +405,7 @@ describe('me_share_session / me_revoke_session_share (tier 2)', () => {
     const args = { grantee_user_id: USER_B, session_id: SESSION_A };
     const p = await preview(r, 'me_revoke_session_share', args);
     expect(p.tier).toBe(2);
-    expect(p.diff[0]).toMatchObject({ after: null, field: 'recipient' });
+    expect(p.diff[1]).toMatchObject({ after: null, field: 'recipient' });
     await approve(r, 'me_revoke_session_share');
     const done = await apply(r, 'me_revoke_session_share', args, p.confirm_token);
     expect(done.isError).toBe(false);

@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -7,9 +8,14 @@ import { Button, Field, Textarea } from '@/components/ui';
 import { MIN_JUSTIFICATION_LENGTH, normalizeJustification } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
+import { sessionRef, titleFrom } from '@/lib/page-title';
 import { resolveOrgSessionAccess } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getSession, getSessionOrgContext } from '@/lib/sessions-queries';
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  return titleFrom(`Transcript ${await sessionRef(params)}`, 'Org');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +55,7 @@ export default async function OrgTranscriptPage({
     notFound();
   }
 
-  const owner = ctx.displayName ?? (ctx.ownerLogin ? `@${ctx.ownerLogin}` : 'Unknown user');
+  const owner = personLabel({ ...ctx, githubLogin: ctx.ownerLogin });
   const labels = { assistant: agentDisplayName(session.agentType), user: owner };
 
   if (!session.transcriptS3Key) {

@@ -53,6 +53,12 @@ curl -sf http://localhost:3000/health && echo "web OK"
 curl -sf http://localhost:4000/health && echo "ingest OK"
 ```
 
+### 5. Create the first user
+
+See [First user and first admin](./README.md#first-user-and-first-admin), and use
+`just prod-source-user`, which runs your own image. The dashboard must be opened over
+[HTTPS](./README.md#https-is-required), or on `localhost`.
+
 ## Updating
 
 There is no auto-update with this path. To update:

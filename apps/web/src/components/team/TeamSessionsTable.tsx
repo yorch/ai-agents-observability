@@ -1,3 +1,5 @@
+import { personLabel } from '@ai-agents-observability/access';
+import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { StatusBadge } from '@/components/me/StatusBadge';
 import { ShapeBadge } from '@/components/me/shape';
@@ -46,20 +48,21 @@ export function TeamSessionsTable({
   return (
     <div className="space-y-4">
       <Table
+        label="All sessions"
         columns={[
           { label: 'Member' },
           { label: 'Started (UTC)' },
+          { label: 'Agent' },
           { label: 'Repo' },
           { label: 'Shape' },
           { align: 'right', label: 'Duration' },
-          { align: 'right', label: 'Events' },
+          { align: 'right', label: 'Messages + tools' },
           { align: 'right', label: 'Cost' },
           { label: 'Friction' },
           { label: 'Status' },
         ]}
       >
         {sessions.map((s) => {
-          const login = s.ownerLogin;
           const sessionPath = teamHref(slug, 'sessions', s.sessionId);
           // Null means "not scored". Estimating a band here would contradict the
           // friction filter and the detail page, which both read the stored score.
@@ -67,25 +70,26 @@ export function TeamSessionsTable({
           return (
             <Row key={s.sessionId}>
               <Cell className="text-text-2 text-xs">
-                {login ? (
-                  <Link
-                    href={teamHref(slug, 'member', login)}
-                    className="hover:text-accent transition-colors"
-                  >
-                    {s.ownerDisplayName ?? `@${login}`}
-                  </Link>
-                ) : (
-                  <span className={s.ownerDisplayName ? undefined : 'text-text-3'}>
-                    {s.ownerDisplayName ?? '—'}
-                  </span>
-                )}
+                <Link
+                  href={teamHref(slug, 'member', s.ownerLogin ?? s.ownerUserId)}
+                  className="hover:text-accent transition-colors"
+                >
+                  {personLabel({
+                    displayName: s.ownerDisplayName,
+                    email: s.ownerEmail,
+                    githubLogin: s.ownerLogin,
+                  })}
+                </Link>
               </Cell>
               <Cell className="text-text-2 text-xs">
                 <Link href={sessionPath} className="hover:text-accent transition-colors">
                   {fmtDateTime(s.startedAt)}
                 </Link>
               </Cell>
-              <Cell className="text-text-2 max-w-[180px] truncate">{s.repoName ?? '—'}</Cell>
+              <Cell className="whitespace-nowrap text-text-2 text-xs">
+                {agentDisplayName(s.agentType)}
+              </Cell>
+              <Cell className="text-xs text-text-2 whitespace-nowrap">{s.repoName ?? '—'}</Cell>
               <Cell>
                 <ShapeBadge label={s.shapeLabel} />
               </Cell>

@@ -1,10 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { redact, scanRedactionMarkers } from '../src/index';
+import { PERSONAL_DATA_CLASSES, redact, SECRET_CLASSES, scanRedactionMarkers } from '../src/index';
 
 function loadCassette(name: string): string {
   return readFileSync(join(import.meta.dirname, 'cassettes', name), 'utf-8').trim();
@@ -355,6 +356,58 @@ describe('scanRedactionMarkers', () => {
     const { text, flags } = redact(line);
     expect(scanRedactionMarkers(text)).toEqual([...flags].sort());
   });
+
+  it('ignores a marker no rule writes', () => {
+    expect(scanRedactionMarkers('[REDACTED:foo] [REDACTED:x] [REDACTED:jwt]')).toEqual(['jwt']);
+  });
+
+  // Random by nature, and in nearly every session: they would flag all of them as secrets.
+  describe('provider signatures and encoded files', () => {
+    const blob = randomBytes(96).toString('base64');
+    const scan = (value: unknown) => {
+      const { text } = redact(JSON.stringify(value));
+      expect(text).toContain('[REDACTED:');
+      expect(text).not.toContain(blob);
+      return scanRedactionMarkers(text);
+    };
+
+    it.each([
+      ['a thinking signature', { signature: blob, thinking: '', type: 'thinking' }],
+      ['redacted thinking', { data: blob, type: 'redacted_thinking' }],
+      ['an image', { source: { data: blob, media_type: 'image/png', type: 'base64' } }],
+      ['an image without a wrapper', { data: blob, mimeType: 'image/png', type: 'image' }],
+      ['an image a tool read', { file: { base64: blob, type: 'image/png' } }],
+      ['encrypted reasoning', { encrypted_content: blob, type: 'reasoning' }],
+      ['a thought signature', { text: 'hi', thoughtSignature: blob }],
+      ['provider metadata', { metadata: { anthropic: { signature: blob } }, type: 'reasoning' }],
+      ['a data url', { image_url: `data:image/png;base64,${blob}` }],
+    ])('does not report %s', (_name, value) => {
+      expect(scan({ message: { content: [value] } })).toEqual([]);
+    });
+
+    it('reports the same value anywhere else, also next to one', () => {
+      expect(scan({ content: [{ text: `key ${blob}`, type: 'text' }] })).toEqual([
+        'high-entropy-secret',
+      ]);
+      expect(scan({ headers: { signature: blob } })).toEqual(['high-entropy-secret']);
+      expect(scan({ text: `data:image/png;base64,${blob} and ${blob}` })).toEqual([
+        'high-entropy-secret',
+      ]);
+    });
+  });
+
+  it('survives a line nested deeper than the stack', () => {
+    const deep = `${'['.repeat(200_000)}"[REDACTED:jwt]"${']'.repeat(200_000)}`;
+    expect(scanRedactionMarkers(deep)).toEqual(['jwt']);
+  });
+});
+
+describe('classes', () => {
+  it('are either a secret or personal data', () => {
+    expect(PERSONAL_DATA_CLASSES).toEqual(['email']);
+    expect(SECRET_CLASSES).toHaveLength(11);
+    expect(SECRET_CLASSES).not.toContain('email');
+  });
 });
 
 // ── Email (PII) ───────────────────────────────────────────────────────────────
@@ -366,6 +419,19 @@ describe('email', () => {
       const { text, flags } = redact(line);
       expect(flags).toContain('email');
       expect(text).toContain('[REDACTED:email]');
+    }
+  });
+
+  it('leaves the login of an SSH remote alone, and no real address', () => {
+    for (const remote of [
+      'origin git@github.com:acme/app.git (fetch)',
+      'ssh://git@git.acme.example/app.git',
+      'ssh -T git@github.com',
+    ]) {
+      expect(redact(remote)).toEqual({ flags: [], text: remote });
+    }
+    for (const address of ['legit@acme.example', 'joe.git@acme.example', 'joe+git@acme.example']) {
+      expect(redact(`mail ${address} now`).text).toBe('mail [REDACTED:email] now');
     }
   });
 

@@ -38,7 +38,7 @@ describe('proxy and the OAuth trees', () => {
       expect(res.headers.get('content-security-policy')).toBe(buildOAuthCsp());
       expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
       expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-      expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(res.headers.get('referrer-policy')).toBe('same-origin');
     }
   });
 

@@ -19,6 +19,8 @@ import { getPrisma } from '@/lib/prisma';
 
 import { ConsentForm } from './consent-form';
 
+export const metadata = { title: 'Connect an app' };
+
 export const dynamic = 'force-dynamic';
 
 type Props = { searchParams: Promise<{ request?: string | string[]; error?: string | string[] }> };

@@ -447,6 +447,40 @@ describe('install --no-auto', () => {
   });
 });
 
+describe('install output', () => {
+  let origHome: string | undefined;
+
+  beforeEach(() => {
+    origHome = process.env.HOME;
+    process.env.HOME = tmpHome;
+  });
+
+  afterEach(() => {
+    process.env.HOME = origHome;
+  });
+
+  const lines = (s: string) => s.trim().split('\n').length;
+
+  it('stays short: names the agents it did not find instead of printing every snippet', async () => {
+    mkdirSync(join(tmpHome, '.claude'), { recursive: true });
+    const { stdout } = await captureOutput(() =>
+      install(['--force', '--yes', '--no-start'], recordingSpawn().fn),
+    );
+    expect(stdout).toContain('Wired Claude Code');
+    expect(stdout).toMatch(/Not found on this machine: .*codex/);
+    expect(stdout).toContain('aiot install --agent');
+    expect(lines(stdout)).toBeLessThan(20);
+  });
+
+  it('prints one snippet with --no-auto --agent', async () => {
+    const { stdout } = await captureOutput(() =>
+      install(['--force', '--no-auto', '--dry-run', '--agent', 'gemini-cli'], recordingSpawn().fn),
+    );
+    expect(stdout).toContain('.gemini/settings.json');
+    expect(stdout).not.toContain('.claude/settings.json');
+  });
+});
+
 // ── --mode on-demand | resident ───────────────────────────────────────────────
 
 function recordedMode(): string {

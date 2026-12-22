@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 
 import type { Tone } from '@/lib/tone';
+import { seriesBg } from './chart/scale';
+import { cx } from './cx';
 
 export type BadgeTone = Tone;
 
@@ -57,13 +59,15 @@ export const TONE_BG: Record<BadgeTone, string> = {
   warn: 'bg-warn',
 };
 
+// The hue sits in the border and the dot, never in the 10px text: series colours
+// are tuned as fills (3:1), and as ink on their own tint they fell to 2.4:1.
 const SERIES_BADGE = [
-  'border-series-1/40 bg-series-1/15 text-series-1',
-  'border-series-2/40 bg-series-2/15 text-series-2',
-  'border-series-3/40 bg-series-3/15 text-series-3',
-  'border-series-4/40 bg-series-4/15 text-series-4',
-  'border-series-5/40 bg-series-5/15 text-series-5',
-  'border-series-6/40 bg-series-6/15 text-series-6',
+  'border-series-1/60 bg-series-1/10',
+  'border-series-2/60 bg-series-2/10',
+  'border-series-3/60 bg-series-3/10',
+  'border-series-4/60 bg-series-4/10',
+  'border-series-5/60 bg-series-5/10',
+  'border-series-6/60 bg-series-6/10',
 ] as const;
 
 /**
@@ -76,11 +80,17 @@ const SERIES_BADGE = [
  * that mean "none" rather than a real category.
  */
 export function SeriesBadge({ children, index }: { children: ReactNode; index: number | null }) {
-  const cls = index === null ? TONE.neutral : (SERIES_BADGE[index] ?? TONE.neutral);
+  const series = index === null ? undefined : SERIES_BADGE[index];
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] tracking-wider ${cls}`}
+      className={cx(
+        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] tracking-wider',
+        series ? `${series} text-text` : TONE.neutral,
+      )}
     >
+      {series && index !== null && (
+        <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', seriesBg(index))} />
+      )}
       {children}
     </span>
   );

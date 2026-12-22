@@ -1,6 +1,7 @@
 import { createClient } from '@ai-agents-observability/db';
+import { probeBucket } from '@ai-agents-observability/queries/s3';
 import { resolveJudgeRevision } from '@ai-agents-observability/schemas';
-import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import { S3Client } from '@aws-sdk/client-s3';
 
 import type { AppDeps } from './app';
 import { createApp } from './app';
@@ -38,7 +39,7 @@ const deps: AppDeps = {
     await db.$queryRaw`SELECT 1`;
   },
   checkS3: async () => {
-    await s3.send(new HeadBucketCommand({ Bucket: config.s3_bucket }));
+    await probeBucket(s3, config.s3_bucket);
   },
   db,
   logger,

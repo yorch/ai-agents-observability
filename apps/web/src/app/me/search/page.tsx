@@ -6,6 +6,8 @@ import { parsePageParam } from '@/lib/pagination';
 import { textParam } from '@/lib/route-params';
 import { MIN_QUERY_LENGTH, searchOwnTranscripts } from '@/lib/search-queries';
 
+export const metadata = { title: 'Search · My agents' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function MeSearchPage({
@@ -34,7 +36,7 @@ export default async function MeSearchPage({
           Search my transcripts
         </h1>
         <p className="mt-1 text-sm text-text-2">
-          Full-text search across your own session transcripts.
+          Full-text search across your own session transcripts. {INDEX_NOTE}
         </p>
       </div>
 
@@ -88,7 +90,9 @@ export default async function MeSearchPage({
           </div>
 
           {results.sessions.length === 0 ? (
-            <p className="text-sm text-text-3">No matching sessions.</p>
+            <p className="text-sm text-text-3">
+              No matching sessions. If the session is from today, try again tomorrow.
+            </p>
           ) : (
             <div className="space-y-3">
               {results.sessions.map((s) => (
@@ -125,6 +129,9 @@ export default async function MeSearchPage({
     </div>
   );
 }
+
+// The index-transcripts job, 03:30 UTC unless an admin changed its schedule.
+const INDEX_NOTE = 'New transcripts are added once a night.';
 
 function buildUrl(query: string, page: number) {
   const p = new URLSearchParams({ page: String(page), q: query });

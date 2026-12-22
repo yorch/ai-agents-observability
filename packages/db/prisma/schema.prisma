@@ -209,13 +209,17 @@ model Repo {
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
 model AuthToken {
-  id        String        @id @default(uuid()) @db.Uuid
-  userId    String        @map("user_id") @db.Uuid
-  tokenHash String        @map("token_hash")
-  kind      AuthTokenKind
-  expiresAt DateTime?     @map("expires_at") @db.Timestamptz(6)
-  revokedAt DateTime?     @map("revoked_at") @db.Timestamptz(6)
-  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  id           String        @id @default(uuid()) @db.Uuid
+  userId       String        @map("user_id") @db.Uuid
+  tokenHash    String        @map("token_hash")
+  kind         AuthTokenKind
+  expiresAt    DateTime?     @map("expires_at") @db.Timestamptz(6)
+  revokedAt    DateTime?     @map("revoked_at") @db.Timestamptz(6)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  // HOOK tokens only: the name of the machine that logged in, as it reported it, and
+  // roughly when ingest last accepted the token (apps/ingest/src/middleware/auth.ts).
+  machineLabel String?       @map("machine_label")
+  lastUsedAt   DateTime?     @map("last_used_at") @db.Timestamptz(6)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

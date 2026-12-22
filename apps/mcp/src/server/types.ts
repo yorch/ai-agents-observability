@@ -103,6 +103,8 @@ export type ToolCtx<A = unknown> = {
    * server has no object store configured, or the object cannot be read.
    */
   openTranscript(key: string): Promise<ReadableStream<Uint8Array>>;
+  /** The org-wide retention settings ingest enforces, to say what a change would delete. */
+  retention: { defaultDays: number; maxDays: number };
   /** Names of the registered tools this principal could plausibly call (scope and role only). */
   effectiveTools(): string[];
   /** The ActionCtx for calling packages/actions with MCP policy; `db` is the tx for writes. */

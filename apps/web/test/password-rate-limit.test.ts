@@ -2,8 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   ensureVisibilityPolicy: vi.fn(),
-  issueAccessToken: vi.fn(),
-  issueRefreshToken: vi.fn(),
+  issueWebSession: vi.fn(),
   requestId: '917ae065-bc20-4c85-8fe1-028bcb440839',
   setAuthCookies: vi.fn(),
   userFindMany: vi.fn(),
@@ -13,8 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@ai-agents-observability/auth', () => ({
   hashPassword: vi.fn(async () => 'dummy-hash'),
-  issueAccessToken: mocks.issueAccessToken,
-  issueRefreshToken: mocks.issueRefreshToken,
+  issueWebSession: mocks.issueWebSession,
   verifyPassword: mocks.verifyPassword,
 }));
 
@@ -108,8 +106,7 @@ beforeEach(async () => {
   mocks.userUpdate.mockResolvedValue(VALID_USER);
   mocks.ensureVisibilityPolicy.mockResolvedValue(undefined);
   mocks.verifyPassword.mockResolvedValue(true);
-  mocks.issueAccessToken.mockResolvedValue('access-token');
-  mocks.issueRefreshToken.mockResolvedValue('refresh-token');
+  mocks.issueWebSession.mockResolvedValue({ access: 'access-token', refresh: 'refresh-token' });
   mocks.setAuthCookies.mockResolvedValue(undefined);
 });
 
@@ -132,6 +129,9 @@ describe('password login rate limiting', () => {
 
     const res6 = await POST(makeRequest('1.2.3.4'));
     expect(res6.status).toBe(429);
+    expect(((await res6.json()) as { error: string }).error).toMatch(
+      /^Too many login attempts\. Try again in \d+ minutes?\.$/,
+    );
     expect(res6.headers.get('Retry-After')).toBeTruthy();
   });
 

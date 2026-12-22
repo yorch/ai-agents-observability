@@ -11,7 +11,8 @@ async function pendingRequests(ctx: ToolCtx): Promise<number> {
   });
 }
 
-const queued = () => new McpToolError('conflict', 'An account deletion is already queued.');
+const queued = () =>
+  new McpToolError('conflict', 'An account deletion is already queued. Nothing more to do.');
 
 export const requestDeletionTool = defineTool(
   meRequestAccountDeletion,

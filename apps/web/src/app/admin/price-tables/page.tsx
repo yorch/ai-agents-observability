@@ -5,6 +5,8 @@ import { fmtDate } from '@/lib/fmt';
 import { requireOrgAdmin } from '@/lib/roles';
 import { getUnpricedModels, UNPRICED_WINDOW_DAYS } from '@/lib/unpriced-queries';
 
+export const metadata = { title: 'Price tables · Admin' };
+
 export const dynamic = 'force-dynamic';
 
 // Derived from the agent registry (P12-001) so a new adapter's table shows up
@@ -243,7 +245,8 @@ export default async function PriceTablesPage() {
             <span className="font-mono">{agent}</span>
             {result.ok && (
               <span className="text-xs text-text-3 font-normal">
-                v{result.version} · generated {fmtDate(new Date(result.generated_at))}
+                {/(^|\.)v\d/.test(result.version) ? result.version : `v${result.version}`} ·
+                generated {fmtDate(new Date(result.generated_at))}
               </span>
             )}
           </h2>

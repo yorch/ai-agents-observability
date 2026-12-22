@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { DEFAULT_GRANT_HOURS } from '@ai-agents-observability/actions';
 import {
   type AccessGrantParties,
@@ -7,8 +8,10 @@ import {
 } from '@ai-agents-observability/queries/page-queries/admin';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import type { ReactNode } from 'react';
+import { ApproveAllButton } from '@/components/admin/ApproveAllButton';
 import {
   ActionForm,
+  ActionNotices,
   Badge,
   type BadgeTone,
   Button,
@@ -19,11 +22,13 @@ import {
   PageHeader,
 } from '@/components/ui';
 import { fmtDateTime } from '@/lib/fmt';
-import { isGrantExpiringSoon } from '@/lib/grant-policy';
+import { type GrantStatus, grantStatus, isGrantExpiringSoon } from '@/lib/grant-policy';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { enumLabel } from '@/lib/session-labels';
 import { approveAllPending, approveGrant, revokeGrant } from './actions';
+
+export const metadata = { title: 'Access grants · Admin' };
 
 export const dynamic = 'force-dynamic';
 
@@ -40,8 +45,9 @@ type Grant = {
   targetUserId: string | null;
 };
 
-const STATUS_TONE: Record<string, BadgeTone> = {
+const STATUS_TONE: Record<GrantStatus, BadgeTone> = {
   active: 'good',
+  declined: 'crit',
   expired: 'neutral',
   pending: 'warn',
   revoked: 'crit',
@@ -52,18 +58,7 @@ const SCOPE_LABEL: Record<string, string> = {
   USER_SESSIONS: 'All sessions of one user',
 };
 
-function status(g: Grant): string {
-  if (g.revokedAt) {
-    return 'revoked';
-  }
-  if (!g.grantedAt) {
-    return 'pending';
-  }
-  if (g.expiresAt && g.expiresAt <= new Date()) {
-    return 'expired';
-  }
-  return 'active';
-}
+const status = (g: Grant) => grantStatus(g);
 
 function expiringSoon(g: Grant): boolean {
   return status(g) === 'active' && isGrantExpiringSoon(g.expiresAt);
@@ -110,6 +105,18 @@ function Fact({ children, label }: { children: ReactNode; label: string }) {
   );
 }
 
+/** "ines: all sessions of bob", for the bulk confirmation. */
+function requestLine(g: Grant, parties: AccessGrantParties | undefined): string {
+  const who = personLabel(parties?.requester ?? {});
+  const owner = parties?.owner ? personLabel(parties.owner) : null;
+  if (!owner) {
+    return `${who}: matches nothing, will be closed`;
+  }
+  return g.scope === 'SINGLE_SESSION'
+    ? `${who}: one session of ${owner}`
+    : `${who}: all sessions of ${owner}`;
+}
+
 function GrantCard({
   g,
   isOwn,
@@ -126,7 +133,7 @@ function GrantCard({
   return (
     <Card className="text-sm" contentClassName="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-3">
-        <Badge tone={STATUS_TONE[st] ?? 'neutral'}>{st}</Badge>
+        <Badge tone={STATUS_TONE[st]}>{st}</Badge>
         <span>requested {fmtDateTime(g.requestedAt)} UTC</span>
         {expiringSoon(g) && (
           <span className="rounded bg-warn-soft px-1.5 py-0.5 text-warn">expiring soon</span>
@@ -169,8 +176,10 @@ function GrantCard({
           {st === 'pending'
             ? `${DEFAULT_GRANT_HOURS} hours from approval by default`
             : g.grantedAt
-              ? `${fmtDateTime(g.grantedAt)} to ${fmtDateTime(g.expiresAt)} UTC`
-              : 'Never approved'}
+              ? g.revokedAt
+                ? `${fmtDateTime(g.grantedAt)} UTC, revoked ${fmtDateTime(g.revokedAt)} UTC (was to end ${fmtDateTime(g.expiresAt)} UTC)`
+                : `${fmtDateTime(g.grantedAt)} to ${fmtDateTime(g.expiresAt)} UTC`
+              : `Declined ${fmtDateTime(g.revokedAt)} UTC, never gave access`}
         </Fact>
         {approver && (
           <Fact label="Approved by">
@@ -247,53 +256,54 @@ export default async function AccessGrantsPage() {
         }
       />
 
-      {/* Needs attention: pending requests awaiting approval (R8). */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-medium text-text">
-            Needs attention
-            <span className="ml-2 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-text-2">
-              {pending.length} pending
-            </span>
-          </h2>
-          {approvable.length > 0 && (
-            <ActionForm
-              action={approveAllPending}
-              className="inline-flex flex-wrap items-center gap-2"
-            >
-              {approvable.map((g) => (
-                <input key={g.id} type="hidden" name="id" value={g.id} />
-              ))}
-              <HoursInput id="bulk-hours" />
-              {/* Secondary, not the accent: a bulk approve should not outweigh
+      <ActionNotices>
+        <div className="space-y-6">
+          {/* Needs attention: pending requests awaiting approval (R8). */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-medium text-text">
+                Needs attention
+                <span className="ml-2 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-text-2">
+                  {pending.length} pending
+                </span>
+              </h2>
+              {approvable.length > 0 && (
+                <ActionForm
+                  action={approveAllPending}
+                  className="inline-flex flex-wrap items-center gap-2"
+                >
+                  {approvable.map((g) => (
+                    <input key={g.id} type="hidden" name="id" value={g.id} />
+                  ))}
+                  <HoursInput id="bulk-hours" />
+                  {/* Secondary, not the accent: a bulk approve should not outweigh
                   the per-row approvals it stands next to. */}
-              <ConfirmButton
-                variant="secondary"
-                size="sm"
-                confirmMessage={`Approve ${approvable.length} pending grant requests? Each approval is audit-logged and visible to the affected users.`}
-              >
-                Approve all ({approvable.length})
-              </ConfirmButton>
-              <span className="text-xs text-text-3">Default {DEFAULT_GRANT_HOURS}h</span>
-            </ActionForm>
-          )}
-        </div>
-        {pending.length === 0 ? (
-          <p className="text-sm text-text-3">No requests awaiting approval.</p>
-        ) : (
-          <div className="space-y-3">{pending.map(card)}</div>
-        )}
-      </section>
+                  <ApproveAllButton
+                    defaultHours={DEFAULT_GRANT_HOURS}
+                    requests={approvable.map((g) => requestLine(g, parties.get(g.id)))}
+                  />
+                  <span className="text-xs text-text-3">Default {DEFAULT_GRANT_HOURS}h</span>
+                </ActionForm>
+              )}
+            </div>
+            {pending.length === 0 ? (
+              <p className="text-sm text-text-3">No requests awaiting approval.</p>
+            ) : (
+              <div className="space-y-3">{pending.map(card)}</div>
+            )}
+          </section>
 
-      {/* All other grants. */}
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium text-text">Decided grants (latest 100)</h2>
-        {rest.length === 0 ? (
-          <p className="text-sm text-text-3">No active or past grants.</p>
-        ) : (
-          <div className="space-y-3">{rest.map(card)}</div>
-        )}
-      </section>
+          {/* All other grants. */}
+          <section className="space-y-3">
+            <h2 className="text-sm font-medium text-text">Decided grants (latest 100)</h2>
+            {rest.length === 0 ? (
+              <p className="text-sm text-text-3">No active or past grants.</p>
+            ) : (
+              <div className="space-y-3">{rest.map(card)}</div>
+            )}
+          </section>
+        </div>
+      </ActionNotices>
     </div>
   );
 }

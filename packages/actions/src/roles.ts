@@ -7,7 +7,14 @@ import {
   type OrgRoleNeed,
   type RoleChangeDenied,
 } from '@ai-agents-observability/access';
-import type { OrgRole, PrismaClient, TeamRole } from '@ai-agents-observability/db';
+import {
+  lockActiveAdmins,
+  type OrgRole,
+  type PrismaClient,
+  stayingAdmins,
+  type TeamRole,
+  wouldOrphanAdmins,
+} from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import {
@@ -20,6 +27,7 @@ import {
 
 /** The Prisma client handed to a `$transaction` callback. */
 export type { Tx } from './live-admin';
+export { lockActiveAdmins, wouldOrphanAdmins };
 
 import type { Tx } from './live-admin';
 
@@ -155,35 +163,6 @@ export async function liveTx<T>(
   }
 }
 
-/**
- * Locks every active org admin row, ordered by id so concurrent callers take the
- * locks in one order. `FOR NO KEY UPDATE` (F3), not `FOR UPDATE`: it still
- * serialises concurrent demotions (conflicts with itself and with `FOR SHARE`)
- * but is compatible with the `FOR KEY SHARE` that foreign-key checks from audit
- * and grant inserts take on `users`, so those cannot deadlock against it.
- */
-export async function lockActiveAdmins(tx: Tx): Promise<{ id: string }[]> {
-  return tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM users
-    WHERE org_role = 'ORG_ADMIN' AND deactivated_at IS NULL
-    ORDER BY id FOR NO KEY UPDATE`;
-}
-
-/**
- * F4: the last-admin guard. True when removing `targetUserId` from the locked
- * active-admin set would leave zero admins. Use it on EVERY path that stops a
- * user being an active admin: a role demotion (`setOrgRole`), account erasure
- * (`requestAccountDeletion` and the ingest `run-deletions` job), and any future
- * deactivation write, which must call `lockActiveAdmins` then this, in its own
- * transaction.
- */
-export function wouldOrphanAdmins(
-  admins: readonly { id: string }[],
-  targetUserId: string,
-): boolean {
-  return admins.filter((a) => a.id !== targetUserId).length === 0;
-}
-
 const ORG_ROLE_DENIAL: Record<
   RoleChangeDenied,
   { code: 'invalid_input' | 'self_action_refused' | 'policy_denied'; message: string }
@@ -245,12 +224,15 @@ export async function setOrgRole(
       return actionFail('conflict', 'User not found — refresh and try again.');
     }
 
-    if (
-      target.orgRole === 'ORG_ADMIN' &&
-      input.role !== 'ORG_ADMIN' &&
-      wouldOrphanAdmins(admins, input.userId)
-    ) {
-      return actionFail('last_admin', "You can't remove the last org admin.");
+    if (target.orgRole === 'ORG_ADMIN' && input.role !== 'ORG_ADMIN') {
+      if (wouldOrphanAdmins(await stayingAdmins(tx, admins), input.userId)) {
+        return actionFail(
+          'last_admin',
+          admins.length > 1
+            ? 'Every other org admin has asked for their account to be deleted. Make someone else org admin first.'
+            : "You can't remove the last org admin.",
+        );
+      }
     }
 
     await tx.user.update({ data: { orgRole: input.role }, where: { id: input.userId } });
@@ -259,7 +241,7 @@ export async function setOrgRole(
       {
         action: 'ROLE_GRANT',
         actorUserId: ctx.actor.userId,
-        justification: `Set org role to ${input.role}`,
+        justification: `Set org role to ${input.role} (was ${target.orgRole})`,
         targetUserId: input.userId,
       },
       ctx.meta,
@@ -297,9 +279,15 @@ export async function setTeamRole(
     }
     // `leftAt: null` matches the page (active members only); updateMany so a
     // removed row is a no-op, not a thrown P2025.
+    const member = { leftAt: null, teamId: input.teamId, userId: input.userId };
+    const before = await tx.teamMember.findFirst({
+      select: { roleInTeam: true },
+      where: member,
+    });
     const { count } = await tx.teamMember.updateMany({
       data: { roleInTeam: input.role },
-      where: { leftAt: null, teamId: input.teamId, userId: input.userId },
+      // A deactivated account only ever loses access.
+      where: input.role === 'MEMBER' ? member : { ...member, user: { deactivatedAt: null } },
     });
     if (count === 0) {
       return actionFail('conflict', 'Active member not found — refresh and try again.');
@@ -309,7 +297,7 @@ export async function setTeamRole(
       {
         action: 'ROLE_GRANT',
         actorUserId: ctx.actor.userId,
-        justification: `Set team role to ${input.role}`,
+        justification: `Set team role to ${input.role} (was ${before?.roleInTeam ?? 'unknown'})`,
         targetTeamId: input.teamId,
         targetUserId: input.userId,
       },

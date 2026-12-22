@@ -1,11 +1,14 @@
 import { AreaLine, Card } from '@/components/ui';
-import { FRICTION_VERSION } from '@/lib/effectiveness';
+import { fmtDayShort } from '@/lib/fmt';
+import { FrictionMethod } from './FrictionMethod';
 
 type Point = { date: string; frictionScore: number };
 
 // Minimum scored sessions before we show a trend (DESIGN_DOC §10.6 — don't
 // present a signal from too little data).
 const MIN_SCORED = 3;
+
+const day = (date: string | undefined) => (date ? fmtDayShort(new Date(date)) : '');
 
 export function FrictionTrendChart({
   points,
@@ -17,21 +20,25 @@ export function FrictionTrendChart({
   const enough = scoredSessionCount >= MIN_SCORED && points.length > 0;
 
   return (
-    <Card title="Friction over time" hint={`v${FRICTION_VERSION}`}>
+    <Card
+      title="Friction over time"
+      caption="How often sessions got stuck, average per day. 0 is smooth, 1 is stuck."
+    >
       {enough ? (
         <AreaLine
           ariaLabel="Average friction score per day"
           points={points.map((p) => p.frictionScore)}
-          pointLabels={points.map((p) => p.date)}
-          startLabel={points[0]?.date ?? ''}
-          midLabel="0 (low) – 1 (high)"
-          endLabel={points[points.length - 1]?.date ?? ''}
+          pointLabels={points.map((p) => day(p.date))}
+          startLabel={day(points[0]?.date)}
+          midLabel="Day (UTC)"
+          endLabel={day(points[points.length - 1]?.date)}
         />
       ) : (
         <p className="text-sm text-text-3">
-          Not enough data yet — friction needs at least {MIN_SCORED} scored sessions in this period.
+          Not enough data yet. This needs at least {MIN_SCORED} scored sessions in the period.
         </p>
       )}
+      <FrictionMethod />
     </Card>
   );
 }

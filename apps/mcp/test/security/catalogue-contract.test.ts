@@ -324,7 +324,7 @@ describe('absent by design', () => {
       expect(code, file).not.toMatch(/createMessage|elicitInput|ElicitRequest|sendLoggingMessage/);
       // Credentials of other systems are not minted or accepted here.
       expect(code, file).not.toMatch(
-        /issueHookToken|issueAccessToken|issueRefreshToken|rotateRefreshToken|verifyOpaqueToken|hashPassword|verifyPassword/,
+        /issueHookToken|issueAccessToken|issueWebSession|rotateRefreshToken|verifyOpaqueToken|hashPassword|verifyPassword/,
       );
       // Approval is the web's job; no code in mcp may perform it.
       expect(code, file).not.toMatch(/approveConfirmation|approveAuthorizationRequest/);

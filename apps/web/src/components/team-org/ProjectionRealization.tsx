@@ -4,6 +4,8 @@ import { CardEmpty } from '@/components/ui/CardEmpty';
 import { Cell, Row, Table } from '@/components/ui/Table';
 import { fmtDate, fmtUsd } from '@/lib/fmt';
 import type { Realization } from '@/lib/projections';
+import type { Held } from '@/lib/small-groups';
+import { HeldRows } from './HiddenGroups';
 
 /**
  * Projected-vs-realized for a registered claim (P13-006, supersedes P10-006).
@@ -50,53 +52,49 @@ export function ProjectionRealization({
   caption: string;
   /** Wording for the no-projections state; the default suits a monthly forecast. */
   emptyText?: string;
-  realizations: Realization[];
+  realizations: Held<Realization>;
   title: string;
 }) {
-  if (realizations.length === 0) {
-    return (
-      <Card title={title} caption={caption}>
-        <CardEmpty>{emptyText}</CardEmpty>
-      </Card>
-    );
-  }
-
   return (
     <Card title={title} caption={caption}>
-      <Table
-        columns={[
-          { label: 'Period' },
-          { label: 'Segment' },
-          { align: 'right', label: 'Projected' },
-          { align: 'right', label: 'Realized' },
-          { label: 'Verdict' },
-        ]}
-      >
-        {realizations.map((r) => {
-          const v = verdict(r);
-          const p = r.projection;
-          return (
-            <Row key={p.id}>
-              <Cell className="text-xs text-text-2">
-                {fmtDate(p.periodStart)} – {fmtDate(p.periodEnd)}
-              </Cell>
-              <Cell className="font-mono text-xs">{p.segment}</Cell>
-              <Cell num className="text-text-2">
-                {fmtUsd(p.projectedLow)} – {fmtUsd(p.projectedHigh)}
-              </Cell>
-              <Cell num className="text-text">
-                {r.realizedValue === null ? '—' : fmtUsd(r.realizedValue)}
-              </Cell>
-              <Cell>
-                <div className="space-y-1">
-                  <Badge tone={v.tone}>{v.label}</Badge>
-                  <p className="text-[11px] leading-snug text-text-3">{r.reason}</p>
-                </div>
-              </Cell>
-            </Row>
-          );
-        })}
-      </Table>
+      <HeldRows empty={<CardEmpty>{emptyText}</CardEmpty>} noun="projection" rows={realizations}>
+        {(shown) => (
+          <Table
+            columns={[
+              { label: 'Period' },
+              { label: 'Segment' },
+              { align: 'right', label: 'Projected' },
+              { align: 'right', label: 'Realized' },
+              { label: 'Verdict' },
+            ]}
+          >
+            {shown.map((r) => {
+              const v = verdict(r);
+              const p = r.projection;
+              return (
+                <Row key={p.id}>
+                  <Cell className="text-xs text-text-2">
+                    {fmtDate(p.periodStart)} – {fmtDate(p.periodEnd)}
+                  </Cell>
+                  <Cell className="font-mono text-xs">{p.segment}</Cell>
+                  <Cell num className="text-text-2">
+                    {fmtUsd(p.projectedLow)} – {fmtUsd(p.projectedHigh)}
+                  </Cell>
+                  <Cell num className="text-text">
+                    {r.realizedValue === null ? '—' : fmtUsd(r.realizedValue)}
+                  </Cell>
+                  <Cell>
+                    <div className="space-y-1">
+                      <Badge tone={v.tone}>{v.label}</Badge>
+                      <p className="text-[11px] leading-snug text-text-3">{r.reason}</p>
+                    </div>
+                  </Cell>
+                </Row>
+              );
+            })}
+          </Table>
+        )}
+      </HeldRows>
     </Card>
   );
 }

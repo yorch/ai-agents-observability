@@ -17,15 +17,22 @@ security issue, please report it responsibly:
 - **JWT signing:** Access and refresh tokens are signed with Ed25519 keys
   (`EdDSA` algorithm). The signing key is loaded from environment-provided PEM
   (`JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`) — there are no hardcoded keys.
-- **Access tokens:** 8-hour TTL, carrying `kind: "ACCESS"` and the user's `sub`.
+- **Access tokens:** 8-hour TTL, carrying `kind: "ACCESS"`, the user's `sub`, and the
+  web session (`sid`) they belong to. Every request checks that the session still
+  exists, so signing out also ends a copy of the token at once. Tokens issued before
+  sessions were recorded in them (v3.3.0 and earlier) stay valid until they expire, at
+  most 8 hours after the upgrade.
 - **Refresh tokens:** 90-day rotation. Opaque tokens are SHA-256-hashed before
   storage so the database never holds a usable credential.
 - **Hook tokens:** Configurable TTL (default 365 days) for the
   developer-installed CLI. Opaque and SHA-256-hashed in the same way as refresh
   tokens. The TTL is configurable via `HOOK_TOKEN_TTL_DAYS`. Tokens can be
-  listed and revoked from the dashboard under Settings → Tokens, or via the
+  listed, with the machine they belong to and when they were last used (to within
+  about 15 minutes), and revoked from the dashboard under Settings → Tokens, or via the
   `POST /api/auth/token/revoke` API endpoint. After revocation, the ingest
-  auth cache may serve the revoked token for up to 5 seconds.
+  auth cache may serve the revoked token for up to 5 seconds. The machine name is the
+  computer's hostname, which `aiot login` sends in clear text. Only the token's owner
+  sees it, and it is deleted with the account.
 - **Token-kind separation:** JWT `kind` claims and database token records
   distinguish `ACCESS`, `REFRESH`, and `HOOK`. A hook token cannot be used as a
   dashboard access token, and a refresh token cannot be used as a hook token —

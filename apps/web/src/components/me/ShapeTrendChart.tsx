@@ -1,4 +1,4 @@
-import { Card, CardEmpty } from '@/components/ui';
+import { Card, CardEmpty, cx } from '@/components/ui';
 import type { WeeklyShapeBucket } from '@/lib/cohort-queries';
 import { fmtDayShort } from '@/lib/fmt';
 import { shapeBg } from './shape';
@@ -20,18 +20,21 @@ export function ShapeTrendChart({ buckets }: { buckets: WeeklyShapeBucket[] }) {
   return (
     <Card
       title="Shape mix by week"
-      caption="Session-shape mix by week — a shift toward implementation/focused-edit as you learn a codebase is a proficiency signal."
+      caption="Share of each session shape per week. More focused-edit sessions over time usually means you know the codebase better."
     >
       {weeksWithData.length < MIN_WEEKS_WITH_DATA ? (
         <CardEmpty>Not enough history yet.</CardEmpty>
       ) : (
         <>
-          <div className="flex items-end gap-1" style={{ height: BAR_HEIGHT_PX }}>
-            {weeksWithData.map((bucket) => {
+          <div className="flex items-end gap-1 px-3">
+            {weeksWithData.map((bucket, i) => {
               const total = Object.values(bucket.shapeCounts).reduce((sum, c) => sum + c, 0);
               const label = fmtDayShort(new Date(bucket.weekStart));
               return (
-                <div key={bucket.weekStart} className="flex flex-1 flex-col items-center gap-1">
+                <div
+                  key={bucket.weekStart}
+                  className="flex min-w-0 flex-1 flex-col items-center gap-1"
+                >
                   {/* The week's total used to live only in a `title`, which this
                       app treats as a bug — hover-only data is unreachable by
                       keyboard and by touch. It is rendered under the bar now. */}
@@ -55,13 +58,25 @@ export function ShapeTrendChart({ buckets }: { buckets: WeeklyShapeBucket[] }) {
                       );
                     })}
                   </div>
-                  <span className="text-[9px] text-text-3">
-                    {label} · {total}
+                  <span className="text-[10px] text-text-3">{total}</span>
+                  <span
+                    className={cx(
+                      'h-3 w-0 whitespace-nowrap text-[10px] leading-3 text-text-3',
+                      // Twelve weekly labels do not fit a phone or a half-width card.
+                      'flex justify-center',
+                      i % 2 === 1 && weeksWithData.length > 6 && 'invisible',
+                      i % 4 !== 0 && weeksWithData.length > 6 && 'max-sm:invisible',
+                    )}
+                  >
+                    {label}
                   </span>
                 </div>
               );
             })}
           </div>
+          <p className="mt-1 text-center text-[10px] text-text-3">
+            Sessions in the week, and the week's Monday
+          </p>
           <ul className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
             {shapesPresent.map((shape) => (
               <li key={shape} className="flex items-center gap-1.5 text-text-2">

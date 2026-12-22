@@ -11,11 +11,11 @@ import {
 } from '@ai-agents-observability/queries/page-queries/admin';
 import { loadModelPrices } from '@ai-agents-observability/queries/price-source';
 import { ADAPTER_AGENT_TYPES, adminGetSettings } from '@ai-agents-observability/schemas';
-
+import { personRef } from '../org/shared';
 import {
   asUntrusted,
   defineTool,
-  McpToolError,
+  invalidCursor,
   type RegisteredTool,
   type ToolCtx,
 } from '../registry';
@@ -36,6 +36,16 @@ const col = (key: string, unit: Column['unit'] = 'text'): Column => ({
   label: key.replaceAll('_', ' '),
   unit,
 });
+
+/** The `login` and `display_name` cells. A person with neither login nor name shows their email. */
+function personCells(p: {
+  displayName: string | null;
+  email: string | null;
+  githubLogin: string | null;
+}): [Cell, Cell] {
+  const { display_name, login } = personRef('', p);
+  return [login, display_name];
+}
 
 function grantStatus(
   g: { grantedAt: Date | null; revokedAt: Date | null; expiresAt: Date | null },
@@ -232,7 +242,7 @@ async function build(
       const users = await listUsersForOrgRoles();
       return {
         columns: [col('user_id'), col('login'), col('display_name'), col('org_role')],
-        rows: users.map((x) => [x.id, u(x.githubLogin), u(x.displayName), x.orgRole]),
+        rows: users.map((x) => [x.id, ...personCells(x), x.orgRole]),
       };
     }
     case 'team_roles': {
@@ -243,6 +253,7 @@ async function build(
           col('team_name'),
           col('user_id'),
           col('login'),
+          col('display_name'),
           col('team_role'),
         ],
         rows: teams.flatMap((t) =>
@@ -250,7 +261,7 @@ async function build(
             u(t.githubSlug),
             u(t.name),
             m.userId,
-            u(m.user.githubLogin),
+            ...personCells(m.user),
             m.roleInTeam,
           ]),
         ),
@@ -272,7 +283,7 @@ const getSettings = defineTool(adminGetSettings, async (ctx, input) => {
   if (input.cursor) {
     const at = (await ctx.cursor.decode<{ at: unknown }>(input.cursor)).at;
     if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     start = at;
   }

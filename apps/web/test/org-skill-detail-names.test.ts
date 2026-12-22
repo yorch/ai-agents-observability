@@ -19,6 +19,7 @@ vi.mock('../src/lib/org-queries', () => ({
   getOrgSkillTopUsers: topUsers,
   getSkillRoi: async () => [],
   getSkillUsage: async () => [],
+  orgViewIsHidden: async () => false,
   orgVisibleUserIds: async () => [],
 }));
 vi.mock('../src/lib/subject-quality-queries', () => ({

@@ -77,7 +77,14 @@ export type JobWriteValue = { message: string; tier: 1 | 2 };
 
 export async function updateJobConfig(
   ctx: ActionCtx,
-  input: { jobName: string; enabled: boolean; runHourUtc: number; runMinuteUtc: number },
+  input: {
+    jobName: string;
+    enabled: boolean;
+    runHourUtc: number;
+    runMinuteUtc: number;
+    /** What the editor was showing. A row that no longer matches is not overwritten. */
+    expected?: { enabled: boolean; runHourUtc: number; runMinuteUtc: number } | undefined;
+  },
 ): Promise<ActionOutcome<JobWriteValue>> {
   const jobName = input.jobName.trim();
   const { enabled, runHourUtc, runMinuteUtc } = input;
@@ -104,10 +111,18 @@ export async function updateJobConfig(
     if (!before) {
       return failNotFound('Job not found — refresh and try again.');
     }
-    await tx.jobConfig.update({
+    // Compared by value, not `updatedAt`: the scheduler and "Run now" touch the row too.
+    // The predicate makes check and write one statement, so two saves cannot both pass.
+    const { count } = await tx.jobConfig.updateMany({
       data: { enabled, runHourUtc, runMinuteUtc },
-      where: { jobName },
+      where: { jobName, ...input.expected },
     });
+    if (count === 0) {
+      throw new ActionFailure(
+        'conflict',
+        'Someone else changed this job since you opened the page. It now shows their schedule; check it and save again.',
+      );
+    }
     // ADMIN_JOB_CONFIG_CHANGED, not ADMIN_JOB_TRIGGERED: a schedule change is a
     // standing decision, a manual run is a single act.
     await auditAdmin(

@@ -3,14 +3,19 @@
 import { useState } from 'react';
 
 import { Card } from '@/components/ui/Card';
-import { fmtDate } from '@/lib/fmt';
+import { fmtDate, fmtDateTime } from '@/lib/fmt';
 
-type TokenInfo = {
+export type TokenInfo = {
   createdAt: string;
   expiresAt: string | null;
   id: string;
+  lastUsedAt: string | null;
+  machineLabel: string | null;
   revokedAt: string | null;
 };
+
+/** Tokens from a login with an older `aiot`, which did not send a name. */
+const UNNAMED = 'Unnamed machine';
 
 export function RevokeTokenButton({ token }: { token: TokenInfo }) {
   const [state, setState] = useState<'idle' | 'revoking' | 'done' | 'error'>('idle');
@@ -18,7 +23,7 @@ export function RevokeTokenButton({ token }: { token: TokenInfo }) {
   async function handleRevoke() {
     if (
       !window.confirm(
-        'Revoke this token? The machine that uses it stops sending telemetry until you run `aiot login` there again.',
+        `Revoke the token of ${token.machineLabel ?? 'this unnamed machine'}? It stops sending telemetry until you run \`aiot login\` there again.`,
       )
     ) {
       return;
@@ -51,6 +56,7 @@ export function RevokeTokenButton({ token }: { token: TokenInfo }) {
       <button
         type="button"
         onClick={handleRevoke}
+        aria-label={state === 'revoking' ? undefined : `Revoke ${token.machineLabel ?? UNNAMED}`}
         disabled={state === 'revoking'}
         className="text-sm text-crit hover:underline disabled:opacity-50"
       >
@@ -72,52 +78,35 @@ export function RevokeTokenButton({ token }: { token: TokenInfo }) {
   );
 }
 
-export function TokenList({ tokens }: { tokens: TokenInfo[] }) {
-  if (tokens.length === 0) {
-    return (
-      <Card>
-        <p className="text-sm text-text-2">
-          No hook tokens. Generate one by running <code className="font-mono">aiot login</code> from
-          your terminal.
-        </p>
-      </Card>
-    );
-  }
-
+/** One card per token. `ended` lists tokens that no longer work, which cannot be revoked. */
+export function TokenList({ ended = false, tokens }: { ended?: boolean; tokens: TokenInfo[] }) {
   return (
     <div className="space-y-2">
-      {tokens.map((token) => {
-        const isRevoked = token.revokedAt !== null;
-        const isExpired = token.expiresAt !== null && new Date(token.expiresAt) < new Date();
-        return (
-          <Card key={token.id}>
-            <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-text">
-                    {isRevoked ? 'Revoked' : isExpired ? 'Expired' : 'Active'}
-                  </span>
-                  {isRevoked && token.revokedAt && (
-                    <span className="text-xs text-text-3">
-                      {fmtDate(new Date(token.revokedAt))}
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs text-text-3">
-                  Created {fmtDate(new Date(token.createdAt))}
-                  {token.expiresAt && (
-                    <>
-                      {' · '}
-                      Expires {fmtDate(new Date(token.expiresAt))}
-                    </>
-                  )}
-                </div>
-              </div>
-              {!isRevoked && <RevokeTokenButton token={token} />}
+      {tokens.map((token) => (
+        <Card key={token.id}>
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium text-text [overflow-wrap:anywhere]">
+                {token.machineLabel ?? UNNAMED}
+              </p>
+              <p className="text-xs text-text-3">
+                {token.revokedAt
+                  ? `Revoked ${fmtDate(new Date(token.revokedAt))}`
+                  : ended && token.expiresAt
+                    ? `Expired ${fmtDate(new Date(token.expiresAt))}`
+                    : token.lastUsedAt
+                      ? `Last used ${fmtDateTime(new Date(token.lastUsedAt))} UTC`
+                      : 'No use recorded yet'}
+              </p>
+              <p className="text-xs text-text-3">
+                Created {fmtDateTime(new Date(token.createdAt))} UTC
+                {!ended && token.expiresAt && <> · Expires {fmtDate(new Date(token.expiresAt))}</>}
+              </p>
             </div>
-          </Card>
-        );
-      })}
+            {!ended && <RevokeTokenButton token={token} />}
+          </div>
+        </Card>
+      ))}
     </div>
   );
 }

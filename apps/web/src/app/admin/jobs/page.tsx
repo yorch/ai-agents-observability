@@ -1,5 +1,9 @@
 import { getJobConfigsAndRecentRuns } from '@ai-agents-observability/queries/page-queries/admin';
 import {
+  getJobRunHistory,
+  type JobRunEntry,
+} from '@ai-agents-observability/queries/page-queries/admin-ops';
+import {
   ActionForm,
   Badge,
   type BadgeTone,
@@ -12,13 +16,16 @@ import {
   Select,
   Table,
 } from '@/components/ui';
+import { JOB_DESCRIPTIONS, plainJobError } from '@/lib/admin-descriptions';
 import { CONFIGURABLE_JOBS } from '@/lib/configurable-jobs';
-import { fmtUsd } from '@/lib/fmt';
+import { fmtDateTime, fmtUsd } from '@/lib/fmt';
 import { getJudgeSpend } from '@/lib/judge-queries';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 
 import { triggerJob, updateJobConfig } from './actions';
+
+export const metadata = { title: 'Jobs · Admin' };
 
 const pad = (n: number) => String(n).padStart(2, '0');
 // The same on every row — only each `Select`'s `defaultValue` differs.
@@ -27,32 +34,40 @@ const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => (
     {pad(i)}
   </option>
 ));
-const MINUTE_OPTIONS = [0, 15, 30, 45].map((m) => (
-  <option key={m} value={m}>
-    {pad(m)}
-  </option>
-));
+const QUARTERS = [0, 15, 30, 45];
+
+/** The quarter hours plus the stored minute, so saving a row never moves a job by itself. */
+function minuteOptions(current: number) {
+  return [...new Set([...QUARTERS, current])]
+    .sort((a, b) => a - b)
+    .map((m) => (
+      <option key={m} value={m}>
+        {pad(m)}
+      </option>
+    ));
+}
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminJobsPage() {
   await requireOrgAdmin();
 
-  const [{ configs, recentRuns }, judgeSpend] = await Promise.all([
+  const [{ configs }, history, judgeSpend] = await Promise.all([
     getJobConfigsAndRecentRuns(),
+    getJobRunHistory(),
     // P13-009: the platform's own eval bill, beside the switch that turns the
     // spending on. Aggregate money only — no session, no developer, no label.
     getJudgeSpend(),
   ]);
 
-  const runByJob = new Map(recentRuns.map((r) => [r.jobName, r]));
+  const runsByJob = Map.groupBy(history, (r) => r.jobName);
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Admin"
         title="Jobs"
-        description="Toggle, reschedule, and manually trigger nightly jobs. Changes take effect on the next 60-second scheduler poll."
+        description="Turn scheduled jobs on or off, change when they run, or run one now. Changes take effect within a minute."
       />
 
       {judgeSpend.scoredSessions > 0 && (
@@ -78,42 +93,28 @@ export default async function AdminJobsPage() {
           <Table
             columns={[
               { label: 'Job' },
-              { label: 'Enabled' },
-              { label: 'Schedule (UTC)' },
-              { label: 'Last run' },
-              { label: 'Status' },
+              { label: 'Enabled and schedule (UTC)' },
+              { label: 'Last runs' },
             ]}
           >
             {configs.map((cfg) => {
-              const run = runByJob.get(cfg.jobName);
+              const runs = runsByJob.get(cfg.jobName) ?? [];
+              const run = runs[0];
               // A manual "Run now" that the scheduler hasn't picked up yet: the
               // request is newer than the latest run (or there is no run at all).
               const queued =
                 cfg.runRequestedAt != null && (!run || cfg.runRequestedAt > run.startedAt);
+              const configurable = CONFIGURABLE_JOBS.has(cfg.jobName);
+              const schedule = `${cfg.enabled}:${cfg.runHourUtc}:${cfg.runMinuteUtc}`;
               return (
                 <Row key={cfg.jobName}>
-                  <Cell className="text-xs text-text">
-                    {cfg.jobName}
-                    {/* Run now sits under the name, so it stays in the first
-                        column and is reachable without scrolling a wide table. */}
+                  <Cell className="w-72 py-3 align-top text-xs text-text">
+                    <p className="font-medium">{cfg.jobName}</p>
+                    <p className="mt-0.5 text-text-3">{JOB_DESCRIPTIONS[cfg.jobName]}</p>
                     <div className="mt-2">
-                      {/* No "Run now" for a disabled job. The scheduler refuses a
-                          manual trigger for one, so offering the button would be
-                          offering something the backend declines — and it would
-                          make the Enabled switch look advisory. judge-sessions is
-                          the case that matters: it ships off, and one click here
-                          used to start a paid model pass over developer
-                          transcripts regardless. */}
-                      {!CONFIGURABLE_JOBS.has(cfg.jobName) ? (
-                        // This page lists every job_config row, and the ingest
-                        // trigger endpoint mints a placeholder row (enabled=false)
-                        // for fixed-timer and operator-drain jobs. Telling an admin
-                        // to "enable to run" one of those points at an action the
-                        // server action refuses and that was never this page's to
-                        // offer — they run on their own timer or by operator
-                        // trigger against the ingest service.
-                        <span className="text-xs text-text-3">Operator-triggered only</span>
-                      ) : cfg.enabled ? (
+                      {/* No "Run now" for a disabled job: the scheduler refuses a
+                          manual trigger for one. */}
+                      {!configurable ? null : cfg.enabled ? (
                         <ActionForm action={triggerJob}>
                           <input type="hidden" name="jobName" value={cfg.jobName} />
                           <Button size="sm" type="submit">
@@ -121,86 +122,111 @@ export default async function AdminJobsPage() {
                           </Button>
                         </ActionForm>
                       ) : (
-                        <span className="text-xs text-text-3">Disabled — enable to run</span>
+                        <span className="text-text-3">Disabled — enable to run</span>
                       )}
                     </div>
                   </Cell>
 
-                  {/* Enabled + schedule form — submitted together */}
-                  <Cell colSpan={2}>
-                    <ActionForm
-                      action={updateJobConfig}
-                      className="flex items-center gap-4 flex-wrap"
-                    >
-                      <input type="hidden" name="jobName" value={cfg.jobName} />
-                      <label
-                        htmlFor={`enabled-${cfg.jobName}`}
-                        className="flex items-center gap-2 text-xs text-text-2 cursor-pointer"
-                      >
-                        <input
-                          id={`enabled-${cfg.jobName}`}
-                          type="checkbox"
-                          name="enabled"
-                          defaultChecked={cfg.enabled}
-                          className="rounded"
-                        />
-                        Enabled
-                      </label>
-
-                      <label
-                        htmlFor={`hour-${cfg.jobName}`}
-                        className="flex items-center gap-1 text-xs text-text-2"
-                      >
-                        Hour
-                        <Select
-                          size="sm"
-                          id={`hour-${cfg.jobName}`}
-                          name="runHourUtc"
-                          defaultValue={cfg.runHourUtc}
-                        >
-                          {HOUR_OPTIONS}
-                        </Select>
-                      </label>
-
-                      <label
-                        htmlFor={`min-${cfg.jobName}`}
-                        className="flex items-center gap-1 text-xs text-text-2"
-                      >
-                        Min
-                        <Select
-                          size="sm"
-                          id={`min-${cfg.jobName}`}
-                          name="runMinuteUtc"
-                          defaultValue={cfg.runMinuteUtc}
-                        >
-                          {MINUTE_OPTIONS}
-                        </Select>
-                      </label>
-
-                      <Button size="sm" variant="secondary" type="submit">
-                        Save
-                      </Button>
-                    </ActionForm>
-                  </Cell>
-
-                  <Cell className="whitespace-nowrap text-xs text-text-2">
-                    {run
-                      ? `${run.startedAt.toISOString().replace('T', ' ').slice(0, 19)} UTC`
-                      : '—'}
-                  </Cell>
-
-                  <Cell>
-                    {/* A queued manual run renders BESIDE the last outcome, never in
-                        place of it — replacing a failed badge with a neutral "queued"
-                        would mask exactly the state the admin is debugging. */}
-                    {run || queued ? (
-                      <span className="flex items-center gap-1.5">
-                        {run ? <StatusBadge status={run.status} /> : null}
-                        {queued ? <Badge tone="neutral">queued</Badge> : null}
+                  <Cell className="py-3 align-top">
+                    {!configurable ? (
+                      <span className="text-xs text-text-3">
+                        No schedule to edit. It runs on a fixed timer or when an operator triggers
+                        it.
                       </span>
                     ) : (
-                      <span className="text-text-3 text-xs">—</span>
+                      // Enabled + schedule form — submitted together
+                      <ActionForm
+                        action={updateJobConfig}
+                        className="flex max-w-md flex-wrap items-center gap-4"
+                      >
+                        <input type="hidden" name="jobName" value={cfg.jobName} />
+                        <input type="hidden" name="expected" value={schedule} />
+                        <label
+                          htmlFor={`enabled-${cfg.jobName}`}
+                          className="flex cursor-pointer items-center gap-2 text-xs text-text-2"
+                        >
+                          {/* Keyed on the stored schedule: a change made elsewhere
+                              replaces what an open page shows. */}
+                          <input
+                            key={schedule}
+                            id={`enabled-${cfg.jobName}`}
+                            type="checkbox"
+                            name="enabled"
+                            defaultChecked={cfg.enabled}
+                            className="rounded"
+                          />
+                          Enabled
+                        </label>
+
+                        <label
+                          htmlFor={`hour-${cfg.jobName}`}
+                          className="flex items-center gap-1 text-xs text-text-2"
+                        >
+                          Hour
+                          <Select
+                            key={schedule}
+                            size="sm"
+                            id={`hour-${cfg.jobName}`}
+                            name="runHourUtc"
+                            defaultValue={cfg.runHourUtc}
+                          >
+                            {HOUR_OPTIONS}
+                          </Select>
+                        </label>
+
+                        <label
+                          htmlFor={`min-${cfg.jobName}`}
+                          className="flex items-center gap-1 text-xs text-text-2"
+                        >
+                          Min
+                          <Select
+                            key={schedule}
+                            size="sm"
+                            id={`min-${cfg.jobName}`}
+                            name="runMinuteUtc"
+                            defaultValue={cfg.runMinuteUtc}
+                          >
+                            {minuteOptions(cfg.runMinuteUtc)}
+                          </Select>
+                        </label>
+
+                        <Button size="sm" variant="secondary" type="submit">
+                          Save
+                        </Button>
+                      </ActionForm>
                     )}
+                  </Cell>
+
+                  <Cell className="py-3 align-top text-xs text-text-2">
+                    {/* A queued manual run renders BESIDE the last outcome, never in
+                        place of it, so a failed run stays visible. */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {run ? <RunLine run={run} /> : null}
+                      {queued ? <Badge tone="neutral">queued</Badge> : null}
+                      {!run && !queued ? <span className="text-text-3">Never run</span> : null}
+                    </div>
+                    {run?.errorText ? (
+                      <p className="mt-1 max-w-sm break-words">{plainJobError(run.errorText)}</p>
+                    ) : null}
+                    {runs.length > 1 ? (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-text-3">Earlier runs</summary>
+                        <ul className="mt-1 space-y-1">
+                          {runs.slice(1).map((r) => (
+                            <li key={r.startedAt.toISOString()}>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <RunLine run={r} />
+                              </div>
+                              {r.errorText ? (
+                                <p className="max-w-sm break-words text-text-3">
+                                  {plainJobError(r.errorText)}
+                                </p>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
                   </Cell>
                 </Row>
               );
@@ -212,12 +238,19 @@ export default async function AdminJobsPage() {
   );
 }
 
-const JOB_STATUS_TONE: Record<string, BadgeTone> = {
-  error: 'crit',
-  running: 'accent',
-  success: 'good',
+const JOB_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  error: { label: 'failed', tone: 'crit' },
+  partial: { label: 'partly failed', tone: 'warn' },
+  running: { label: 'running', tone: 'accent' },
+  success: { label: 'success', tone: 'good' },
 };
 
-function StatusBadge({ status }: { status: string }) {
-  return <Badge tone={JOB_STATUS_TONE[status] ?? 'neutral'}>{status}</Badge>;
+function RunLine({ run }: { run: JobRunEntry }) {
+  const status = JOB_STATUS[run.status] ?? { label: run.status, tone: 'neutral' as const };
+  return (
+    <>
+      <Badge tone={status.tone}>{status.label}</Badge>
+      <span className="whitespace-nowrap">{fmtDateTime(run.startedAt)} UTC</span>
+    </>
+  );
 }

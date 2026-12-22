@@ -1,6 +1,8 @@
 import { ProfileForm } from '@/components/me/ProfileForm';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 
+export const metadata = { title: 'Profile · Settings' };
+
 export const dynamic = 'force-dynamic';
 
 export default async function SettingsProfilePage() {

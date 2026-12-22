@@ -13,6 +13,7 @@ import {
 } from '@/components/ui';
 import { fmtDate, fmtUsd, fmtUsdSession } from '@/lib/fmt';
 import { parsePageParam } from '@/lib/pagination';
+import { PR_COST_NOTE } from '@/lib/small-groups';
 import { ExternalLinkIcon, WarningIcon } from '../../../components/icons';
 import { JiraLink } from '../../../components/JiraLink';
 import { currentUser, redirectToLogin } from '../../../lib/auth';
@@ -20,6 +21,8 @@ import { getJiraBase } from '../../../lib/config';
 import type { PRListItem } from '../../../lib/pr-queries';
 import { getUserPRs } from '../../../lib/pr-queries';
 import { getPrisma } from '../../../lib/prisma';
+
+export const metadata = { title: 'Pull requests · My agents' };
 
 export const dynamic = 'force-dynamic';
 
@@ -121,10 +124,10 @@ function PRsTable({
                 {fmtDate(pr.mergedAt)}
               </Cell>
               <Cell num className="text-text-2">
-                {pr.sessionCount}
+                {pr.hasRollup ? pr.sessionCount : '—'}
               </Cell>
               <Cell num className="text-text-2">
-                {fmtUsd(pr.totalCostUsd)}
+                {pr.hasRollup ? fmtUsd(pr.totalCostUsd) : 'after merge'}
               </Cell>
               <Cell num className="text-text-2 text-xs">
                 {pr.costPerLoc != null ? fmtUsdSession(pr.costPerLoc) : '—'}
@@ -149,6 +152,7 @@ function PRsTable({
           );
         })}
       </Table>
+      <p className="text-xs text-text-3">{PR_COST_NOTE} It is counted when the PR merges.</p>
 
       <Pagination
         page={currentPage}

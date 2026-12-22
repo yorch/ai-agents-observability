@@ -24,6 +24,11 @@ export async function listAccessGrants(): Promise<AccessGrant[]> {
   return [...pending, ...decided];
 }
 
+/** One grant by id. */
+export function getAccessGrant(id: string): Promise<AccessGrant | null> {
+  return getPrisma().accessGrant.findUnique({ where: { id } });
+}
+
 const PERSON = {
   deactivatedAt: true,
   displayName: true,
@@ -44,8 +49,8 @@ export type AccessGrantParties = {
 };
 
 /**
- * Who asks for access, whose data it is and which session, per grant id. For the
- * org-admin approval screen only: it answers whether a target exists.
+ * Who asks for access, whose data it is and which session, per grant id. It answers whether a
+ * target exists, so a requester may be shown the owner only once the grant was approved.
  */
 export async function describeAccessGrants(
   grants: AccessGrant[],
@@ -128,23 +133,31 @@ export function listTeamRetention(): Promise<
 /** Active users and their org roles (capped at 500). */
 export function listUsersForOrgRoles(): Promise<
   Prisma.UserGetPayload<{
-    select: { displayName: true; githubLogin: true; id: true; orgRole: true };
+    select: { displayName: true; email: true; githubLogin: true; id: true; orgRole: true };
   }>[]
 > {
   return getPrisma().user.findMany({
     orderBy: [{ orgRole: 'asc' }, { githubLogin: 'asc' }],
-    select: { displayName: true, githubLogin: true, id: true, orgRole: true },
+    select: { displayName: true, email: true, githubLogin: true, id: true, orgRole: true },
     take: 500,
     where: { deactivatedAt: null },
   });
 }
+
+const MEMBER_USER = {
+  deactivatedAt: true,
+  displayName: true,
+  email: true,
+  githubLogin: true,
+  id: true,
+} satisfies Prisma.UserSelect;
 
 /** Teams with their active members, for the team-roles admin page. */
 export function listTeamsWithActiveMembers(): Promise<
   Prisma.TeamGetPayload<{
     include: {
       members: {
-        include: { user: { select: { displayName: true; githubLogin: true; id: true } } };
+        include: { user: { select: typeof MEMBER_USER } };
       };
     };
   }>[]
@@ -152,7 +165,7 @@ export function listTeamsWithActiveMembers(): Promise<
   return getPrisma().team.findMany({
     include: {
       members: {
-        include: { user: { select: { displayName: true, githubLogin: true, id: true } } },
+        include: { user: { select: MEMBER_USER } },
         orderBy: { roleInTeam: 'asc' },
         where: { leftAt: null },
       },

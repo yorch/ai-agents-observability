@@ -175,7 +175,7 @@ describe('verifyMcpAccessJwt', () => {
 
 describe('cross-key rejection', () => {
   it('a web access token does not verify as an MCP token', async () => {
-    const web = await issueAccessToken('user-1');
+    const web = await issueAccessToken('user-1', 'session-1');
     await expect(verifyMcpAccessJwt(web, verifyOpts())).rejects.toThrow();
   });
 

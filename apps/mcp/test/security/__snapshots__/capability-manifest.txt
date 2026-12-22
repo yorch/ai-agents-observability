@@ -26,6 +26,7 @@ action:me/sessions/[id]/actions.ts#submitSessionFeedback -> me_submit_session_fe
 action:me/sessions/[id]/actions.ts#unlinkSessionPR -> me_unlink_session_pull_request
 action:me/settings/connections/actions.ts#revokeConnectionClient -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
 action:me/settings/connections/actions.ts#revokeConnectionFamily -> EXCLUDED: managing MCP connections governs the MCP credential itself, so it is web-only
+action:me/settings/privacy/actions.ts#cancelDeletion -> EXCLUDED: withdrawing a deletion request keeps data, and is done on the page that shows the request
 action:me/settings/privacy/actions.ts#savePrivacySettings -> me_update_privacy_settings
 action:me/settings/profile/actions.ts#saveProfile -> me_update_profile
 page:/ -> EXCLUDED: landing redirect; no data
@@ -34,6 +35,7 @@ page:/admin/access-grants -> admin_approve_grants, admin_get_settings, admin_rev
 page:/admin/access-grants/new -> grants_request
 page:/admin/adapters -> admin_get_settings
 page:/admin/alerts -> admin_acknowledge_alert, admin_add_alert_channel, admin_delete_alert_channel, admin_get_settings, admin_set_alert_channel_enabled, admin_set_alert_rule_enabled, admin_silence_alert_rule, admin_unsilence_alert_rule, admin_update_budget_threshold
+page:/admin/audit -> EXCLUDED: the admin activity log is read in the web UI only
 page:/admin/jobs -> admin_get_settings, admin_trigger_job, admin_update_job_config
 page:/admin/model-policy -> admin_get_settings, admin_set_model_policy
 page:/admin/org-roles -> admin_get_settings, admin_set_org_role
@@ -44,6 +46,7 @@ page:/install -> EXCLUDED: hook installation instructions and token minting flow
 page:/login -> EXCLUDED: credential flow: authentication stays in the browser
 page:/me -> me_get_profile, me_get_usage_summary
 page:/me/grants -> grants_list_mine
+page:/me/grants/[id] -> EXCLUDED: lists the sessions a person-wide grant opens; no tool lists another person’s sessions by grant
 page:/me/grants/new -> grants_request
 page:/me/insights -> me_get_insights
 page:/me/prs -> me_list_pull_requests

@@ -14,24 +14,25 @@ import { shareConfirmMessage } from './share-confirm';
 
 type ActiveShare = {
   expiresAt: Date;
-  grantee: string | null;
+  grantee: string;
   id: string;
   /** False for an investigation grant an administrator approved: shown, but not revocable. */
   ownShare: boolean;
+  /** Why an administrator gave the access. Null for the owner's own share. */
+  reason: string | null;
   /** The grant covers every session of the owner, not only this one. */
   userWide: boolean;
 };
 
 function formatExpiry(expiresAt: Date): string {
   const ms = expiresAt.getTime() - Date.now();
-  const hours = Math.floor(ms / 3_600_000);
-  if (hours < 1) {
+  if (ms < 3_600_000) {
     return 'expires soon';
   }
-  if (hours < 24) {
-    return `${hours}h left`;
-  }
-  return `${Math.floor(hours / 24)}d left`;
+  // Rounded to the nearest unit, so a share made a moment ago reads as the period chosen. Hours up
+  // to two days, where half a day either way would matter.
+  const hours = Math.round(ms / 3_600_000);
+  return hours < 48 ? `${hours}h left` : `${Math.round(hours / 24)}d left`;
 }
 
 /** The line under a grantee: when access ends and, for a grant the owner cannot end, why it is there. */
@@ -42,6 +43,9 @@ export function shareNote(share: ActiveShare): string {
   }
   if (!share.ownShare) {
     parts.push('approved by an administrator');
+  }
+  if (share.reason) {
+    parts.push(`reason: ${share.reason}`);
   }
   return parts.join(' · ');
 }
@@ -122,8 +126,17 @@ export function ShareSessionButton({
     };
   }, [open]);
 
+  // Revoking or sharing removes the control that was used, and focus would fall to <body>, where
+  // the trap hears neither Tab nor Escape. Runs after every render, whichever change caused it.
+  useEffect(() => {
+    if (open && document.activeElement === document.body) {
+      dialogRef.current?.focus();
+    }
+  });
+
   function handleShare(formData: FormData) {
     setError(null);
+    revoke.reset();
     startTransition(async () => {
       const recipient = await lookupShareRecipient(formData);
       if ('error' in recipient) {
@@ -144,20 +157,26 @@ export function ShareSessionButton({
   }
 
   function handleRevoke(formData: FormData) {
+    // An earlier "Shared with …" is no longer the latest thing that happened, and may be untrue.
+    setLastShared(null);
+    setError(null);
     revoke.reset();
     revoke.run(() => revokeShare(formData));
   }
 
+  // Only read while the dialog is open, so never on the server.
+  const shareUrl = () => `${window.location.origin}/org/sessions/${sessionId}`;
+
   async function copyLink() {
-    const url = `${window.location.origin}/org/sessions/${sessionId}`;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(shareUrl());
+      setError(null);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
       // Clipboard can be denied (permissions, insecure context) — surface it
       // instead of leaving the button silently inert.
-      setError('Could not copy the link — copy it from the address bar instead.');
+      setError('Could not copy. Select the link above and copy it yourself.');
     }
   }
 
@@ -186,7 +205,8 @@ export function ShareSessionButton({
           role="dialog"
           aria-modal="true"
           aria-label="Share session"
-          className="absolute right-0 top-full mt-2 z-50 w-72 rounded-lg border border-border bg-surface shadow-xl"
+          tabIndex={-1}
+          className="absolute right-0 top-full mt-2 z-50 w-72 rounded-lg border border-border bg-surface shadow-xl outline-none"
         >
           <div className="px-4 pt-3 pb-2">
             <p className="text-xs font-semibold uppercase tracking-widest text-text-3">
@@ -201,7 +221,7 @@ export function ShareSessionButton({
               {activeShares.map((share) => (
                 <div key={share.id} className="flex items-center justify-between gap-2 py-0.5">
                   <div className="min-w-0">
-                    <p className="truncate text-xs text-text">{share.grantee ?? '—'}</p>
+                    <p className="truncate text-xs text-text">{share.grantee}</p>
                     <p className="text-[10px] text-text-3">{shareNote(share)}</p>
                   </div>
                   {share.ownShare && (
@@ -212,10 +232,8 @@ export function ShareSessionButton({
                         type="submit"
                         disabled={revoke.isPending}
                         title="Revoke access"
-                        aria-label={`Revoke access for ${share.grantee ?? 'this user'}`}
-                        onClick={confirmSubmit(
-                          `Revoke access for ${share.grantee ?? 'this user'}?`,
-                        )}
+                        aria-label={`Revoke access for ${share.grantee}`}
+                        onClick={confirmSubmit(`Revoke access for ${share.grantee}?`)}
                         className="rounded px-1.5 py-1 text-[10px] text-text-3 transition-colors hover:text-crit disabled:opacity-50"
                       >
                         Revoke
@@ -246,23 +264,29 @@ export function ShareSessionButton({
                 Shared with {lastShared.email}
                 {lastShared.recipientLogin && ` (@${lastShared.recipientLogin})`}
               </p>
-              {error && (
-                <p role="alert" className="text-xs text-crit">
-                  {error}
-                </p>
-              )}
+              <p className="text-xs text-text-2">They are not notified. Send them this link:</p>
               <div className="flex items-center gap-2">
-                <code className="flex-1 truncate rounded bg-surface-2 px-2 py-1 text-[10px] text-text-3">
-                  /org/sessions/{sessionId}
-                </code>
+                <Input
+                  size="sm"
+                  readOnly
+                  aria-label="Link to send"
+                  className="min-w-0 flex-1 font-mono"
+                  value={shareUrl()}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
                 <button
                   type="button"
                   onClick={copyLink}
                   className="shrink-0 rounded border border-border px-2 py-1 text-[10px] text-text-2 hover:border-accent hover:text-accent transition-colors"
                 >
-                  {copied ? 'Copied!' : 'Copy'}
+                  {copied ? 'Copied' : 'Copy'}
                 </button>
               </div>
+              {error && (
+                <p role="alert" className="text-xs text-crit">
+                  {error}
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => {

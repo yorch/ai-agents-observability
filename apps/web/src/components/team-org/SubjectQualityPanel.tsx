@@ -1,8 +1,9 @@
 import { skillSubjectId } from '@ai-agents-observability/schemas';
 import type { ReactNode } from 'react';
-import { Badge, Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
+import { Badge, Card, CardEmpty, Cell, Method, Row, Table } from '@/components/ui';
 import { Sparkline } from '@/components/ui/chart/Sparkline';
 import { fmtDate, fmtPctOrDash } from '@/lib/fmt';
+import type { Held } from '@/lib/small-groups';
 import { fmtPValue } from '@/lib/stats';
 import type { DeprecationCandidate, SubjectQualityRow } from '@/lib/subject-quality-queries';
 import {
@@ -14,6 +15,7 @@ import {
   type SubjectSeriesPoint,
   subjectErrorRate,
 } from '@/lib/subject-quality-queries';
+import { HeldRows } from './HiddenGroups';
 
 /**
  * The shared quality panel for skills and MCP servers (P13-004).
@@ -77,7 +79,11 @@ function trendCell(
   );
 }
 
-function frictionCell(arm: { medianFriction: number | null; sessionCount: number }): string {
+/** A null arm is hidden to protect individuals. */
+function frictionCell(arm: { medianFriction: number | null; sessionCount: number } | null): string {
+  if (arm === null) {
+    return 'hidden';
+  }
   if (arm.sessionCount < SUBJECT_MIN_SESSIONS_PER_ARM || arm.medianFriction === null) {
     return '—';
   }
@@ -97,7 +103,7 @@ export function SubjectQualityPanel({
   title,
 }: {
   caption: string;
-  rows: SubjectQualityRow[];
+  rows: Held<SubjectQualityRow>;
   /**
    * The stored error-rate series per subject id (P13-013), keyed the same way
    * `scores.subject_id` is. Optional: a caller that has not loaded it renders
@@ -114,115 +120,122 @@ export function SubjectQualityPanel({
   const noun = isAcronym ? subjectNoun : subjectNoun.toLowerCase();
   const article = /^(MCP|[AEIOUaeiou])/.test(subjectNoun) ? 'an' : 'a';
 
-  if (rows.length === 0) {
-    return (
-      <Card caption={caption} title={title}>
-        <CardEmpty>No {subjectNoun} effectiveness data in this period.</CardEmpty>
-      </Card>
-    );
-  }
-
   return (
     <Card caption={caption} flush title={title}>
       <div className="px-4 pb-4">
-        <Table
-          columns={[
-            { label: subjectNoun },
-            { align: 'right', label: 'Invocations (scored sessions)', mono: true },
-            { align: 'right', label: 'Users', mono: true },
-            { align: 'right', label: 'Downstream errors', mono: true },
-            { label: 'Error-rate trend' },
-            { align: 'right', label: 'Median friction (with)', mono: true },
-            { align: 'right', label: 'Median friction (matched)', mono: true },
-            { label: 'Outcome comparison' },
-          ]}
+        <HeldRows
+          empty={<CardEmpty>No {subjectNoun} effectiveness data in this period.</CardEmpty>}
+          noun={noun}
+          rows={rows}
         >
-          {rows.map((r) => {
-            const comparisons = compareSubjectOutcomes(r);
-            const errorRate = subjectErrorRate(r);
-            return (
-              <Row key={`${r.kind}:${r.name}`}>
-                <Cell className="whitespace-nowrap">
-                  <span className="font-mono text-text">
-                    {r.kind === 'mcp_server' ? '' : '/'}
-                    {r.name}
-                  </span>
-                  {r.kind !== 'mcp_server' && (
-                    <span className="ml-2 text-xs capitalize text-text-3">{r.kind}</span>
-                  )}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.invocations.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.distinctUsers}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {errorRate === null ? (
-                    <span className="text-text-3">
-                      {r.downstreamKnown === 0 && r.downstreamCalls > 0
-                        ? 'not reported'
-                        : `under ${SUBJECT_MIN_CALLS} calls`}
-                    </span>
-                  ) : (
-                    <>
-                      {fmtPctOrDash(errorRate, 1)}
-                      <span className="ml-1 text-xs text-text-3">
-                        / {r.downstreamKnown.toLocaleString()}
-                      </span>
-                    </>
-                  )}
-                </Cell>
-                <Cell className="text-text-2">{trendCell(series, r)}</Cell>
-                <Cell num className="text-text-2">
-                  {frictionCell(r.with)}
-                  <span className="ml-1 text-xs text-text-3">n={r.with.sessionCount}</span>
-                </Cell>
-                <Cell num className="text-text-2">
-                  {frictionCell(r.without)}
-                  <span className="ml-1 text-xs text-text-3">n={r.without.sessionCount}</span>
-                </Cell>
-                <Cell>
-                  <div className="flex flex-wrap gap-1.5">
-                    {comparisons.map((c) =>
-                      c.measurable && c.pValue !== null ? (
-                        <Badge
-                          key={c.outcome}
-                          tone={c.pValue < SUBJECT_SIGNIFICANCE_ALPHA ? 'accent' : 'neutral'}
-                        >
-                          {OUTCOME_LABEL[c.outcome]} {fmtPctOrDash(c.rateWith, 1)} vs{' '}
-                          {fmtPctOrDash(c.rateWithout, 1)} · {fmtPValue(c.pValue)}
-                        </Badge>
-                      ) : (
-                        <Badge key={c.outcome} tone="neutral">
-                          {OUTCOME_LABEL[c.outcome]} not yet measurable
-                        </Badge>
-                      ),
-                    )}
-                  </div>
-                </Cell>
-              </Row>
-            );
-          })}
-        </Table>
+          {(shown) => (
+            <>
+              <Table
+                columns={[
+                  { label: subjectNoun },
+                  { align: 'right', label: 'Uses', mono: true },
+                  { align: 'right', label: 'Developers', mono: true },
+                  { align: 'right', label: 'Errors after', mono: true },
+                  { label: 'Error trend' },
+                  { label: 'Friction with / without', mono: true },
+                  { label: 'Pull request outcomes' },
+                ]}
+              >
+                {shown.map((r) => {
+                  const comparisons = compareSubjectOutcomes(r);
+                  const errorRate = subjectErrorRate(r);
+                  return (
+                    <Row key={`${r.kind}:${r.name}`}>
+                      <Cell className="whitespace-nowrap">
+                        <span className="font-mono text-text">
+                          {r.kind === 'mcp_server' ? '' : '/'}
+                          {r.name}
+                        </span>
+                        {r.kind !== 'mcp_server' && (
+                          <span className="ml-2 text-xs capitalize text-text-3">{r.kind}</span>
+                        )}
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {r.invocations.toLocaleString()}
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {r.distinctUsers}
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {errorRate === null ? (
+                          <span className="text-text-3">
+                            {r.downstreamKnown === 0 && r.downstreamCalls > 0
+                              ? 'not reported'
+                              : `under ${SUBJECT_MIN_CALLS} calls`}
+                          </span>
+                        ) : (
+                          <>
+                            {fmtPctOrDash(errorRate, 1)}
+                            <span className="ml-1 text-xs text-text-3">
+                              / {r.downstreamKnown.toLocaleString()}
+                            </span>
+                          </>
+                        )}
+                      </Cell>
+                      <Cell className="text-text-2">{trendCell(series, r)}</Cell>
+                      <Cell className="whitespace-nowrap font-mono text-text-2">
+                        {frictionCell(r.with)} / {frictionCell(r.without)}
+                        <span className="block text-xs text-text-3">
+                          {r.with.sessionCount.toLocaleString()} /{' '}
+                          {r.without?.sessionCount.toLocaleString() ?? 'hidden'} sessions
+                        </span>
+                      </Cell>
+                      <Cell>
+                        <div className="flex min-w-max flex-col items-start gap-1.5">
+                          {comparisons.map((c) =>
+                            c.measurable && c.pValue !== null ? (
+                              <Badge
+                                key={c.outcome}
+                                tone={c.pValue < SUBJECT_SIGNIFICANCE_ALPHA ? 'accent' : 'neutral'}
+                              >
+                                {OUTCOME_LABEL[c.outcome]} {fmtPctOrDash(c.rateWith, 1)} vs{' '}
+                                {fmtPctOrDash(c.rateWithout, 1)} · {fmtPValue(c.pValue)}
+                              </Badge>
+                            ) : (
+                              <Badge key={c.outcome} tone="neutral">
+                                {OUTCOME_LABEL[c.outcome]}:{' '}
+                                {r.without ? 'too few sessions' : 'hidden'}
+                              </Badge>
+                            ),
+                          )}
+                        </div>
+                      </Cell>
+                    </Row>
+                  );
+                })}
+              </Table>
 
-        <p className="mt-3 text-xs text-text-3">
-          Association, not causation. The comparison pool for each {noun} is restricted to sessions
-          of the same shape, so {article} {noun} used mostly on debugging work is compared against
-          debugging sessions — but shape is a partial control only. Task difficulty, repository and
-          self-selection all survive it, and {article} {noun} reached for on hard problems will look
-          worse than one reached for on easy ones. Read a difference here as a place to go and look,
-          never as a verdict on the {noun}. Invocation counts include only sessions that have been
-          scored, so they can be lower than the usage tables elsewhere on this page.
-        </p>
-        <p className="mt-2 text-xs text-text-3">
-          Comparisons need at least {SUBJECT_MIN_SESSIONS_PER_ARM} sessions on each side and error
-          rates at least {SUBJECT_MIN_CALLS} calls; below that they read &ldquo;not yet
-          measurable&rdquo; rather than reporting an underpowered number. Significance is a
-          two-tailed Fisher&rsquo;s exact test at &alpha;&nbsp;=&nbsp;{SUBJECT_SIGNIFICANCE_ALPHA}.
-          &ldquo;Downstream errors&rdquo; counts failed tool calls made after the first invocation
-          in the same session.
-        </p>
+              <p className="mt-3 text-xs text-text-2">
+                A difference is a reason to look closer, not proof that the {noun} caused it.
+              </p>
+              <Method className="mt-2">
+                <p>
+                  <span className="text-text">Friction with / without</span> is the median friction
+                  score (0 smooth, 1 stuck) of sessions that used {article} {noun}, next to sessions
+                  of the same shape that did not. <span className="text-text">Errors after</span> is
+                  the share of tool calls that failed later in the same session.
+                </p>
+                <p>
+                  Matching by shape compares debugging work with debugging work. It does not cover
+                  how hard the task was, the repository, or who chose to use the {noun}: one that
+                  people reach for on hard problems looks worse than one for easy problems.
+                </p>
+                <p>
+                  A comparison needs at least {SUBJECT_MIN_SESSIONS_PER_ARM} sessions on each side,
+                  and an error rate at least {SUBJECT_MIN_CALLS} calls. Pull request outcomes use a
+                  two-tailed Fisher&rsquo;s exact test at &alpha;&nbsp;=&nbsp;
+                  {SUBJECT_SIGNIFICANCE_ALPHA}. Uses count scored sessions only, so they can be
+                  lower than in other tables on this page.
+                </p>
+              </Method>
+            </>
+          )}
+        </HeldRows>
       </div>
     </Card>
   );
@@ -237,49 +250,47 @@ export function DeprecationCandidates({
   candidates,
   windowDays,
 }: {
-  candidates: DeprecationCandidate[];
+  candidates: Held<DeprecationCandidate>;
   windowDays: number;
 }) {
-  if (candidates.length === 0) {
-    return (
-      <Card
-        caption={`Used before this window, not once inside it. Reported, not acted on — whether to retire one is a human decision.`}
-        title="Deprecation candidates"
-      >
-        <CardEmpty>No deprecation candidates in this period.</CardEmpty>
-      </Card>
-    );
-  }
   return (
     <Card
-      caption={`Used before this window, not once inside it. Reported, not acted on — whether to retire one is a human decision.`}
+      caption="Used before this period, but not in it. Nothing is turned off: whether to retire one is your decision."
       flush
       title="Deprecation candidates"
     >
       <div className="px-4 pb-4">
-        <Table
-          columns={[
-            { label: 'Name' },
-            { label: 'Type' },
-            { align: 'right', label: `Invocations before ${windowDays}d`, mono: true },
-            { align: 'right', label: 'Last used' },
-          ]}
+        <HeldRows
+          empty={<CardEmpty>No deprecation candidates in this period.</CardEmpty>}
+          noun="skill"
+          rows={candidates}
         >
-          {candidates.map((c) => (
-            <Row key={`${c.kind}:${c.name}`}>
-              <Cell>
-                <span className="font-mono text-text">{c.name}</span>
-              </Cell>
-              <Cell className="text-xs capitalize text-text-3">{c.kind.replace('_', ' ')}</Cell>
-              <Cell num className="text-text-2">
-                {c.historicInvocations.toLocaleString()}
-              </Cell>
-              <Cell num className="text-text-2">
-                {fmtDate(c.lastUsedAt)}
-              </Cell>
-            </Row>
-          ))}
-        </Table>
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Name' },
+                { label: 'Type' },
+                { align: 'right', label: `Uses before the last ${windowDays} days`, mono: true },
+                { align: 'right', label: 'Last used' },
+              ]}
+            >
+              {shown.map((c) => (
+                <Row key={`${c.kind}:${c.name}`}>
+                  <Cell>
+                    <span className="font-mono text-text">{c.name}</span>
+                  </Cell>
+                  <Cell className="text-xs capitalize text-text-3">{c.kind.replace('_', ' ')}</Cell>
+                  <Cell num className="text-text-2">
+                    {c.historicInvocations.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {fmtDate(c.lastUsedAt)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </div>
     </Card>
   );

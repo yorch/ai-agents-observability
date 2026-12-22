@@ -21,7 +21,7 @@ import { realizeProjection, registerProjections } from '../src/projections';
  * not a style preference (see the comment in `recordProjections`).
  */
 const mockPrisma = {
-  projection: { createMany: vi.fn(), findMany: vi.fn() },
+  projection: { createMany: vi.fn(), deleteMany: vi.fn(), findMany: vi.fn() },
 };
 
 vi.mock('@ai-agents-observability/db', () => ({
@@ -91,6 +91,12 @@ function installStore(seed: StoreRow[] = []): StoreRow[] {
       return { count };
     },
   );
+  mockPrisma.projection.deleteMany.mockImplementation(
+    async ({ where }: { where: { id: { in: string[] } } }) => {
+      const kept = store.filter((row) => !where.id.in.includes(row.id as string));
+      store.splice(0, store.length, ...kept);
+    },
+  );
   return store;
 }
 
@@ -120,7 +126,7 @@ function projection(over: Partial<StoredProjection> = {}): StoredProjection {
 }
 
 function actuals(over: Partial<PostPeriodActuals> = {}): PostPeriodActuals {
-  return { actualValue: 700, guard: CALM, volume: 500, ...over };
+  return { actualValue: 700, developers: 5, guard: CALM, volume: 500, ...over };
 }
 
 describe('realizeProjection — refusing to answer', () => {
@@ -425,6 +431,29 @@ describe('recording a claim', () => {
     // recommendation it was made about.
     expect(registered.map((p) => p.segment)).toEqual(['org', 'platform', 'org']);
     expect(registered[2]?.periodStart.toISOString()).toBe('2026-07-01T00:00:00.000Z');
+  });
+
+  it('does not record a claim of $0, and replaces one an earlier version stored', async () => {
+    const claim = {
+      baselineValue: 0,
+      baselineWindowDays: 7,
+      claimType: 'monthly_spend' as const,
+      guardBaseline: EMPTY_GUARD,
+      periodEnd: PERIOD_END,
+      periodStart: PERIOD_START,
+      projectedHigh: 0,
+      projectedLow: 0,
+      segment: 'org',
+    };
+    const store = installStore([]);
+    await expect(recordProjections([claim])).resolves.toEqual([]);
+    expect(store).toHaveLength(0);
+
+    store.push({ ...claim, createdAt: PERIOD_START, id: 'zero' } as never);
+    const real = { ...claim, baselineValue: 5, projectedHigh: 60, projectedLow: 30 };
+    const [stored] = await recordProjections([real]);
+    expect(stored?.projectedHigh).toBe(60);
+    expect(store).toHaveLength(1);
   });
 
   it('writes nothing when there is no claim to make', async () => {

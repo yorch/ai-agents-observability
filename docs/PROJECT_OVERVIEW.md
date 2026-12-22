@@ -227,7 +227,7 @@ GHES-capable.
   (parse layer + conversation/raw modes, streaming, virtualized),
   **`/me/insights`** (friction-source decomposition + **coaching
   recommendations**), PRs, **`/me/search`** (self-service transcript FTS),
-  **`/me/grants`**, settings (profile / privacy / audit).
+  **`/me/grants`** (shared with me, shared by me, access to my data), settings (profile / privacy / audit).
 - **Team (`/team/[slug]/*`):** overview, roster, sessions (incl. **real-time
   active-session stream** — Phase 16 E4), PRs, member drill-in (audit-logged),
   adoption, tools, **MCP**, **agents**, **skills** (+ drill-down).

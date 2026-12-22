@@ -163,6 +163,12 @@ describe('POST /v1/transcripts/:session_id', () => {
     expect(sessionStub.update).toHaveBeenCalledTimes(1);
   });
 
+  it('records the classes the client had already redacted', async () => {
+    const line = JSON.stringify({ content: 'key [REDACTED:aws-access-key]', role: 'user' });
+    const result = await processTranscript(compress(`${line}\n`), 'application/x-zstd');
+    expect(result.redactionFlags).toEqual(['aws-access-key']);
+  });
+
   it('accepts a gzip-compressed transcript and stores it as zstd', async () => {
     const deps = authedDeps();
     const sessionStub = deps.db.session as unknown as {

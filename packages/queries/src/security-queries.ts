@@ -1,6 +1,8 @@
 import { Prisma, toolCallsSql } from '@ai-agents-observability/db';
+import { PERSONAL_DATA_CLASSES, SECRET_CLASSES } from '@ai-agents-observability/redaction';
 
 import { getPrisma } from './db';
+import { groupIsShown, type Held, holdBack } from './small-groups';
 
 // Security & compliance queries (org scope). These surface the AI-agent data-flow
 // signals the platform already captures but never displayed: which powerful tool
@@ -26,17 +28,22 @@ export type CategoryExposureRow = {
   totalCalls: number;
 };
 
-export async function getCategoryExposure(since: Date): Promise<CategoryExposureRow[]> {
+export async function getCategoryExposure(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<CategoryExposureRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       category: string | null;
       distinct_repos: bigint;
       distinct_users: bigint;
       total_calls: bigint;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
       e.tool_category                              AS category,
+      ARRAY_AGG(DISTINCT e.user_id::text)          AS user_ids,
       COUNT(*)                                     AS total_calls,
       COUNT(DISTINCT e.user_id)                    AS distinct_users,
       COUNT(DISTINCT s.repo_id)                    AS distinct_repos
@@ -47,12 +54,17 @@ export async function getCategoryExposure(since: Date): Promise<CategoryExposure
     GROUP BY e.tool_category
     ORDER BY total_calls DESC
   `);
-  return rows.map((r) => ({
-    category: r.category ?? 'other',
-    distinctRepos: Number(r.distinct_repos),
-    distinctUsers: Number(r.distinct_users),
-    totalCalls: Number(r.total_calls),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      category: r.category ?? 'other',
+      distinctRepos: Number(r.distinct_repos),
+      distinctUsers: Number(r.distinct_users),
+      totalCalls: Number(r.total_calls),
+    }),
+    { name: (r) => r.category ?? 'other' },
+  );
 }
 
 // Per-repo breakdown of the highest-risk categories (exec + web). A repo with
@@ -65,17 +77,24 @@ export type RepoExposureRow = {
   writeCalls: number;
 };
 
-export async function getRepoExposure(since: Date, limit = 15): Promise<RepoExposureRow[]> {
+export async function getRepoExposure(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 15,
+): Promise<Held<RepoExposureRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       exec_calls: bigint;
       repo_name: string | null;
+      user_ids: string[];
       web_calls: bigint;
       write_calls: bigint;
     }[]
   >(Prisma.sql`
+    -- Work outside a repo is part of the calls per category on the same page.
     SELECT
       r.github_owner || '/' || r.github_name                     AS repo_name,
+      ARRAY_AGG(DISTINCT e.user_id::text)                        AS user_ids,
       COUNT(*) FILTER (WHERE e.tool_category = 'exec')            AS exec_calls,
       COUNT(*) FILTER (WHERE e.tool_category = 'web')             AS web_calls,
       COUNT(*) FILTER (WHERE e.tool_category = 'fs_write')        AS write_calls
@@ -84,20 +103,27 @@ export async function getRepoExposure(since: Date, limit = 15): Promise<RepoExpo
     `)} e
     ${ORG_VISIBLE}
     JOIN interactive_sessions s ON s.session_id = e.session_id
-    JOIN repos r    ON r.id = s.repo_id
+    LEFT JOIN repos r ON r.id = s.repo_id
     WHERE ${ORG_VISIBLE_FILTER}
     GROUP BY r.github_owner, r.github_name
-    HAVING COUNT(*) FILTER (WHERE e.tool_category IN ('exec', 'web')) > 0
     ORDER BY (COUNT(*) FILTER (WHERE e.tool_category = 'exec')
               + COUNT(*) FILTER (WHERE e.tool_category = 'web')) DESC
-    LIMIT ${limit}
   `);
-  return rows.map((r) => ({
-    execCalls: Number(r.exec_calls),
-    repoName: r.repo_name ?? 'unknown',
-    webCalls: Number(r.web_calls),
-    writeCalls: Number(r.write_calls),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      execCalls: Number(r.exec_calls),
+      repoName: r.repo_name ?? 'unknown',
+      webCalls: Number(r.web_calls),
+      writeCalls: Number(r.write_calls),
+    }),
+    {
+      isRest: (r) => r.repo_name === null || Number(r.exec_calls) + Number(r.web_calls) === 0,
+      limit,
+      name: (r) => r.repo_name ?? '',
+    },
+  );
 }
 
 // External egress map: every MCP server is a distinct external service the agent
@@ -111,7 +137,10 @@ export type EgressServerRow = {
   totalOutputBytes: number;
 };
 
-export async function getEgressServers(since: Date): Promise<EgressServerRow[]> {
+export async function getEgressServers(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<Held<EgressServerRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       distinct_repos: bigint;
@@ -119,10 +148,12 @@ export async function getEgressServers(since: Date): Promise<EgressServerRow[]> 
       server: string;
       total_calls: bigint;
       total_output_bytes: string | null;
+      user_ids: string[];
     }[]
   >(Prisma.sql`
     SELECT
       e.mcp_server                                 AS server,
+      ARRAY_AGG(DISTINCT e.user_id::text)          AS user_ids,
       COUNT(*)                                     AS total_calls,
       COUNT(DISTINCT e.user_id)                    AS distinct_users,
       COUNT(DISTINCT s.repo_id)                    AS distinct_repos,
@@ -133,15 +164,19 @@ export async function getEgressServers(since: Date): Promise<EgressServerRow[]> 
     WHERE ${ORG_VISIBLE_FILTER}
     GROUP BY e.mcp_server
     ORDER BY total_calls DESC
-    LIMIT 100
   `);
-  return rows.map((r) => ({
-    distinctRepos: Number(r.distinct_repos),
-    distinctUsers: Number(r.distinct_users),
-    server: r.server,
-    totalCalls: Number(r.total_calls),
-    totalOutputBytes: Number(r.total_output_bytes ?? 0),
-  }));
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({
+      distinctRepos: Number(r.distinct_repos),
+      distinctUsers: Number(r.distinct_users),
+      server: r.server,
+      totalCalls: Number(r.total_calls),
+      totalOutputBytes: Number(r.total_output_bytes ?? 0),
+    }),
+    { limit: 100, name: (r) => r.server },
+  );
 }
 
 // Large data-movement anomalies: the biggest single tool outputs on network /
@@ -163,32 +198,60 @@ export type RedactionClassRow = {
 };
 
 export type RedactionSummary = {
-  classes: RedactionClassRow[];
-  sessionsWithSecrets: number;
+  /** Secrets only: personal data is counted apart. */
+  classes: Held<RedactionClassRow>;
+  /** Null: hidden, as below. */
+  sessionsWithPersonalData: number | null;
+  /** Null: hidden, because they are one or two developers' sessions. */
+  sessionsWithSecrets: number | null;
   totalSessionsWithTranscript: number;
 };
 
-// Secret-exposure signal: sessions whose shipped transcript matched a redaction
-// class (e.g. an AWS key, a GitHub PAT), grouped by class. Visibility-scoped to
-// org-metadata sharers. redaction_flags is only populated for transcripts shipped
-// after the column was added, so counts are forward-looking, not historical.
-export async function getRedactionExposure(since: Date): Promise<RedactionSummary> {
+const hasClassOf = (classes: string[]) => Prisma.sql`s.redaction_flags && ${classes}::text[]`;
+
+// Secret-exposure signal: sessions whose shipped transcript matched a secret
+// class (e.g. an AWS key, a GitHub PAT), grouped by class. Sessions with personal data
+// (email addresses) are most of them and say nothing about secrets, so they are one
+// separate number. Visibility-scoped to
+// org-metadata sharers. Transcripts stored by an older version need one run of the
+// backfill-redaction job before they count here.
+export async function getRedactionExposure(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<RedactionSummary> {
   const prisma = getPrisma();
+  const hasSecret = hasClassOf(SECRET_CLASSES);
+  const hasPersonal = hasClassOf(PERSONAL_DATA_CLASSES);
   const [classRows, totals] = await Promise.all([
-    prisma.$queryRaw<{ redaction_class: string; session_count: bigint }[]>(Prisma.sql`
-      SELECT flag AS redaction_class, COUNT(DISTINCT s.session_id) AS session_count
+    prisma.$queryRaw<
+      { redaction_class: string; session_count: bigint; user_ids: string[] }[]
+    >(Prisma.sql`
+      SELECT flag AS redaction_class, COUNT(DISTINCT s.session_id) AS session_count,
+             ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
       CROSS JOIN LATERAL unnest(s.redaction_flags) AS flag
       WHERE s.started_at >= ${since}
+        AND flag = ANY(${SECRET_CLASSES}::text[])
         AND COALESCE(vp.share_metadata_with_org, true) = true
       GROUP BY flag
       ORDER BY session_count DESC
     `),
-    prisma.$queryRaw<{ sessions_with_secrets: bigint; total_with_transcript: bigint }[]>(Prisma.sql`
+    prisma.$queryRaw<
+      {
+        personal_users: bigint;
+        secret_users: bigint;
+        sessions_with_personal: bigint;
+        sessions_with_secrets: bigint;
+        total_with_transcript: bigint;
+      }[]
+    >(Prisma.sql`
       SELECT
-        COUNT(*) FILTER (WHERE array_length(s.redaction_flags, 1) > 0)   AS sessions_with_secrets,
+        COUNT(*) FILTER (WHERE ${hasSecret})                             AS sessions_with_secrets,
+        COUNT(DISTINCT s.user_id) FILTER (WHERE ${hasSecret})            AS secret_users,
+        COUNT(*) FILTER (WHERE ${hasPersonal})                           AS sessions_with_personal,
+        COUNT(DISTINCT s.user_id) FILTER (WHERE ${hasPersonal})          AS personal_users,
         COUNT(*) FILTER (WHERE s.transcript_s3_key IS NOT NULL)          AS total_with_transcript
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
@@ -197,12 +260,21 @@ export async function getRedactionExposure(since: Date): Promise<RedactionSummar
         AND COALESCE(vp.share_metadata_with_org, true) = true
     `),
   ]);
+  const secretUsers = Number(totals[0]?.secret_users ?? 0);
+  const personalUsers = Number(totals[0]?.personal_users ?? 0);
   return {
-    classes: classRows.map((r) => ({
-      redactionClass: r.redaction_class,
-      sessionCount: Number(r.session_count),
-    })),
-    sessionsWithSecrets: Number(totals[0]?.sessions_with_secrets ?? 0),
+    classes: holdBack(
+      classRows,
+      canViewIndividuals,
+      (r) => ({ redactionClass: r.redaction_class, sessionCount: Number(r.session_count) }),
+      { name: (r) => r.redaction_class },
+    ),
+    sessionsWithPersonalData: groupIsShown(personalUsers, canViewIndividuals)
+      ? Number(totals[0]?.sessions_with_personal ?? 0)
+      : null,
+    sessionsWithSecrets: groupIsShown(secretUsers, canViewIndividuals)
+      ? Number(totals[0]?.sessions_with_secrets ?? 0)
+      : null,
     totalSessionsWithTranscript: Number(totals[0]?.total_with_transcript ?? 0),
   };
 }
@@ -215,13 +287,18 @@ export type RecentSecretExposureRow = {
   startedAt: Date;
 };
 
-// Recent sessions whose shipped transcript matched a redaction class — the
+// Recent sessions whose shipped transcript matched a secret class — the
 // detail rows behind the "Secret exposure by class" aggregate. Visibility-scoped
 // like the other security queries; ordered most-recent first.
 export async function getRecentSecretExposures(
   since: Date,
+  /** Each row is one session, so an aggregate viewer gets none. */
+  canViewIndividuals: boolean,
   limit = 15,
 ): Promise<RecentSecretExposureRow[]> {
+  if (!canViewIndividuals) {
+    return [];
+  }
   const rows = await getPrisma().$queryRaw<
     {
       agent_type: string;
@@ -243,7 +320,7 @@ export async function getRecentSecretExposures(
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
     LEFT JOIN repos r ON r.id = s.repo_id
     WHERE s.started_at >= ${since}
-      AND array_length(s.redaction_flags, 1) > 0
+      AND ${hasClassOf(SECRET_CLASSES)}
       AND COALESCE(vp.share_metadata_with_org, true) = true
     ORDER BY s.started_at DESC
     LIMIT ${limit}
@@ -252,14 +329,24 @@ export async function getRecentSecretExposures(
     agentType: r.agent_type,
     // Prisma's pg adapter usually deserializes text[] into string[], but
     // defend against a raw Postgres array literal ("{a,b}") slipping through.
-    redactionClasses: Array.isArray(r.redaction_classes) ? r.redaction_classes : [],
+    redactionClasses: Array.isArray(r.redaction_classes)
+      ? r.redaction_classes.filter((c) => SECRET_CLASSES.includes(c))
+      : [],
     repoName: r.repo_name,
     sessionId: r.session_id,
     startedAt: r.started_at,
   }));
 }
 
-export async function getLargeOutputEvents(since: Date, limit = 20): Promise<LargeOutputRow[]> {
+export async function getLargeOutputEvents(
+  since: Date,
+  /** Each row is one session, so an aggregate viewer gets none. */
+  canViewIndividuals: boolean,
+  limit = 20,
+): Promise<LargeOutputRow[]> {
+  if (!canViewIndividuals) {
+    return [];
+  }
   const rows = await getPrisma().$queryRaw<
     {
       output_bytes: number | null;

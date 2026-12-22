@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { createZstdDecompress } from 'node:zlib';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 
 /** The S3 settings the host supplies; this package never reads the environment. */
 export interface S3Config {
@@ -19,6 +19,32 @@ export function getS3Client(config: S3Config): S3Client {
     forcePathStyle: true,
     region: s3Region,
   });
+}
+
+export const BUCKET_PROBE_TIMEOUT_MS = 3_000;
+
+/**
+ * Rejects unless the bucket answers within `timeoutMs`, for boot checks and `/readyz`.
+ *
+ * Not `AbortSignal.timeout`: Bun drops that timer once the signal's last listener is removed,
+ * and the SDK adds and removes one before it sends. A store that accepts the connection and
+ * never answers then hangs the caller for good.
+ */
+export async function probeBucket(
+  s3: S3Client,
+  bucket: string,
+  timeoutMs: number = BUCKET_PROBE_TIMEOUT_MS,
+): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`The object store did not answer within ${timeoutMs} ms`)),
+    timeoutMs,
+  );
+  try {
+    await s3.send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

@@ -1,5 +1,7 @@
 import { Prisma } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
+import { modelUsageSql, ORG_SESSIONS } from './model-usage';
+import { type Held, holdBack, shownRows } from './small-groups';
 
 export type TrendModelPoint = { costUsd: number; model: string; sessionCount: number };
 export type ScopedTrendPoint = {
@@ -17,7 +19,7 @@ export type ConcurrencyPoint = {
   parallelShare: number;
 };
 
-type SessionInterval = { startedAt: Date; endedAt: Date };
+type SessionInterval = { startedAt: Date; endedAt: Date; userId?: string };
 export type TrendOptions = {
   repo?: string | undefined;
   until?: Date | undefined;
@@ -118,13 +120,19 @@ export function computeConcurrency(
   return output;
 }
 
-type IntervalRow = { started_at: Date; ended_at: Date | null; last_event_at: Date };
+type IntervalRow = {
+  ended_at: Date | null;
+  last_event_at: Date;
+  started_at: Date;
+  user_id?: string;
+};
 
 /** Clips each session to the window, so a run that crosses an edge counts only inside it. */
 function mapIntervals(rows: IntervalRow[], since: Date, until: Date): SessionInterval[] {
   return rows.map((row) => ({
     endedAt: new Date(Math.min((row.ended_at ?? row.last_event_at).getTime(), until.getTime())),
     startedAt: new Date(Math.max(row.started_at.getTime(), since.getTime())),
+    ...(row.user_id !== undefined && { userId: row.user_id }),
   }));
 }
 
@@ -148,6 +156,7 @@ type RawRow = {
   cost_usd: string | number;
   model: string | null;
   session_count: bigint;
+  user_ids?: string[];
 };
 
 function mapRows(rows: RawRow[]): ScopedTrendPoint[] {
@@ -176,20 +185,30 @@ function mapRows(rows: RawRow[]): ScopedTrendPoint[] {
   return [...byDay.values()].sort((a, b) => a.day.getTime() - b.day.getTime());
 }
 
+/** One row per day and model. A session counts on its primary model's row only. */
+function dayModelRows(
+  sessionWhere: Prisma.Sql,
+  since: Date,
+  options: TrendOptions,
+): Promise<RawRow[]> {
+  const where = Prisma.sql`${sessionWhere} AND s.started_at < ${options.until ?? new Date()}
+    ${repoFilter('s', options.repo)}`;
+  return getPrisma().$queryRaw<RawRow[]>(Prisma.sql`
+    SELECT date_trunc('day', started_at) AS day, model, SUM(cost_usd) AS cost_usd,
+           COUNT(*) FILTER (WHERE is_primary) AS session_count,
+           ARRAY_AGG(DISTINCT user_id::text) AS user_ids
+    FROM ${modelUsageSql(where, since)} m
+    GROUP BY 1, 2 ORDER BY day ASC, SUM(cost_usd) DESC
+  `);
+}
+
 /** Daily spend, sessions, and model mix for one developer. */
 export async function getUserTrends(
   userId: string,
   since: Date,
   options: TrendOptions = {},
 ): Promise<ScopedTrendPoint[]> {
-  const rows = await getPrisma().$queryRaw<RawRow[]>(Prisma.sql`
-    SELECT date_trunc('day', started_at) AS day, primary_model AS model,
-           COALESCE(SUM(total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count
-    FROM interactive_sessions
-    WHERE user_id = ${userId}::uuid AND started_at >= ${since} AND started_at < ${options.until ?? new Date()} ${repoFilter('interactive_sessions', options.repo)}
-    GROUP BY date_trunc('day', started_at), primary_model ORDER BY day ASC
-  `);
-  return mapRows(rows);
+  return mapRows(await dayModelRows(Prisma.sql`s.user_id = ${userId}::uuid`, since, options));
 }
 
 export async function getUserConcurrency(
@@ -209,15 +228,9 @@ export async function getTeamTrends(
   if (visibleIds.length === 0) {
     return [];
   }
-  const ids = Prisma.join(visibleIds.map((id) => Prisma.sql`${id}::uuid`));
-  const rows = await getPrisma().$queryRaw<RawRow[]>(Prisma.sql`
-    SELECT date_trunc('day', started_at) AS day, primary_model AS model,
-           COALESCE(SUM(total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count
-    FROM interactive_sessions
-    WHERE user_id IN (${ids}) AND started_at >= ${since} AND started_at < ${options.until ?? new Date()} ${repoFilter('interactive_sessions', options.repo)}
-    GROUP BY date_trunc('day', started_at), primary_model ORDER BY day ASC
-  `);
-  return mapRows(rows);
+  return mapRows(
+    await dayModelRows(Prisma.sql`s.user_id = ANY(${visibleIds}::uuid[])`, since, options),
+  );
 }
 
 export async function getTeamConcurrency(
@@ -232,36 +245,76 @@ export async function getTeamConcurrency(
   return getConcurrency(Prisma.sql`user_id IN (${ids})`, since, options);
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/**
+ * What a day and a weekly hour are called when they are hidden. The charts look a missing
+ * day up under this name: hidden is not the same as no sessions.
+ */
+export const trendDayName = (day: Date) => day.toISOString().slice(0, 10);
+export const weeklyHourName = (dayOfWeek: number, hour: number) =>
+  `${WEEKDAYS[dayOfWeek]} ${String(hour).padStart(2, '0')}:00`;
+
+/** The model name that stands for the models of a day that are hidden. */
+export const HIDDEN_MODELS = 'Hidden models';
+
 /** Daily org trend, applying the org metadata-sharing policy at the scan. */
 export async function getOrgTrends(
   since: Date,
+  canViewIndividuals: boolean,
   options: TrendOptions = {},
-): Promise<ScopedTrendPoint[]> {
-  const rows = await getPrisma().$queryRaw<RawRow[]>(Prisma.sql`
-    SELECT date_trunc('day', s.started_at) AS day, s.primary_model AS model,
-           COALESCE(SUM(s.total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count
-    FROM interactive_sessions s
-    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    WHERE s.started_at >= ${since} AND s.started_at < ${options.until ?? new Date()} AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', options.repo)}
-    GROUP BY date_trunc('day', s.started_at), s.primary_model ORDER BY day ASC
-  `);
-  return mapRows(rows);
+): Promise<Held<ScopedTrendPoint>> {
+  const rows = await dayModelRows(ORG_SESSIONS, since, options);
+  const days = mapRows(rows).map((point) => {
+    const ofDay = rows.filter((r) => new Date(r.day).getTime() === point.day.getTime());
+    // Within a shown day, a model one person used would still be that person's day.
+    const shown = shownRows(holdBack(ofDay, canViewIndividuals, (r) => r.model ?? 'unknown'));
+    const models = point.models.filter((m) => shown.includes(m.model));
+    if (models.length < point.models.length) {
+      // As one entry, so that the models still add up to the day.
+      models.push({
+        costUsd: point.costUsd - models.reduce((sum, m) => sum + m.costUsd, 0),
+        model: HIDDEN_MODELS,
+        sessionCount: point.sessionCount - models.reduce((sum, m) => sum + m.sessionCount, 0),
+      });
+    }
+    return {
+      ...point,
+      models,
+      user_ids: ofDay.flatMap((r) => r.user_ids ?? []),
+    };
+  });
+  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point, {
+    name: (r) => trendDayName(r.day),
+  });
 }
 
 export async function getOrgConcurrency(
   since: Date,
+  canViewIndividuals: boolean,
   options: TrendOptions = {},
-): Promise<ConcurrencyPoint[]> {
+): Promise<Held<ConcurrencyPoint>> {
   const until = options.until ?? new Date();
   const rows = await getPrisma().$queryRaw<IntervalRow[]>(Prisma.sql`
-    SELECT s.started_at, s.ended_at, s.last_event_at
+    SELECT s.started_at, s.ended_at, s.last_event_at, s.user_id::text AS user_id
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
     WHERE COALESCE(s.ended_at, s.last_event_at) > ${since} AND s.started_at < ${until} AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', options.repo)}
   `);
-  return computeConcurrency(mapIntervals(rows, since, until), since, until);
+  const intervals = mapIntervals(rows, since, until);
+  const days = computeConcurrency(intervals, since, until).map((point) => {
+    const dayStart = point.day.getTime();
+    const user_ids = intervals
+      .filter(
+        (s) => s.startedAt.getTime() < dayStart + 86_400_000 && s.endedAt.getTime() > dayStart,
+      )
+      .map((s) => s.userId ?? '');
+    return { ...point, user_ids };
+  });
+  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point, {
+    name: (r) => trendDayName(r.day),
+  });
 }
 
 export type ActivityHeatmapCell = {
@@ -276,15 +329,16 @@ type HeatmapRow = {
   hour: number;
   cost_usd: string | number;
   session_count: bigint;
+  user_ids?: string[];
 };
 
-function mapHeatmapRows(rows: HeatmapRow[]): ActivityHeatmapCell[] {
-  return rows.map((row) => ({
+function mapHeatmapRow(row: HeatmapRow): ActivityHeatmapCell {
+  return {
     costUsd: Number(row.cost_usd ?? 0),
     dayOfWeek: Number(row.day_of_week),
     hour: Number(row.hour),
     sessionCount: Number(row.session_count ?? 0),
-  }));
+  };
 }
 
 export async function getUserActivityHeatmap(
@@ -302,7 +356,7 @@ export async function getUserActivityHeatmap(
     WHERE user_id = ${userId}::uuid AND started_at >= ${since} AND started_at < ${until} ${repoFilter('interactive_sessions', repo)}
     GROUP BY 1, 2 ORDER BY 1, 2
   `);
-  return mapHeatmapRows(rows);
+  return rows.map(mapHeatmapRow);
 }
 
 export async function getTeamActivityHeatmap(
@@ -324,19 +378,21 @@ export async function getTeamActivityHeatmap(
     WHERE user_id IN (${ids}) AND started_at >= ${since} AND started_at < ${until} ${repoFilter('interactive_sessions', repo)}
     GROUP BY 1, 2 ORDER BY 1, 2
   `);
-  return mapHeatmapRows(rows);
+  return rows.map(mapHeatmapRow);
 }
 
 export async function getOrgActivityHeatmap(
   since: Date,
+  canViewIndividuals: boolean,
   until = new Date(),
   timezone = 'UTC',
   repo?: string,
-): Promise<ActivityHeatmapCell[]> {
+): Promise<Held<ActivityHeatmapCell>> {
   const rows = await getPrisma().$queryRaw<HeatmapRow[]>(Prisma.sql`
     SELECT EXTRACT(DOW FROM s.started_at AT TIME ZONE ${timezone})::int AS day_of_week,
            EXTRACT(HOUR FROM s.started_at AT TIME ZONE ${timezone})::int AS hour,
-           COALESCE(SUM(s.total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count
+           COALESCE(SUM(s.total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count,
+           ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -344,5 +400,7 @@ export async function getOrgActivityHeatmap(
       AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', repo)}
     GROUP BY 1, 2 ORDER BY 1, 2
   `);
-  return mapHeatmapRows(rows);
+  return holdBack(rows, canViewIndividuals, mapHeatmapRow, {
+    name: (r) => weeklyHourName(Number(r.day_of_week), Number(r.hour)),
+  });
 }

@@ -3,7 +3,7 @@ import { getVisibilityPolicy } from '@ai-agents-observability/queries/visibility
 import { meGetPrivacySettings, meListCliTokens } from '@ai-agents-observability/schemas';
 
 import { defineTool } from '../../registry';
-import { iso } from './shared';
+import { iso, textOrNull } from './shared';
 
 /**
  * Column defaults of `visibility_policies` (packages/db/prisma/schema.prisma). A user with no
@@ -37,8 +37,8 @@ export const meListCliTokensTool = defineTool(meListCliTokens, async (ctx) => {
     items: tokens.map((t) => ({
       created_at: t.createdAt.toISOString(),
       expires_at: iso(t.expiresAt),
-      // `auth_tokens` has no last-used column, so this is always null. Not "never used".
-      last_used_at: null,
+      last_used_at: iso(t.lastUsedAt),
+      machine_name: textOrNull(t.machineLabel),
       revoked_at: iso(t.revokedAt),
       token_id: t.id,
     })),

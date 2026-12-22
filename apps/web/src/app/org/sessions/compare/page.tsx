@@ -18,6 +18,8 @@ import {
   metricDelta,
 } from '@/lib/session-compare-queries';
 
+export const metadata = { title: 'Compare sessions · Org' };
+
 /** "+x" / "−x" / "" around an unsigned formatter — never "$-0.00". */
 function signed(d: number, fmt: (abs: number) => string): string {
   return `${d > 0 ? '+' : d < 0 ? '\u2212' : ''}${fmt(Math.abs(d))}`;
@@ -58,6 +60,7 @@ export default async function SessionComparePage({
           title="Compare sessions"
         />
         <SessionPicker
+          canList={canViewIndividuals(orgRole)}
           leftId={leftId}
           leftPick={leftPick}
           recent={recent.results.slice(0, 25)}
@@ -408,12 +411,15 @@ function PickSummary({
  * pick B, land on the comparison" without ever touching the URL by hand.
  */
 function SessionPicker({
+  canList,
   leftId,
   leftPick,
   recent,
   rightId,
   rightPick,
 }: {
+  /** Only an org admin gets a list of sessions to pick from. */
+  canList: boolean;
   leftId: string | null;
   leftPick: ComparePickSummary | null;
   recent: SessionSearchResult[];
@@ -423,7 +429,9 @@ function SessionPicker({
   if (recent.length === 0) {
     return (
       <EmptyState title="No sessions available to compare.">
-        Sessions appear here once org members have shared telemetry.
+        {canList
+          ? 'Sessions appear here once org members have shared telemetry.'
+          : 'Only org admins can pick from the sessions of the organization.'}
       </EmptyState>
     );
   }

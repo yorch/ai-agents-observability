@@ -3,6 +3,7 @@
 
 import { z } from 'zod';
 
+import { AGENT_TYPES } from '../../agent-registry';
 import { read } from '../builders';
 import {
   AgentTypeInput,
@@ -52,7 +53,7 @@ export const orgGetOverview = read({
   access: 'viewer',
   description:
     'Org dashboard data. Never registers projections (read-only). Admin-only extras are included only for an org admin.',
-  input: z.object({ range: RangeSchema }),
+  input: z.strictObject({ range: RangeSchema }),
   name: 'org_get_overview',
   output: z.object({ panels: z.array(Panel), range: RangeSchema }),
   rate: 'expensive',
@@ -63,9 +64,9 @@ export const orgGetOverview = read({
 export const orgGetMetrics = read({
   access: 'viewer',
   description:
-    'One org metrics panel. `benchmarks` shows per-team detail only to an org admin. `skill_detail` requires `kind` and `name`. `extra_panels` carries the totals and lists that go with the main table.',
+    'One org metrics panel. `benchmarks` shows per-team detail only to an org admin. Numbers about fewer than 3 developers are hidden unless you are an org admin with org:sessions. A pull request cost (`delivery`, `roi`, `quality`) includes every linked session, also from people who do not share. `skill_detail` requires `kind` and `name`. `extra_panels` carries the totals and lists that go with the main table.',
   input: z
-    .object({
+    .strictObject({
       agent_type: AgentTypeInput.optional(),
       kind: skillKindInput.optional(),
       name: skillNameInput.optional(),
@@ -86,7 +87,7 @@ export const orgGetMetrics = read({
 export const orgGetReport = read({
   access: 'viewer',
   description: 'Org report as json, markdown or csv.',
-  input: z.object({ format: ReportFormatSchema, range: RangeSchema }),
+  input: z.strictObject({ format: ReportFormatSchema, range: RangeSchema }),
   name: 'org_get_report',
   output: ReportOutput,
   rate: 'expensive',
@@ -97,7 +98,7 @@ export const orgGetReport = read({
 export const orgListTeams = read({
   access: 'viewer',
   description: 'Teams in the organisation.',
-  input: z.object({}),
+  input: z.strictObject({}),
   name: 'org_list_teams',
   output: z.object({
     items: z.array(z.object({ members: z.number().int(), name: untrusted(), slug: untrusted() })),
@@ -110,12 +111,12 @@ export const orgSimulateModelRouting = read({
   access: 'viewer',
   description:
     'Estimate savings from moving a share of work between models. A pure estimate; changes nothing.',
-  input: z.object({
-    agent_type: AgentTypeInput.optional(),
-    from: z.string().min(1).max(200).optional().describe('Model the work runs on now.'),
+  input: z.strictObject({
+    agent_type: z.enum(AGENT_TYPES).describe('The coding agent the models belong to.'),
+    from: z.string().min(1).max(200).describe('Model the work runs on now.'),
     range: RangeSchema,
     share: z.number().min(0).max(1).describe('Share of the work to move, from 0 to 1.'),
-    to: z.string().min(1).max(200).optional().describe('Model to move the work to.'),
+    to: z.string().min(1).max(200).describe('Model to move the work to.'),
   }),
   name: 'org_simulate_model_routing',
   output: z.object({
@@ -135,7 +136,6 @@ export const orgSearchSessions = read({
   access: 'viewer',
   description:
     'Search sessions across the org. Individual rows need the org admin role and the org:sessions scope, and only they can be filtered; without both the result is unfiltered org totals.',
-  // Strict: a filter this search cannot apply is refused, never silently dropped.
   input: z.strictObject({
     ...searchFilterFields,
     cursor: cursorInput,
@@ -159,11 +159,11 @@ export const orgSearchSessions = read({
 });
 
 export const orgSearchTranscripts = read({
-  access: 'viewer',
+  access: 'admin',
   audit: { action: 'VIEW_TRANSCRIPT' },
   description:
     "Search other users' transcripts (org admin only). Audited per distinct session returned; limited to 200 calls per user per day.",
-  input: z.object({
+  input: z.strictObject({
     limit: limitInput(20, 10),
     query: z.string().min(1).max(200).describe('Words to search for.'),
   }),
@@ -182,7 +182,7 @@ export const orgGetSession = read({
   audit: { action: 'VIEW_SESSION' },
   description:
     "Another user's session detail, for an org admin or the holder of an active access grant.",
-  input: z.object({ include: sessionIncludeInput, session_id: sessionIdInput }),
+  input: z.strictObject({ include: sessionIncludeInput, session_id: sessionIdInput }),
   name: 'org_get_session',
   output: SessionDetail,
   scopes: ['org:sessions'],
@@ -194,7 +194,7 @@ export const orgCompareSessions = read({
   access: 'org_session',
   audit: { action: 'VIEW_SESSION' },
   description: 'Compare two to four sessions. Each session is checked and audited individually.',
-  input: z.object({
+  input: z.strictObject({
     session_ids: z.array(sessionIdInput).min(2).max(4).describe('Two to four different sessions.'),
   }),
   name: 'org_compare_sessions',
@@ -213,7 +213,7 @@ export const orgGetSessionTranscript = read({
   audit: { action: 'VIEW_TRANSCRIPT' },
   description:
     "A page of another user's transcript. The admin path needs the owner's org transcript opt-in or a justification; the grant path needs neither.",
-  input: z.object({
+  input: z.strictObject({
     cursor: cursorInput,
     justification: z
       .string()

@@ -8,7 +8,8 @@ import { getPrisma } from './db';
 // LLM-observability tool produces. Visibility-scoped to metadata-sharing users.
 
 export type PrProvenanceRow = {
-  authorLogin: string;
+  /** Null for a reader who may not see individuals. */
+  authorLogin: string | null;
   awaitingReview: boolean;
   ciFailures: number;
   mergedAt: Date | null;
@@ -43,7 +44,11 @@ function hasIndependentReview(authorLogin: string, reviewerLogins: string[]): bo
 // `limit` rows. Summary counts cover up to this many PRs.
 const SUMMARY_SCAN_CAP = 5000;
 
-export async function getAgentPrProvenance(since: Date, limit = 100): Promise<PrProvenanceSummary> {
+export async function getAgentPrProvenance(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 100,
+): Promise<PrProvenanceSummary> {
   const db = getPrisma();
   const where: Prisma.PullRequestWhereInput = {
     OR: [{ mergedAt: { gte: since } }, { openedAt: { gte: since } }],
@@ -80,7 +85,7 @@ export async function getAgentPrProvenance(since: Date, limit = 100): Promise<Pr
   const rows: PrProvenanceRow[] = prs.map((pr) => {
     const reviewers = pr.reviewerLogins;
     return {
-      authorLogin: pr.authorGithubLogin,
+      authorLogin: canViewIndividuals ? pr.authorGithubLogin : null,
       awaitingReview: pr.state === 'OPEN' && reviewers.length === 0,
       ciFailures: pr.rollup?.checkFailuresCount ?? 0,
       mergedAt: pr.mergedAt,

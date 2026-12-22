@@ -12,7 +12,7 @@ import {
 const report: ReportDigest = {
   generatedAt: '2026-08-27T00:00:00.000Z',
   metrics: [
-    { current: 12.4, label: 'Spend', prior: 10.5, unit: 'usd' },
+    { current: 12.4, label: 'Cost', prior: 10.5, unit: 'usd' },
     { current: 3, label: 'Sessions', prior: 0, unit: 'count' },
   ],
   notes: ['Only interactive runs are included.'],
@@ -27,7 +27,7 @@ describe('reporting renderers', () => {
     const markdown = reportMarkdown(report);
     expect(markdown).toContain('Trailing 7-day period, compared with the preceding 7 days.');
     expect(markdown).toContain('+3 (new)');
-    const spend = report.metrics.find((metric) => metric.label === 'Spend');
+    const spend = report.metrics.find((metric) => metric.label === 'Cost');
     expect(spend && formatReportDelta(spend)).toBe('+$1.90 (+18%)');
   });
 
@@ -40,6 +40,8 @@ describe('reporting renderers', () => {
   });
 
   test('protects CSV cells from spreadsheet formula injection', () => {
+    expect(csvCell('-2.1')).toBe('-2.1');
+    expect(csvCell('-2+3')).toBe(`"'-2+3"`);
     expect(csvCell('=HYPERLINK("https://bad.example")')).toBe(
       `"'=HYPERLINK(""https://bad.example"")"`,
     );
@@ -70,5 +72,28 @@ describe('reporting renderers', () => {
     const html = reportHtml({ ...report, scope: { label: '<Org>', type: 'org' } });
     expect(html).toContain('&lt;Org&gt;');
     expect(html).not.toContain('<Org>');
+  });
+});
+
+describe('the change columns of the CSV', () => {
+  const change = (current: number, prior: number | null, unit: 'count' | 'percent' | 'usd') =>
+    reportCsv({ ...report, metrics: [{ current, label: 'M', prior, unit }] }).split('\n')[1];
+
+  test('are plain numbers, without the apostrophe the formula guard adds', () => {
+    expect(change(9.26, 5.23, 'usd')).toBe('summary,M,$9.26,$5.23,4.03,77.1');
+    expect(change(32.9, 35, 'percent')).toBe('summary,M,32.9%,35.0%,-2.1,-6');
+    expect(change(4, 0, 'count')).toBe('summary,M,4,0,4,');
+  });
+
+  test('stay empty when the prior period is hidden, so it cannot be worked out', () => {
+    expect(change(9.26, null, 'usd')).toBe('summary,M,$9.26,hidden,,');
+  });
+
+  test('give every row the same number of columns', () => {
+    const rows = reportCsv(report).trim().split('\n');
+    expect(rows[0]?.split(',')).toHaveLength(6);
+    for (const row of rows.filter((line) => !line.includes('"'))) {
+      expect(row.split(','), row).toHaveLength(6);
+    }
   });
 });

@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commitDeferred, discardDeferred, resetDeferred } from '../lib/deferred-commit';
+import { createSynthCtx, entryToEvents } from '../lib/import-synth';
 import { agentStateDir } from '../lib/paths';
 import { claudeCodeAdapter } from './claude-code';
 import { conformanceErrors } from './conformance';
@@ -389,6 +390,7 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     JSON.parse(readFileSync(join(agentStateDir('claude-code'), `${SESSION_ID}.json`), 'utf8')) as {
       messageIds: string[];
       offset: number;
+      openCalls: [string, string][];
       path: string;
       turns: number;
     };
@@ -460,6 +462,10 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     expect(cursor()).toEqual({
       messageIds: [],
       offset: statSync(transcript).size,
+      openCalls: [
+        ['toolu_01A09q90qw90lq917835lq9', 'Bash'],
+        ['toolu_01B7XnkR3wQm2sLzH8yTqPaV', 'Read'],
+      ],
       path: transcript,
       turns: 3,
     });
@@ -487,6 +493,7 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     expect(cursor()).toEqual({
       messageIds: [],
       offset: through10,
+      openCalls: [],
       path: transcript,
       turns: 10,
     });
@@ -809,5 +816,134 @@ describe('claudeCodeAdapter subagent usage', () => {
     const odd = { ...subagentStop(), agent_transcript_path: transcript };
     expect(drainTail('subagent-stop', odd)).toEqual([]);
     expect(claudeCodeAdapter.transcriptTarget('subagent-stop', subagentStop())).toBeNull();
+  });
+});
+
+describe('claudeCodeAdapter refused calls', () => {
+  // What Claude Code writes when the developer answers "no" at the permission prompt. No
+  // PostToolUse or PostToolUseFailure hook fires for such a call.
+  const REJECTION =
+    "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nnot on prod";
+
+  function resultLine(id: string, content: unknown, isError = true): string {
+    return `${JSON.stringify({
+      message: {
+        content: [{ content, is_error: isError, tool_use_id: id, type: 'tool_result' }],
+        role: 'user',
+      },
+      sessionId: SESSION_ID,
+      timestamp: '2026-08-20T10:00:09.000Z',
+      type: 'user',
+      uuid: `r-${id}`,
+    })}\n`;
+  }
+
+  const refusedTurn = () =>
+    assistantLine('a1', '2026-08-20T10:00:05.000Z', USAGE, { id: 'toolu_1', name: 'Bash' }) +
+    resultLine('toolu_1', REJECTION);
+  const denials = (events: ConformantEvent[] | null) =>
+    (events ?? []).filter((e) => e.event_type === 'PostToolUse');
+
+  it('reports a refused call as a denied PostToolUse at the next Stop, once', () => {
+    writeFileSync(
+      transcript,
+      refusedTurn() + assistantLine('a2', '2026-08-20T10:00:20.000Z', USAGE),
+    );
+    const events = batch();
+    const [denied, ...others] = denials(events);
+    expect(others).toEqual([]);
+    expect(conformanceErrors(denied)).toEqual([]);
+    expect(denied?.tool).toMatchObject({
+      exit_status: null,
+      name: 'Bash',
+      tool_use_id: 'toolu_1',
+      was_denied: true,
+    });
+    expect(denied?.ts).toBe('2026-08-20T10:00:09.000Z');
+    expect(denied?.llm ?? null).toBeNull();
+    expect(JSON.stringify(denied)).not.toContain('not on prod');
+    expect(events?.filter((e) => e.event_type === 'Stop')).toHaveLength(2);
+    expect(denials(batch())).toEqual([]);
+  });
+
+  it('reports it at SessionEnd too, when the developer refuses and quits', () => {
+    writeFileSync(transcript, refusedTurn());
+    const chunks = [
+      ...(claudeCodeAdapter.tail?.('session-end', stopPayload(), {
+        chunkSize: 50,
+        shouldStop: () => false,
+      }) ?? []),
+    ];
+    expect(denials(chunks.flatMap((c) => c.events)).map((e) => e.tool?.was_denied)).toEqual([true]);
+  });
+
+  it('finds the refusal when a Stop read the call but not yet its result', () => {
+    const [call, result] = refusedTurn().split(/(?<=\n)/) as [string, string];
+    writeFileSync(transcript, call);
+    expect(denials(batch())).toEqual([]);
+    writeFileSync(transcript, call + result);
+    const denied = denials(batch());
+    expect(denied.map((e) => [e.tool?.name, e.tool?.tool_use_id])).toEqual([['Bash', 'toolu_1']]);
+    expect(denials(batch())).toEqual([]);
+  });
+
+  it('finds the refusal when SessionEnd ran out of time between the two', () => {
+    // More than one read window, so the deadline falls between the call and its result.
+    const [call, result] = refusedTurn().split(/(?<=\n)/) as [string, string];
+    const filler = `${JSON.stringify({ text: 'x'.repeat(5 * 1024 * 1024), type: 'progress' })}\n`;
+    writeFileSync(transcript, call + filler + result);
+    const read = (windows: number) => {
+      let asked = 0;
+      const events: ConformantEvent[] = [];
+      for (const chunk of claudeCodeAdapter.tail?.('session-end', stopPayload(), {
+        chunkSize: 50,
+        shouldStop: () => asked++ >= windows,
+      }) ?? []) {
+        events.push(...chunk.events);
+        chunk.commit();
+      }
+      return events;
+    };
+    expect(read(1).map((e) => e.event_type)).toEqual(['Stop']);
+    expect(denials(read(Number.POSITIVE_INFINITY)).map((e) => e.tool?.name)).toEqual(['Bash']);
+  });
+
+  it('a call that never gets a result does not hold the cursor back or pile up', () => {
+    const calls = Array.from({ length: 100 }, (_, i) =>
+      assistantLine(`a${i}`, '2026-08-20T10:00:05.000Z', USAGE, { id: `toolu_${i}`, name: 'Bash' }),
+    ).join('');
+    writeFileSync(transcript, calls);
+    expect(batch()).toHaveLength(100);
+    const stored = JSON.parse(
+      readFileSync(join(agentStateDir('claude-code'), `${SESSION_ID}.json`), 'utf8'),
+    );
+    expect(stored.offset).toBe(statSync(transcript).size);
+    expect(stored.openCalls).toHaveLength(64);
+    expect(stored.openCalls.at(-1)).toEqual(['toolu_99', 'Bash']);
+  });
+
+  it('gives the call the same id, time and outcome as an import does', () => {
+    writeFileSync(transcript, refusedTurn());
+    const [live] = denials(batch());
+    const ctx = createSynthCtx(SESSION_ID, '/home/dev/proj', null);
+    const imported = refusedTurn()
+      .trim()
+      .split('\n')
+      .flatMap((line) => entryToEvents(JSON.parse(line), ctx))
+      .find((e) => e.event_type === 'PostToolUse');
+    expect(imported?.event_id).toBe(live?.event_id as string);
+    expect(imported?.ts).toBe(live?.ts as string);
+    expect(imported?.tool).toEqual(live?.tool as NonNullable<typeof imported>['tool']);
+  });
+
+  it('leaves alone a failed call, and a successful one that prints the same words', () => {
+    writeFileSync(
+      transcript,
+      assistantLine('a1', '2026-08-20T10:00:05.000Z', USAGE, { id: 'toolu_1', name: 'Bash' }) +
+        resultLine('toolu_1', 'Exit code 1\nboom') +
+        assistantLine('a2', '2026-08-20T10:00:06.000Z', USAGE, { id: 'toolu_2', name: 'Bash' }) +
+        resultLine('toolu_2', REJECTION, false),
+    );
+    expect(denials(batch())).toEqual([]);
   });
 });

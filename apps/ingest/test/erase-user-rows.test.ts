@@ -8,7 +8,7 @@ const USER = '00000000-0000-4000-8000-000000000001';
 const ADMINS = [{ id: 'someone-else' }];
 const noop = async () => {};
 
-function fakeDb(failOn?: string, admins: { id: string }[] = ADMINS) {
+function fakeDb(failOn?: string, admins: { id: string }[] = ADMINS, pending = 1) {
   const calls: string[] = [];
   const args: Record<string, unknown> = {};
   const step = (name: string) => async (a?: unknown) => {
@@ -30,9 +30,12 @@ function fakeDb(failOn?: string, admins: { id: string }[] = ADMINS) {
       if (sql.includes("org_role = 'ORG_ADMIN'")) {
         return admins;
       }
-      return sql.startsWith('SELECT id FROM users') ? [{ id: USER }] : [];
+      return sql.startsWith('SELECT email, github_login FROM users')
+        ? [{ email: null, github_login: null }]
+        : [];
     }),
     auditLog: { deleteMany: step('auditLog.deleteMany') },
+    deletionRequest: { count: async () => pending },
     oAuthConsent: { updateMany: step('consent.revoke') },
     oAuthToken: { updateMany: step('token.revoke') },
     user: { delete: step('user.delete'), update: step('user.deactivate') },
@@ -75,6 +78,12 @@ describe('eraseUserRows (REVIEW-db m7)', () => {
   it('refuses to erase the last active org admin, before writing anything', async () => {
     const { calls, db } = fakeDb(undefined, [{ id: USER }]);
     await expect(eraseUserRows(db, USER, noop)).rejects.toThrow('last active org admin');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('leaves everything alone when the request was withdrawn after the job read it', async () => {
+    const { calls, db } = fakeDb(undefined, ADMINS, 0);
+    expect(await eraseUserRows(db, USER, noop)).toBe(false);
     expect(calls).toHaveLength(2);
   });
 

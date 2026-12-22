@@ -22,7 +22,7 @@ vi.mock('next/navigation', () => ({
 // ── @ai-agents-observability/auth ────────────────────────────────────────────
 
 vi.mock('@ai-agents-observability/auth', () => ({
-  verifyAccessToken: vi.fn(),
+  accessTokenUser: vi.fn(),
 }));
 
 // ── next/headers ──────────────────────────────────────────────────────────────
@@ -112,8 +112,8 @@ describe('requireTeamLead', () => {
 
   it('calls notFound() when team does not exist', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(null);
 
@@ -123,8 +123,8 @@ describe('requireTeamLead', () => {
 
   it('calls notFound() when user has only member role', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce({ leftAt: null, roleInTeam: 'MEMBER' });
@@ -135,8 +135,8 @@ describe('requireTeamLead', () => {
 
   it('calls notFound() when user has left the team', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce({ leftAt: new Date(), roleInTeam: 'LEAD' });
@@ -147,8 +147,8 @@ describe('requireTeamLead', () => {
 
   it('calls notFound() when user has no membership record', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce(null);
@@ -159,8 +159,8 @@ describe('requireTeamLead', () => {
 
   it('returns TeamContext for a lead', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce({ leftAt: null, roleInTeam: 'LEAD' });
@@ -177,8 +177,8 @@ describe('requireTeamLead', () => {
 
   it('returns TeamContext for a maintainer', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce({ leftAt: null, roleInTeam: 'MAINTAINER' });
@@ -198,8 +198,8 @@ describe('requireTeamMember', () => {
 
   it('calls notFound() when user has left the team', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce({ leftAt: new Date(), roleInTeam: 'MEMBER' });
@@ -210,8 +210,8 @@ describe('requireTeamMember', () => {
 
   it('returns TeamContext for a plain member', async () => {
     setAuthCookie();
-    const { verifyAccessToken } = await import('@ai-agents-observability/auth');
-    vi.mocked(verifyAccessToken).mockResolvedValueOnce({ kind: 'ACCESS', userId: 'u1' } as never);
+    const { accessTokenUser } = await import('@ai-agents-observability/auth');
+    vi.mocked(accessTokenUser).mockResolvedValueOnce('u1');
     mockUser.findUnique.mockResolvedValueOnce(USER);
     mockTeam.findUnique.mockResolvedValueOnce(TEAM);
     mockTeamMember.findUnique.mockResolvedValueOnce({ leftAt: null, roleInTeam: 'MEMBER' });

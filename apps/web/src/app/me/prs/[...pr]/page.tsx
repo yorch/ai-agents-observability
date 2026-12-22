@@ -6,9 +6,15 @@ import { PrStateBadge } from '@/components/me/PrStateBadge';
 import { Card, EmptyState, SectionHeader, Stat } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDate, fmtUsd } from '@/lib/fmt';
+import { paramPart, titleFrom } from '@/lib/page-title';
 import { getPRDetail } from '@/lib/pr-queries';
 import { getPrisma } from '@/lib/prisma';
 import { intParam } from '@/lib/route-params';
+import { PR_COST_NOTE } from '@/lib/small-groups';
+
+export async function generateMetadata({ params }: { params: Promise<{ pr: string[] }> }) {
+  return titleFrom(await paramPart(params, 'pr'), 'Pull requests');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -137,6 +143,7 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
           <Stat label="Sessions" value={pr.sessionCount.toLocaleString()} />
           <Stat label="Contributors" value={pr.contributorCount.toLocaleString()} />
           <Stat label="Active time" value={formatActiveTime(pr.totalActiveSeconds)} />
+          <p className="col-span-full text-xs text-text-3">{PR_COST_NOTE}</p>
         </div>
       )}
 

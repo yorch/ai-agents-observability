@@ -25,8 +25,9 @@ function is `(ctx, input) -> ActionOutcome`.
   text from our code.
 - **`roles.ts`**: org and team role changes. Actor re-read under `FOR NO KEY UPDATE` (`lockActor`; org admins take the ordered admin-set lock `lockActiveAdmins`, by id); the last-admin
   guard runs over locked rows (`FOR NO KEY UPDATE`, which still serialises concurrent
-  demotions and does not block FK inserts).
-- **`live-admin.ts`**: the last-admin count and its locking helper.
+  demotions and does not block FK inserts). An admin with a pending deletion request does not count as
+  remaining. The rule is `packages/db/src/org-admins.ts`, so `scripts/create-password-user.ts` can use it too.
+- **`live-admin.ts`**: the live admin check for a write (`adminWrite`) and its audit row.
 - **`alert-target.ts`**: `validateAlertTarget(type, value)`. Requires https, no
   userinfo, and resolves the host and refuses non-public addresses. Used by web and by
   the MCP `admin_add_alert_channel` path. Ingest re-validates at send time and pins the connect (`alert-pin.ts`).
@@ -42,8 +43,10 @@ function is `(ctx, input) -> ActionOutcome`.
   cannot both pass at 4/5. The MCP tool reports a no-op as `conflict` (it writes nothing).
 - **`share.ts` / `grants.ts`**: an owner can revoke only shares they made (`grantedByUserId` is
   them). An admin-approved investigation grant is visible to the owner and refused with
-  `policy_denied`. Every grant audit row names the session's owner as `targetUserId`, so it shows
-  up in that person's own audit page.
+  `policy_denied`. The audit row of a requested or approved grant names the owner of the data as
+  `targetUserId`; a share names its recipient. `listOwnAuditLog` in `packages/queries` shows the
+  owner both. Text written into `justification` names people with `auditUserRef(id)`, never by
+  email or login, so erasing an account leaves nothing behind in other people's rows.
 - **`share.ts` `lookupShareRecipient`**: the web's confirm step before a share. It must not become a
   quieter way to probe for accounts than sharing is, so a hit writes a `GRANT_REQUESTED` row and
   there are `SHARE_LOOKUPS_PER_DAY` (30) a day. `shareSession` takes the confirmed `recipientId`.

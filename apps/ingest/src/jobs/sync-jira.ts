@@ -1,7 +1,7 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
 import type { Logger } from 'pino';
 
-import { withJobRun } from './job-run';
+import { itemOutcome, withJobRun } from './job-run';
 
 // Full Jira integration (P5-004 follow-up). Env-gated: the job only runs when
 // JIRA_BASE_URL and JIRA_API_TOKEN are configured. It resolves every Jira key
@@ -310,5 +310,6 @@ export async function runSyncJira(
     if (failed > 0 && synced === 0 && missing === 0) {
       throw new Error(`sync-jira: all ${failed} issue fetches failed`);
     }
+    return itemOutcome(failed, keys.length, 'Jira issues');
   });
 }

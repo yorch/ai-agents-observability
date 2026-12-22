@@ -9,8 +9,7 @@ const mocks = vi.hoisted(() => ({
   fetchTeams: vi.fn(),
   getStateCookie: vi.fn(),
   isOrgMember: vi.fn(),
-  issueAccessToken: vi.fn(),
-  issueRefreshToken: vi.fn(),
+  issueWebSession: vi.fn(),
   requestId: '917ae065-bc20-4c85-8fe1-028bcb440839',
   setAuthCookies: vi.fn(),
   syncLoginTeams: vi.fn(),
@@ -19,8 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@ai-agents-observability/auth', () => ({
-  issueAccessToken: mocks.issueAccessToken,
-  issueRefreshToken: mocks.issueRefreshToken,
+  issueWebSession: mocks.issueWebSession,
 }));
 
 vi.mock('@/lib/api-logging', () => ({
@@ -118,8 +116,7 @@ beforeEach(() => {
   mocks.ensureVisibilityPolicy.mockResolvedValue(undefined);
   mocks.fetchTeams.mockResolvedValue([]);
   mocks.getStateCookie.mockResolvedValue('hashed-state');
-  mocks.issueAccessToken.mockResolvedValue('access');
-  mocks.issueRefreshToken.mockResolvedValue('refresh');
+  mocks.issueWebSession.mockResolvedValue({ access: 'access', refresh: 'refresh' });
   mocks.setAuthCookies.mockResolvedValue(undefined);
   mocks.syncLoginTeams.mockResolvedValue(undefined);
   mocks.userWrite.mockResolvedValue({ id: 'user-id' });
@@ -195,7 +192,7 @@ describe('GitHub OAuth callback access policy', () => {
     const location = errorLocation(await ok());
     expect(location.searchParams.get('auth_error')).toBe('not_org_member');
     expect(mocks.userWrite).not.toHaveBeenCalled();
-    expect(mocks.issueAccessToken).not.toHaveBeenCalled();
+    expect(mocks.issueWebSession).not.toHaveBeenCalled();
     expect(mocks.setAuthCookies).not.toHaveBeenCalled();
     expect(mocks.clearOAuthCookies).toHaveBeenCalledOnce();
   });
@@ -215,8 +212,7 @@ describe('GitHub OAuth callback access policy', () => {
     const location = errorLocation(await ok());
     expect(location.searchParams.get('auth_error')).toBe('account_deactivated');
     expect(mocks.userWrite).not.toHaveBeenCalled();
-    expect(mocks.issueAccessToken).not.toHaveBeenCalled();
-    expect(mocks.issueRefreshToken).not.toHaveBeenCalled();
+    expect(mocks.issueWebSession).not.toHaveBeenCalled();
     expect(mocks.setAuthCookies).not.toHaveBeenCalled();
     expect(mocks.clearOAuthCookies).toHaveBeenCalledOnce();
   });

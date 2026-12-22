@@ -289,6 +289,27 @@ kubectl exec -n ai-agents-observability deploy/ai-agents-observability-web -- \
 kubectl port-forward -n ai-agents-observability svc/ai-agents-observability-web 3000:3000
 ```
 
+## First user and first admin
+
+A new install has no accounts. This creates one and makes it an org admin; it asks for a password.
+Use the image tag of your release. `<fullname>-backend` is the chart's Secret (use your own with an
+existing Secret or an external database):
+
+```bash
+NS=ai-agents-observability
+DATABASE_URL=$(kubectl get secret -n "$NS" ai-agents-observability-backend \
+  -o jsonpath='{.data.DATABASE_URL}' | base64 -d)
+kubectl run create-user -n "$NS" --rm -it --restart=Never \
+  --image=ghcr.io/yorch/ai-agents-observability/migrations-runner:<tag> \
+  --env="DATABASE_URL=$DATABASE_URL" -- \
+  bun run create-password-user.ts --email you@example.com --role org-admin
+```
+
+The temporary pod, which holds the database URL in its spec, is deleted when the command ends.
+More options are in [README.md](./README.md#first-user-and-first-admin). Sign-in works over HTTPS
+or through `kubectl port-forward` on `localhost`, not over plain HTTP:
+[HTTPS is required](./README.md#https-is-required).
+
 ## Production considerations
 
 - **TimescaleDB**: the bundled StatefulSet is a starting point. For production, use a managed Postgres with TimescaleDB extension, or the [CloudNativePG operator](https://cloudnative-pg.io/) with the TimescaleDB extension. The bundled StatefulSet has no HA, no automated backups, and no WAL archiving.

@@ -13,7 +13,7 @@ const ROLE_RANK: Partial<Record<TeamRole, number>> = { LEAD: 0, MAINTAINER: 1 };
  * plain membership is not enough to list a team.
  *
  * The viewer's own teams come first, leads before maintainers, because the
- * rail's TEAM segment opens `teams[0]`.
+ * rail's TEAM segment opens `teams[0]` until a team has been visited.
  */
 export function railTeams(
   memberships: { roleInTeam: TeamRole; team: RailTeam }[],
@@ -29,4 +29,12 @@ export function railTeams(
     .map((m) => m.team);
   const ledSlugs = new Set(led.map((t) => t.githubSlug));
   return [...led, ...adminTeams.filter((t) => !ledSlugs.has(t.githubSlug))];
+}
+
+/**
+ * The team the TEAM segment opens from outside team pages: the one last looked
+ * at, while the viewer can still open it, else their own first team.
+ */
+export function homeTeam(teams: RailTeam[], last: string | null): string | null {
+  return teams.find((t) => t.githubSlug === last)?.githubSlug ?? teams[0]?.githubSlug ?? null;
 }

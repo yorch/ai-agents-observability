@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
@@ -6,8 +7,10 @@ import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
+import { paramPart, teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { held } from '@/lib/small-groups';
 import { teamHref } from '@/lib/team-path';
 import {
   getTeamSkillCostComparison,
@@ -17,6 +20,14 @@ import {
   resolveTeamVisibility,
 } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string; kind: string; name: string }>;
+}) {
+  return teamTitle(params, `/${await paramPart(params, 'name')}`, 'Skills');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -82,7 +93,7 @@ export default async function TeamSkillDetailPage({
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {[
           { label: 'Invocations', value: (stat?.callCount ?? 0).toLocaleString() },
-          { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
+          { label: 'Developers', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
             value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
@@ -99,7 +110,7 @@ export default async function TeamSkillDetailPage({
 
       <CostAttributionNote coverage={coverage} />
 
-      <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
+      <DailyTrendBars points={held(trend)} />
 
       {/* Cost impact */}
       <Card>
@@ -143,7 +154,7 @@ export default async function TeamSkillDetailPage({
       {topUsers.length > 0 && (
         <Card>
           <h3 className="mb-3 font-mono text-[10px] uppercase tracking-widest text-text-3">
-            Top users
+            Top developers
           </h3>
           <Table
             columns={[
@@ -152,22 +163,17 @@ export default async function TeamSkillDetailPage({
               { align: 'right', label: 'Sessions', mono: true },
             ]}
           >
-            {topUsers.map((u, i) => (
-              <Row key={u.githubLogin ?? i}>
+            {topUsers.map((u) => (
+              <Row key={u.userId}>
                 <Cell>
-                  {u.githubLogin ? (
-                    <Link
-                      href={teamHref(slug, 'member', u.githubLogin)}
-                      className="text-text hover:text-text"
-                    >
-                      {u.displayName ?? u.githubLogin}
-                    </Link>
-                  ) : (
-                    // The member page is addressed by GitHub login, so there is no link.
-                    <p className="text-text">{u.displayName ?? 'Unnamed user'}</p>
-                  )}
-                  {u.displayName && u.githubLogin && (
-                    <p className="text-xs text-text-3">@{u.githubLogin}</p>
+                  <Link
+                    href={teamHref(slug, 'member', u.githubLogin ?? u.userId)}
+                    className="text-text hover:text-text"
+                  >
+                    {personLabel(u)}
+                  </Link>
+                  {u.displayName && u.displayName !== personLabel(u) && (
+                    <p className="text-xs text-text-3">{u.displayName}</p>
                   )}
                 </Cell>
                 <Cell num className="text-text-2">

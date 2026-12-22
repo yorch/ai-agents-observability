@@ -34,6 +34,8 @@ export function baseConfig(over: Partial<McpConfig> = {}): McpConfig {
     mcp_rate_tool_writes_per_min_user: 30,
     mcp_rate_transcript_bytes_per_10min_user: 5 * 1024 * 1024,
     mcp_rate_unauth_mcp_per_min_ip: 60,
+    org_max_retention_days: 730,
+    transcript_retention_days: 365,
     trusted_proxy_count: 1,
     web_public_url: WEB,
     ...over,

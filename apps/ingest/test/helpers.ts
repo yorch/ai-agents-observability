@@ -20,7 +20,10 @@ export function makeTestDeps(): AppDeps {
     auditLog: {
       create: async () => ({}),
     } as unknown as AppDeps['db']['auditLog'],
-    authToken: { findFirst: async () => null } as unknown as AppDeps['db']['authToken'],
+    authToken: {
+      findFirst: async () => null,
+      updateMany: async () => ({ count: 0 }),
+    } as unknown as AppDeps['db']['authToken'],
     jiraIssue: {
       findMany: async () => [],
     } as unknown as AppDeps['db']['jiraIssue'],

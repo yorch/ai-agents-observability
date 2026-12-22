@@ -9,7 +9,9 @@ import {
 import { fieldBytes } from './bytes';
 import {
   type AssistantTurn,
+  isRejectedResult,
   normalizeTs,
+  type RejectedCall,
   stopIdSeed,
   subagentMetadata,
   TurnGrouper,
@@ -130,6 +132,7 @@ function buildImportToolInfo(
   output: unknown,
   toolUseId: string | null,
   exitStatus: number | null,
+  wasDenied = false,
 ): ToolInfo {
   const isMcp = name.startsWith('mcp__');
   let mcpServer: string | null = null;
@@ -182,7 +185,7 @@ function buildImportToolInfo(
     // which is precisely why it belongs: a re-import of a live session must not
     // produce a row that differs from the live one in a column the join reads.
     tool_use_id: toolUseId,
-    was_denied: false,
+    was_denied: wasDenied,
     was_interrupted: false,
   };
 }
@@ -198,6 +201,21 @@ function exitStatusOf(block: { content?: unknown; is_error?: unknown }): number 
   }
   const first = Array.isArray(block.content) ? block.content[0] : null;
   return claudeFailureExitStatus(isPlainRecord(first) ? first.text : block.content);
+}
+
+/** Id seed of a call's PostToolUse, shared with the live path so the two dedupe. */
+const postToolSeed = (toolUseId: string) => `${toolUseId}:posttool`;
+
+/**
+ * The PostToolUse of a refused call, for the live path. Same id, `ts` and tool block as an
+ * import of the transcript gives it, so capturing it twice counts it once.
+ */
+export function rejectedToolEvent(call: RejectedCall): Pick<Event, 'event_id' | 'tool' | 'ts'> {
+  return {
+    event_id: deterministicEventId(postToolSeed(call.toolUseId)),
+    tool: buildImportToolInfo(call.toolName, undefined, call.content, call.toolUseId, null, true),
+    ts: call.ts,
+  };
 }
 
 /** A tool event's linkage, or an empty one when its issuing turn was never seen. */
@@ -316,11 +334,12 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
         const toolName = origin?.toolName ?? ctx.toolNameMap.get(toolResultBlock.tool_use_id);
         const base = baseEvent(
           'PostToolUse',
-          `${toolResultBlock.tool_use_id}:posttool`,
+          postToolSeed(toolResultBlock.tool_use_id),
           ts,
           ctx,
           linkOf(origin),
         );
+        const rejected = isRejectedResult(toolResultBlock);
         events.push({
           ...base,
           tool: buildImportToolInfo(
@@ -328,7 +347,9 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
             undefined,
             toolResultBlock.content,
             toolResultBlock.tool_use_id,
-            exitStatusOf(toolResultBlock),
+            // A refused call never ran, so it has no status.
+            rejected ? null : exitStatusOf(toolResultBlock),
+            rejected,
           ),
         } as Event);
       }
@@ -405,7 +426,7 @@ export function entryToEvents(entry: ClaudeEntry, ctx: SynthCtx): Event[] {
       const toolUseId = typeof entry.tool_use_id === 'string' ? entry.tool_use_id : ts;
       const origin = ctx.toolOrigin.get(toolUseId);
       const toolName = origin?.toolName ?? ctx.toolNameMap.get(toolUseId) ?? 'unknown';
-      const base = baseEvent('PostToolUse', `${toolUseId}:posttool`, ts, ctx, linkOf(origin));
+      const base = baseEvent('PostToolUse', postToolSeed(toolUseId), ts, ctx, linkOf(origin));
       return [
         {
           ...base,

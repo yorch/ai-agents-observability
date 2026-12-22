@@ -21,6 +21,8 @@ export const GET = withRouteLogging('auth.tokens.list', async () => {
       createdAt: t.createdAt,
       expiresAt: t.expiresAt,
       id: t.id,
+      lastUsedAt: t.lastUsedAt,
+      machineLabel: t.machineLabel,
       revokedAt: t.revokedAt,
     })),
   });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureQueries } from './db';
+import { shownRows } from './small-groups';
 
 beforeEach(() => {
   configureQueries({ databaseUrl: 'postgresql://test:test@x:5432/x' });
@@ -40,7 +41,7 @@ describe('getOrgRoiSummary', () => {
     ]);
 
     const { getOrgRoiSummary } = await import('./roi-queries');
-    const r = await getOrgRoiSummary(new Date('2026-01-01'));
+    const r = await getOrgRoiSummary(new Date('2026-01-01'), true);
 
     expect(r.totalSpendUsd).toBe(60);
     expect(r.mergedPrs).toBe(10);
@@ -65,7 +66,7 @@ describe('getOrgRoiSummary', () => {
     ]);
 
     const { getOrgRoiSummary } = await import('./roi-queries');
-    const r = await getOrgRoiSummary(new Date('2026-01-01'));
+    const r = await getOrgRoiSummary(new Date('2026-01-01'), true);
 
     expect(r.costPerMergedPr).toBe(0);
     expect(r.revertedSpendShare).toBe(0);
@@ -76,11 +77,12 @@ describe('getOrgRoiSummary', () => {
 describe('getCiCostCorrelation', () => {
   it('maps clean vs CI-failed counts and average costs', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([
-      { clean_avg_cost: 1.5, clean_count: 20n, failed_avg_cost: 4.2, failed_count: 5n },
+      { avg_cost: 1.5, clean: true, count: 20n, user_ids: ['a'] },
+      { avg_cost: 4.2, clean: false, count: 5n, user_ids: ['a'] },
     ]);
 
     const { getCiCostCorrelation } = await import('./roi-queries');
-    const r = await getCiCostCorrelation(new Date('2026-01-01'));
+    const r = await getCiCostCorrelation(new Date('2026-01-01'), true);
 
     expect(r.cleanCount).toBe(20);
     expect(r.cleanAvgCost).toBeCloseTo(1.5);
@@ -88,20 +90,18 @@ describe('getCiCostCorrelation', () => {
     expect(r.failedAvgCost).toBeCloseTo(4.2);
   });
 
-  it('coerces null averages (no rows in a bucket) to 0', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      { clean_avg_cost: null, clean_count: 0n, failed_avg_cost: null, failed_count: 0n },
-    ]);
+  it('gives 0, not hidden, when there are no PRs', async () => {
+    mockPrisma.$queryRaw.mockResolvedValueOnce([]);
 
     const { getCiCostCorrelation } = await import('./roi-queries');
-    const r = await getCiCostCorrelation(new Date('2026-01-01'));
+    const r = await getCiCostCorrelation(new Date('2026-01-01'), true);
 
     expect(r.cleanAvgCost).toBe(0);
     expect(r.failedAvgCost).toBe(0);
   });
 });
 
-describe('getSpendByJiraKey', () => {
+describe('getJiraSpend', () => {
   it('maps dual-grain (PR + session) Jira-key spend rows with issue metadata', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([
       {
@@ -128,8 +128,9 @@ describe('getSpendByJiraKey', () => {
       },
     ]);
 
-    const { getSpendByJiraKey } = await import('./roi-queries');
-    const rows = await getSpendByJiraKey(new Date('2026-01-01'));
+    const { getJiraSpend } = await import('./roi-queries');
+    const { tickets } = await getJiraSpend(new Date('2026-01-01'), true);
+    const rows = shownRows(tickets);
 
     expect(rows).toHaveLength(2);
     expect(rows[0]).toEqual({
@@ -169,7 +170,7 @@ describe('getRoiByRepo', () => {
     ]);
 
     const { getRoiByRepo } = await import('./roi-queries');
-    const rows = await getRoiByRepo(new Date('2026-01-01'));
+    const rows = shownRows(await getRoiByRepo(new Date('2026-01-01'), true));
 
     expect(rows).toHaveLength(1);
     const r = rows[0];

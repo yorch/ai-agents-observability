@@ -22,6 +22,22 @@ export function isGrantActive(
   );
 }
 
+export type GrantStatus = 'active' | 'declined' | 'expired' | 'pending' | 'revoked';
+
+/** `declined` was closed before anyone approved it, so it never gave access. */
+export function grantStatus(
+  g: { expiresAt: Date | null; grantedAt: Date | null; revokedAt: Date | null },
+  now: Date = new Date(),
+): GrantStatus {
+  if (g.revokedAt) {
+    return g.grantedAt ? 'revoked' : 'declined';
+  }
+  if (!g.grantedAt) {
+    return 'pending';
+  }
+  return isGrantActive(g, now) ? 'active' : 'expired';
+}
+
 // An active grant within this window of its expiry is surfaced as "expiring soon"
 // (R8) — to the holder (/me/grants) and the approving admin (/admin/access-grants).
 export const GRANT_EXPIRING_SOON_MS = 6 * 3_600_000;

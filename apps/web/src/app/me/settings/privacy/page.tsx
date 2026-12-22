@@ -1,8 +1,13 @@
+import { getPendingDeletion } from '@ai-agents-observability/queries/page-queries/me';
 import { DeleteDataButton } from '@/components/me/DeleteDataButton';
 import { PrivacyForm } from '@/components/me/PrivacyForm';
 import { Card } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
+import { fmtDateTime } from '@/lib/fmt';
+import '@/lib/queries-config';
 import { getVisibilityPolicy } from '@/lib/visibility';
+
+export const metadata = { title: 'Privacy · Settings' };
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +17,10 @@ export default async function SettingsPrivacyPage() {
     return redirectToLogin();
   }
 
-  const policy = await getVisibilityPolicy(user.id);
+  const [policy, deletionRequestedAt] = await Promise.all([
+    getVisibilityPolicy(user.id),
+    getPendingDeletion(user.id),
+  ]);
 
   return (
     <div className="space-y-8 max-w-lg">
@@ -59,10 +67,13 @@ export default async function SettingsPrivacyPage() {
         <h3 className="text-sm font-medium text-crit">Danger zone</h3>
         <div className="rounded-lg border border-crit-line bg-crit-soft p-4 space-y-3">
           <p className="text-sm text-text-2">
-            Request permanent deletion of all your data. This action cannot be undone. Your account,
-            sessions, and transcripts will be scheduled for deletion.
+            Ask for permanent deletion of your account, sessions and transcripts. You can cancel
+            until the deletion runs, not after. Pull requests and tickets read from GitHub and Jira
+            stay, with the names those services show.
           </p>
-          <DeleteDataButton />
+          <DeleteDataButton
+            requestedAt={deletionRequestedAt ? `${fmtDateTime(deletionRequestedAt)} UTC` : null}
+          />
         </div>
       </section>
     </div>

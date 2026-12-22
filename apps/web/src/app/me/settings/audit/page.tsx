@@ -1,9 +1,16 @@
+import {
+  listOwnAuditActions,
+  listOwnAuditLog,
+} from '@ai-agents-observability/queries/me-read-queries';
 import { AuditTable } from '@/components/me/AuditTable';
 import { Button, ButtonLink, Field, Select } from '@/components/ui';
+import { auditActionOption, isAuditAction } from '@/lib/audit-view';
 import { currentUser, redirectToLogin } from '@/lib/auth';
-import { getAuditLog } from '@/lib/me-queries';
 import { parsePageParam } from '@/lib/pagination';
+import '@/lib/queries-config';
 import { daysAgo } from '@/lib/time';
+
+export const metadata = { title: 'Audit log · Settings' };
 
 export const dynamic = 'force-dynamic';
 
@@ -14,20 +21,6 @@ const DATE_OPTIONS = [
   { days: 30, label: 'Last 30 days' },
   { days: null, label: 'All time' },
 ] as const;
-
-// Keys are the stored AuditAction enum values (uppercase). The option values
-// and the whitelist both derive from this map so they cannot disagree — a
-// lowercase copy here once made the filter silently never apply.
-const ACTION_LABELS: Record<string, string> = {
-  EXPORT_TEAM: 'Team export',
-  // P13-009: the judge is a privileged reader like any other, and the subject
-  // can filter its reads out of the feed the same way.
-  JUDGE_READ_TRANSCRIPT: 'Automated evaluation',
-  VIEW_SESSION: 'Viewed session',
-  VIEW_TRANSCRIPT: 'Viewed transcript',
-};
-
-const VALID_ACTIONS = new Set(Object.keys(ACTION_LABELS));
 
 type SearchParams = { action?: string; days?: string; page?: string };
 
@@ -43,30 +36,34 @@ export default async function SettingsAuditPage({
 
   const params = await searchParams;
   const page = parsePageParam(params.page);
-  const actionFilter =
-    params.action && VALID_ACTIONS.has(params.action) ? params.action : undefined;
+  const actionFilter = isAuditAction(params.action) ? params.action : undefined;
   // Only the offered periods: an arbitrary number can fall outside the range of a date.
   const daysFilter = DATE_OPTIONS.find(
     (o) => o.days !== null && String(o.days) === params.days,
   )?.days;
   const since = daysFilter ? daysAgo(daysFilter) : undefined;
 
-  const { rows, total } = await getAuditLog(
-    user.id,
-    {
+  const [{ people, rows, total }, actions] = await Promise.all([
+    listOwnAuditLog(user.id, {
       ...(actionFilter ? { action: actionFilter } : {}),
       ...(since ? { since } : {}),
-    },
-    page,
-    PAGE_SIZE,
-  );
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    }),
+    listOwnAuditActions(user.id),
+  ]);
+  // Only what is in this person's log, so every choice shows something. A linked filter that
+  // matches nothing stays visible as the applied one.
+  const options = [...new Set([...actions, ...(actionFilter ? [actionFilter] : [])])]
+    .map((value) => ({ label: auditActionOption(value), value }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 
   return (
     <div className="space-y-6">
       <div>
         <h2 className="font-display text-lg font-semibold text-text">Audit log</h2>
         <p className="mt-0.5 text-sm text-text-2">
-          Records of when your data was accessed by team or org members.
+          Who looked at your data, who can open it, and what changed on your account.
         </p>
       </div>
 
@@ -74,7 +71,7 @@ export default async function SettingsAuditPage({
         <Field label="Action" htmlFor="action-filter">
           <Select id="action-filter" name="action" defaultValue={actionFilter ?? ''}>
             <option value="">All actions</option>
-            {Object.entries(ACTION_LABELS).map(([value, label]) => (
+            {options.map(({ label, value }) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -101,7 +98,10 @@ export default async function SettingsAuditPage({
       </form>
 
       <AuditTable
+        filtered={Boolean(actionFilter || daysFilter)}
+        people={people}
         rows={rows}
+        viewerId={user.id}
         total={total}
         currentPage={page}
         hrefFor={(n) => {

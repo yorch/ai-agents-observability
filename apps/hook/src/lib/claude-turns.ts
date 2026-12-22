@@ -135,6 +135,77 @@ export function toolUseIdsOf(entry: ClaudeEntry): string[] {
   return ids;
 }
 
+/** How Claude Code starts the result of a call the developer refused at the permission prompt. */
+const REJECTED = "The user doesn't want to proceed with this tool use.";
+
+/**
+ * Did the developer refuse this call? No tool hook fires for a refusal (only the
+ * PreToolUse before it), so this `tool_result` in the transcript is the only record.
+ */
+export function isRejectedResult(block: { content?: unknown; is_error?: unknown }): boolean {
+  if (block.is_error !== true) {
+    return false;
+  }
+  const first = Array.isArray(block.content)
+    ? (block.content[0] as { text?: unknown } | null | undefined)?.text
+    : block.content;
+  return typeof first === 'string' && first.startsWith(REJECTED);
+}
+
+/** A call the developer refused. `content` is only ever measured, never sent. */
+export type RejectedCall = { content: unknown; toolName: string; toolUseId: string; ts: string };
+
+/** A call still waiting for its result: `[tool_use id, tool name]`. */
+export type OpenCall = [string, string];
+
+/** How many of those a cursor carries. More than one turn issues at once. */
+const REMEMBERED_CALLS = 64;
+
+/**
+ * Finds the refused calls in a transcript read line by line. The result names only the call's
+ * id, so the tool names come from the assistant lines before it. A read can end between the
+ * two, so the cursor carries the calls without a result (`open`) to the next one. A result
+ * whose call is in neither (a forked subagent's copy of the parent's) is left out.
+ */
+export class RejectionReader {
+  private readonly names: Map<string, string>;
+
+  constructor(open: readonly OpenCall[] = []) {
+    this.names = new Map(open);
+  }
+
+  /** The newest calls that have no result yet. A call that never gets one drops out in time. */
+  get open(): OpenCall[] {
+    return [...this.names].slice(-REMEMBERED_CALLS);
+  }
+
+  add(entry: ClaudeEntry): RejectedCall[] {
+    const content = entry.message?.content;
+    if (!Array.isArray(content)) {
+      return [];
+    }
+    const rejected: RejectedCall[] = [];
+    for (const block of content as (Record<string, unknown> | null)[]) {
+      if (entry.type === 'assistant' && block?.type === 'tool_use') {
+        this.names.set(String(block.id), String(block.name));
+      } else if (entry.type === 'user' && block?.type === 'tool_result') {
+        const toolUseId = String(block.tool_use_id);
+        const toolName = this.names.get(toolUseId);
+        this.names.delete(toolUseId);
+        if (toolName !== undefined && isRejectedResult(block)) {
+          rejected.push({
+            content: block.content,
+            toolName,
+            toolUseId,
+            ts: normalizeTs(entry.timestamp),
+          });
+        }
+      }
+    }
+    return rejected;
+  }
+}
+
 /** One assistant turn (one API message), as both derivation paths see it. */
 export type AssistantTurn = {
   /** Deterministic id of this turn's Stop event. */
@@ -147,14 +218,13 @@ export type AssistantTurn = {
   ts: string;
 };
 
+export function isTranscriptEntry(entry: unknown): entry is ClaudeEntry {
+  return typeof entry === 'object' && entry !== null && !Array.isArray(entry);
+}
+
 /** True for an assistant line. Several of them can make up one turn: see TurnGrouper. */
 export function isAssistantEntry(entry: unknown): entry is ClaudeEntry {
-  return (
-    typeof entry === 'object' &&
-    entry !== null &&
-    !Array.isArray(entry) &&
-    (entry as ClaudeEntry).type === 'assistant'
-  );
+  return isTranscriptEntry(entry) && entry.type === 'assistant';
 }
 
 /** Derive the turn a single assistant line represents, before any grouping. */

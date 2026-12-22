@@ -12,7 +12,7 @@ async function ownToken(ctx: ToolCtx, tokenId: string) {
     where: { id: tokenId, kind: 'HOOK', userId: ctx.principal.userId },
   });
   if (!row) {
-    throw new McpToolError('not_found', 'Token not found.');
+    throw new McpToolError('not_found', 'Token not found. Use a token_id from me_list_cli_tokens.');
   }
   return row;
 }
@@ -38,7 +38,7 @@ export const revokeCliTokenTool = defineTool(
     async preview(ctx, input) {
       const row = await ownToken(ctx, input.token_id);
       if (row.revokedAt) {
-        throw new McpToolError('conflict', 'Token already revoked.');
+        throw new McpToolError('conflict', 'Token already revoked. Nothing more to do.');
       }
       return {
         beforeHash: await image(row),

@@ -169,13 +169,18 @@ function activeScorerVersions(): Record<string, number> {
  * Ranges are normalized rather than validated away — a caller that passes them
  * the wrong way round gets a valid range, not a claim that renders backwards.
  *
- * Returns one registered claim per input, **in input order**, so a caller can
- * pair each claim with the recommendation it was made about by position.
+ * A claim of nothing (no spend behind it yet) is not recorded: first-claim-wins would
+ * keep a new install's forecast at $0 until the period ends. One stored by an earlier
+ * version gives way to the first real claim for its period.
+ *
+ * Returns the registered claims in input order, without the inputs that claimed nothing,
+ * so match a claim to its input by `claimType` and `segment`, not by position.
  */
 export async function registerProjections(
   db: PrismaClient,
-  inputs: ProjectionInput[],
+  allInputs: ProjectionInput[],
 ): Promise<RegisteredProjection[]> {
+  const inputs = allInputs.filter((i) => Math.max(i.projectedLow, i.projectedHigh) > 0);
   if (inputs.length === 0) {
     return [];
   }
@@ -204,7 +209,11 @@ export async function registerProjections(
     segment: input.segment,
   }));
   const existing = await db.projection.findMany({ where: { OR: keys } });
-  const seen = new Set(existing.map(keyOf));
+  const empty = existing.filter((row) => Number(row.projectedHigh) <= 0);
+  if (empty.length > 0) {
+    await db.projection.deleteMany({ where: { id: { in: empty.map((row) => row.id) } } });
+  }
+  const seen = new Set(existing.filter((row) => !empty.includes(row)).map(keyOf));
 
   const fresh = inputs.filter((input) => !seen.has(keyOf(input)));
 

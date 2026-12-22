@@ -82,7 +82,7 @@ describe('effective response headers on the OAuth consent and approval routes', 
       expect(eff.get('x-frame-options')).toBe('DENY');
       expect(eff.get('cache-control')).toBe('no-store');
       expect(eff.get('pragma')).toBe('no-cache');
-      expect(eff.get('referrer-policy')).toBe('no-referrer');
+      expect(eff.get('referrer-policy')).toBe('same-origin');
       expect(eff.get('x-content-type-options')).toBe('nosniff');
       // Baseline headers the proxy does not set still apply.
       expect(eff.get('strict-transport-security')).toContain('max-age=');

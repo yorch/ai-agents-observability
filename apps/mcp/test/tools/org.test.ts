@@ -1,10 +1,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-
+import { getModelPolicies } from '@ai-agents-observability/queries/model-policy';
 import * as orgQ from '@ai-agents-observability/queries/org-queries';
 import * as pageOrgQ from '@ai-agents-observability/queries/page-queries/org';
 import { getPromptIntents } from '@ai-agents-observability/queries/prompt-queries';
 import * as sessionsQ from '@ai-agents-observability/queries/sessions-queries';
+import { held } from '@ai-agents-observability/queries/small-groups';
 import { getOrgTrends } from '@ai-agents-observability/queries/trend-queries';
 import { ORG_TOOLS } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,14 +27,22 @@ import {
 
 vi.mock('@ai-agents-observability/queries/org-queries', async (orig) => ({
   ...(await orig<typeof import('@ai-agents-observability/queries/org-queries')>()),
+  getOrgModelRoutingBreakdown: vi.fn(),
+  getOrgPRDeliveryStats: vi.fn(),
   getTeamBenchmarks: vi.fn(),
+  getToolStats: vi.fn(),
+  orgViewIsHidden: vi.fn(),
   searchSessions: vi.fn(),
   searchTranscripts: vi.fn(),
 }));
 vi.mock('@ai-agents-observability/queries/page-queries/org', async (orig) => ({
   ...(await orig<typeof import('@ai-agents-observability/queries/page-queries/org')>()),
-  getOrgSearchFacets: vi.fn(),
+  getOrgSearchCounts: vi.fn(),
   listTeamsWithMemberCounts: vi.fn(),
+}));
+vi.mock('@ai-agents-observability/queries/model-policy', async (orig) => ({
+  ...(await orig<typeof import('@ai-agents-observability/queries/model-policy')>()),
+  getModelPolicies: vi.fn(),
 }));
 vi.mock('@ai-agents-observability/queries/prompt-queries', () => ({ getPromptIntents: vi.fn() }));
 vi.mock('@ai-agents-observability/queries/trend-queries', async (orig) => ({
@@ -57,6 +66,7 @@ let world: World;
 
 const ctxOf = (over = {}) => ({
   displayName: 'Ada',
+  email: null,
   ownerLogin: 'ada',
   ownerUserId: IDS.owner,
   shareTranscriptsWithOrg: false,
@@ -94,6 +104,7 @@ const grant = (over = {}) => ({
 beforeEach(async () => {
   vi.clearAllMocks();
   h = await toolHarness(tools);
+  O.orgViewIsHidden.mockResolvedValue(false);
   world = defaultWorld();
   installWorld(h, world);
   S.getSessionOrgContext.mockImplementation(async (id: string) =>
@@ -205,6 +216,43 @@ describe('org_get_metrics panels', () => {
     ]);
   });
 
+  it('says which rows were hidden, also when none are left', async () => {
+    const rows = Object.assign([], { hidden: { count: 1, names: ['Bash'] } });
+    O.getToolStats.mockResolvedValue(rows as never);
+    const out = await metrics({ range: '30d', view: 'tools' });
+    expect(out.rows).toHaveLength(0);
+    expect(out.hint).toContain('Hidden to protect individuals (fewer than 3 developers): Bash.');
+  });
+
+  it('lets the small-group rule go only for an admin with org:sessions', async () => {
+    O.getToolStats.mockResolvedValue([] as never);
+    const args = { range: '30d', view: 'tools' };
+    for (const [user, scopes, sees] of [
+      [IDS.viewer, 'org:read', false],
+      [IDS.adminUser, 'org:read', false],
+      [IDS.adminUser, 'org:read org:sessions', true],
+    ] as const) {
+      await callAs(h, user, scopes, 'org_get_metrics', args);
+      expect(O.getToolStats.mock.lastCall?.[1]).toBe(sees);
+    }
+  });
+
+  it('returns nothing but the reason when the whole period is about too few people', async () => {
+    O.orgViewIsHidden.mockResolvedValue(true);
+    O.getToolStats.mockResolvedValue([{ callCount: 7, toolName: 'Bash' }] as never);
+    const out = await metrics({ range: '7d', view: 'tools' });
+    expect(out.rows).toHaveLength(0);
+    expect(out.hint).toContain('Hidden to protect individuals');
+  });
+
+  it('says that a PR cost is the full cost, and does not hold it back', async () => {
+    O.orgViewIsHidden.mockResolvedValue(true);
+    O.getOrgPRDeliveryStats.mockResolvedValue({ avgCostPerPR: 4 } as never);
+    const out = await metrics({ range: '30d', view: 'delivery' });
+    expect(out.rows).toHaveLength(1);
+    expect(out.hint).toContain('includes every linked session');
+  });
+
   it('returns all 90 days of a 90d trend, the newest included', async () => {
     vi.mocked(getOrgTrends).mockResolvedValue(
       Array.from({ length: 90 }, (_, i) => ({
@@ -221,19 +269,48 @@ describe('org_get_metrics panels', () => {
 });
 
 describe('org_search_sessions', () => {
-  it('gives non-admins aggregates only and never queries individual sessions', async () => {
-    P.getOrgSearchFacets.mockResolvedValue({
-      agentFacets: [{ _count: { _all: 4 }, agentType: 'CLAUDE_CODE' }],
-      models: [],
-      repos: [],
-      shapeFacets: [],
-      teams: [],
+  const COUNTS = {
+    agents: held([{ count: 40, name: 'CLAUDE_CODE' }], { count: 1, names: ['CODEX'] }),
+    shapes: held([{ count: 12, name: 'debugging' }]),
+  };
+
+  it('names the counts it holds back, for a viewer and for an admin without org:sessions', async () => {
+    P.getOrgSearchCounts.mockResolvedValue(COUNTS);
+    for (const user of [IDS.viewer, IDS.adminUser]) {
+      const res = await callAs(h, user, 'org:read', 'org_search_sessions', {});
+      expect(P.getOrgSearchCounts).toHaveBeenLastCalledWith(false);
+      const { aggregates } = res.structured as { aggregates: { hint: string; rows: unknown[] } };
+      expect(aggregates.rows).toHaveLength(2);
+      expect(aggregates.hint).toContain('Hidden to protect individuals');
+      expect(aggregates.hint).toContain('CODEX');
+    }
+  });
+
+  it('gives no counts at all when the whole org is one or two developers', async () => {
+    O.orgViewIsHidden.mockResolvedValue(true);
+    const res = await callAs(h, IDS.viewer, 'org:read', 'org_search_sessions', {});
+    expect(P.getOrgSearchCounts).not.toHaveBeenCalled();
+    expect(res.structured).toMatchObject({
+      aggregates: { hint: expect.stringContaining('fewer than 3 developers'), rows: [] },
     });
+  });
+
+  it('gives non-admins aggregates only and never queries individual sessions', async () => {
+    P.getOrgSearchCounts.mockResolvedValue(COUNTS);
     for (const user of [IDS.viewer, IDS.investigator]) {
       const res = await callAs(h, user, 'org:read', 'org_search_sessions', {});
       expect((res.structured as { mode: string }).mode).toBe('aggregate');
       expect((res.structured as { sessions?: unknown }).sessions).toBeUndefined();
     }
+    expect(O.searchSessions).not.toHaveBeenCalled();
+  });
+
+  it('refuses a filter it does not know instead of answering without it', async () => {
+    const res = await callAs(h, IDS.adminUser, 'org:read org:sessions', 'org_search_sessions', {
+      agent: 'CODEX',
+    });
+    expect(code(res)).toBe('invalid_input');
+    expect(res.raw).toContain('Did you mean agent_type?');
     expect(O.searchSessions).not.toHaveBeenCalled();
   });
 
@@ -255,10 +332,8 @@ describe('org_search_sessions', () => {
     expect(out.sessions.items[0]?.owner.login).toEqual({ untrusted: true, value: 'ada' });
   });
 
-  const FACETS = { agentFacets: [], models: [], repos: [], shapeFacets: [], teams: [] };
-
   it('gives an admin whose token lacks org:sessions totals only, and says why', async () => {
-    P.getOrgSearchFacets.mockResolvedValue(FACETS as never);
+    P.getOrgSearchCounts.mockResolvedValue(COUNTS);
     const res = await callAs(h, IDS.adminUser, 'org:read', 'org_search_sessions', {});
     expect(res.structured).toMatchObject({
       aggregates: { hint: expect.stringContaining('org:sessions') },
@@ -277,13 +352,31 @@ describe('org_search_sessions', () => {
     ['shape', 'debugging'],
     ['to', '2026-01-01'],
   ])('refuses the %s filter instead of answering it with unfiltered totals', async (k, v) => {
-    P.getOrgSearchFacets.mockResolvedValue(FACETS as never);
+    P.getOrgSearchCounts.mockResolvedValue(COUNTS);
     for (const user of [IDS.viewer, IDS.adminUser]) {
       const res = await callAs(h, user, 'org:read', 'org_search_sessions', { [k]: v });
       expect(code(res)).toBe('invalid_input');
       expect(res.errorBody?.error.message).toContain('Filters apply to individual sessions');
     }
-    expect(P.getOrgSearchFacets).not.toHaveBeenCalled();
+    expect(P.getOrgSearchCounts).not.toHaveBeenCalled();
+  });
+});
+
+describe('org_simulate_model_routing', () => {
+  it('refuses rather than answering $0 when the spend is hidden', async () => {
+    vi.mocked(getModelPolicies).mockResolvedValue(
+      new Map([['CLAUDE_CODE', { cheapCategories: ['fs_read'] }]]) as never,
+    );
+    const args = { agent_type: 'CLAUDE_CODE', from: 'big', range: '30d', share: 0.5, to: 'small' };
+    const call = () => callAs(h, IDS.viewer, 'org:read', 'org_simulate_model_routing', args);
+    const hidden = { count: 1, names: ['big / fs_read'] };
+    O.getOrgModelRoutingBreakdown.mockResolvedValue(held([], hidden));
+    const res = await call();
+    expect(res.isError).toBe(true);
+    expect(res.errorBody?.error.message).toContain('Hidden to protect individuals');
+    // Nothing hidden: there really was no such spend.
+    O.getOrgModelRoutingBreakdown.mockResolvedValue(held([]));
+    expect((await call()).structured).toMatchObject({ current_spend_usd: '0' });
   });
 });
 
@@ -298,10 +391,11 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
   });
   const SCOPES = 'org:read org:sessions';
 
-  it('refuses non-admins with not_found and runs no search', async () => {
+  it('refuses non-admins with the reason, hides the tool from them, and runs no search', async () => {
     for (const user of [IDS.viewer, IDS.investigator]) {
       const res = await callAs(h, user, SCOPES, 'org_search_transcripts', { query: 'secret' });
-      expect(code(res)).toBe('not_found');
+      expect(code(res)).toBe('forbidden');
+      expect(res.errorBody?.error.message).toContain('Only an org admin');
     }
     expect(O.searchTranscripts).not.toHaveBeenCalled();
   });

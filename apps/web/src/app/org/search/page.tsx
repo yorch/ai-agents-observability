@@ -1,8 +1,10 @@
 import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName, parseDayBound } from '@ai-agents-observability/schemas';
+import Link from 'next/link';
 import { FilterChips } from '@/components/FilterChips';
+import { StatusBadge } from '@/components/me/StatusBadge';
+import { RangeProblem } from '@/components/RangeProblem';
 import {
-  Badge,
   Button,
   ButtonLink,
   Card,
@@ -11,6 +13,7 @@ import {
   Field,
   FilterPanel,
   Input,
+  PageHeader,
   Pagination,
   Row,
   Select,
@@ -20,19 +23,22 @@ import { fmtDateTime, fmtUsdSession } from '@/lib/fmt';
 import { searchSessions, searchTranscripts } from '@/lib/org-queries';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
+import { dayFilterLabel, dayInputValue, dayRangeProblem } from '@/lib/reporting-range';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { agentParam, textParam, uuidParam } from '@/lib/route-params';
+
+export const metadata = { title: 'Search · Org' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrgSearchPage({
   searchParams,
 }: {
-  searchParams: Promise<Record<string, string>>;
+  searchParams: Promise<Record<string, string | string[]>>;
 }) {
   const { orgRole } = await requireOrgViewer();
   const canView = canViewIndividuals(orgRole);
 
-  const params = await searchParams;
+  const params = singleParams(await searchParams);
   const query = textParam(params.q);
   const userId = uuidParam(params.user);
   const teamId = uuidParam(params.team);
@@ -47,8 +53,9 @@ export default async function OrgSearchPage({
     bandRaw === 'low' || bandRaw === 'medium' || bandRaw === 'high' ? bandRaw : undefined;
   const page = parsePageParam(params.page);
 
-  const dateFrom = parseDayBound(params.from, 'start');
-  const dateTo = parseDayBound(params.to, 'end');
+  const rangeProblem = dayRangeProblem(params.from, params.to);
+  const dateFrom = rangeProblem ? undefined : parseDayBound(params.from, 'start');
+  const dateTo = rangeProblem ? undefined : parseDayBound(params.to, 'end');
 
   // Load filter options for dropdowns
   const { agentFacets, models, repos, shapeFacets, teams } = await getOrgSearchFacets();
@@ -91,18 +98,21 @@ export default async function OrgSearchPage({
     team: 'Team',
     to: 'To',
     tool: 'Tool',
-    user: 'User',
+    user: 'Developer',
   };
   // A value that was dropped as malformed must not show as applied.
   const applied: Record<string, string | undefined> = {
     ...params,
     agent,
+    band: frictionBand,
+    from: rangeProblem ? '' : params.from,
     jira: jiraKey,
     model,
     q: query,
     repo: repoId,
     shape,
     team: teamId,
+    to: rangeProblem ? '' : params.to,
     tool: toolName,
     user: userId,
   };
@@ -120,6 +130,8 @@ export default async function OrgSearchPage({
         display = `${value.slice(0, 8)}…`;
       } else if (key === 'agent') {
         display = agentDisplayName(value);
+      } else if (key === 'from' || key === 'to') {
+        display = dayFilterLabel(value);
       }
       return {
         href: buildUrl(params, { [key]: '', page: '' }),
@@ -129,18 +141,21 @@ export default async function OrgSearchPage({
 
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-xs text-text-3 uppercase tracking-wider mb-1">Org</p>
-        <h1 className="font-display text-2xl font-semibold tracking-tight text-text">Search</h1>
-        <p className="mt-1 text-sm text-text-2">
-          Faceted session search · transcript full-text search
-        </p>
-      </div>
+      <PageHeader
+        breadcrumb="Org"
+        description={`Sessions and transcripts · ${dateFrom || dateTo ? 'in the dates below' : 'all time'} · developers who share activity with the org`}
+        title="Search"
+      />
+      <RangeProblem problem={rangeProblem} shown="all dates" />
 
       {!canView && (
         <div className="rounded-lg border border-border p-6 text-center text-sm text-text-2">
-          Individual session search is not available for your role. You can view aggregate data on
-          the dashboard.
+          Only org admins can search individual sessions. Sessions you were given access to are
+          under{' '}
+          <Link href="/me/grants" className="text-accent underline underline-offset-2">
+            Sharing and access
+          </Link>
+          .
         </div>
       )}
 
@@ -207,17 +222,12 @@ export default async function OrgSearchPage({
                   id="filter-from"
                   type="date"
                   name="from"
-                  defaultValue={dateFrom?.toISOString().split('T')[0] ?? ''}
+                  defaultValue={dayInputValue(dateFrom)}
                 />
               </Field>
 
               <Field label="To" htmlFor="filter-to">
-                <Input
-                  id="filter-to"
-                  type="date"
-                  name="to"
-                  defaultValue={dateTo?.toISOString().split('T')[0] ?? ''}
-                />
+                <Input id="filter-to" type="date" name="to" defaultValue={dayInputValue(dateTo)} />
               </Field>
 
               <Field label="Session shape" htmlFor="filter-shape">
@@ -258,7 +268,7 @@ export default async function OrgSearchPage({
                 type="text"
                 name="q"
                 defaultValue={query}
-                placeholder="Search transcript content (users with org sharing enabled)"
+                placeholder="Search transcript content (developers who share transcripts with the org)"
                 // A placeholder is not an accessible name, and it disappears on
                 // the first keystroke. /me/search already labels its twin.
                 aria-label="Search transcript content"
@@ -281,8 +291,8 @@ export default async function OrgSearchPage({
               </h2>
               {transcriptResults.length === 0 ? (
                 <EmptyState>
-                  No transcript matches. Only sessions from users who have enabled org transcript
-                  sharing are searched.
+                  No transcript matches. Only developers who share transcripts with the org are
+                  searched.
                 </EmptyState>
               ) : (
                 <div className="space-y-3">
@@ -318,7 +328,7 @@ export default async function OrgSearchPage({
             </h2>
             {query && (
               <p className="text-xs text-text-3">
-                Filtered by the facets above; transcript text is not applied to this list.
+                Uses the filters above, but not the transcript text.
               </p>
             )}
 
@@ -338,11 +348,11 @@ export default async function OrgSearchPage({
             ) : (
               <Table
                 columns={[
-                  { label: 'User' },
+                  { label: 'Developer' },
                   { label: 'Session' },
                   { label: 'Repo' },
                   { label: 'Status' },
-                  { align: 'right', label: 'Tools' },
+                  { align: 'right', label: 'Tool calls' },
                   { align: 'right', label: 'Cost' },
                   { align: 'right', label: 'Started (UTC)' },
                 ]}
@@ -362,7 +372,7 @@ export default async function OrgSearchPage({
                     </Cell>
                     <Cell className="text-text-2 text-xs">{s.repoName ?? '—'}</Cell>
                     <Cell>
-                      <Badge tone="neutral">{s.status}</Badge>
+                      <StatusBadge status={s.status} />
                     </Cell>
                     <Cell num className="text-text-2">
                       {s.toolCallCount}
@@ -386,6 +396,11 @@ export default async function OrgSearchPage({
       )}
     </div>
   );
+}
+
+/** The first value of a repeated param: `?q=a&q=b` arrives as an array. */
+function singleParams(raw: Record<string, string | string[]>): Record<string, string> {
+  return Object.fromEntries(Object.keys(raw).map((key) => [key, textParam(raw[key])]));
 }
 
 function buildUrl(current: Record<string, string>, overrides: Record<string, string | number>) {

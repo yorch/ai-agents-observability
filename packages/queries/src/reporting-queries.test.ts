@@ -28,6 +28,7 @@ vi.mock('./org-queries', () => ({
   getCostByModel: vi.fn(async () => []),
   getOrgSummaryWithDelta: vi.fn(async () => summary),
   getOrgTopTools: vi.fn(async () => []),
+  orgViewIsHidden: vi.fn(async () => false),
 }));
 vi.mock('./team-queries', () => ({
   getTeamModelMix: vi.fn(async () => []),
@@ -42,7 +43,7 @@ afterEach(() => vi.clearAllMocks());
 
 describe('reports for a period with no activity', () => {
   it.each([
-    ['org', () => getOrgReport(30)],
+    ['org', () => getOrgReport(30, true)],
     ['team', () => getTeamReport({ days: 30, teamLabel: 'T', visibleIds: ['u'] })],
   ])('%s report shows the real prior values, never NaN', async (_scope, load) => {
     const report = await load();

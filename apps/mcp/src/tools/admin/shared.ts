@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import { isUuid, type ToolFacts } from '@ai-agents-observability/schemas';
 
 import {
@@ -11,7 +12,8 @@ import {
 /** Ids that reach a `@db.Uuid` column must be uuids, or Prisma throws instead of "not found". */
 export { isUuid };
 
-export const notFound = (): McpToolError => new McpToolError('not_found', 'Not found.');
+export const notFound = (): McpToolError =>
+  new McpToolError('not_found', 'Not found. Take the id or name from admin_get_settings.');
 
 /** Returns the id when it is a uuid; throws `not_found` otherwise (no oracle about format). */
 export function uuidOrNotFound(id: string): string {
@@ -52,10 +54,16 @@ export function assertTierHeld(
   tier: 1 | 2,
 ): void {
   if (tier === 2 && !ctx.principal.channel.scopes.has('admin:privilege')) {
-    throw new McpToolError('forbidden', 'This change needs step-up approval.');
+    throw new McpToolError(
+      'forbidden',
+      'This change needs the admin:privilege permission. Reconnect and tick it on the consent page.',
+    );
   }
   if (tier === 2 && ctx.consumedTier !== 2) {
-    throw new McpToolError('approval_required', 'This change needs step-up approval.');
+    throw new McpToolError(
+      'approval_required',
+      'This change needs approval in the web app. Preview it again to get an approval_url.',
+    );
   }
 }
 
@@ -64,6 +72,19 @@ export const iso = (d: Date | null | undefined): string | null => (d ? d.toISOSt
 /** A string in a preview diff is recorded or operator-typed text: always fenced. */
 export function text(value: string | null | undefined): DiffValue {
   return value === null || value === undefined ? null : asUntrusted(value);
+}
+
+/**
+ * A person in an approval. A login is unique; a display name is whatever its owner typed, so
+ * the email goes with it.
+ */
+export function personForApproval(u: {
+  displayName: string | null;
+  email: string | null;
+  githubLogin: string | null;
+}): string {
+  const label = personLabel(u);
+  return u.githubLogin || !u.email || label === u.email ? label : `${label}, ${u.email}`;
 }
 
 export function entry(field: string, before: DiffValue, after: DiffValue): DiffEntry {
