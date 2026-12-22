@@ -17,7 +17,8 @@ import { idString, isoDateTime } from '../untrusted';
 
 export const grantsListMine = read({
   access: 'requester',
-  description: 'Your own access grants and requests, with their status.',
+  description:
+    'Your own access grants and requests, with their status. A request that named a person by email or login shows no target_user_id until it is approved.',
   input: z.strictObject({ cursor: cursorInput, limit: limitInput(50) }),
   name: 'grants_list_mine',
   output: pageOf(GrantSummary),
@@ -29,7 +30,7 @@ export const grantsRequest = write({
   access: 'requester',
   auditAction: 'GRANT_REQUESTED',
   description:
-    'Request time-boxed access to one session or to a user. The request confers nothing until a different org admin approves it.',
+    'Request time-boxed access to one session or to all sessions of one person, named by email, GitHub login or user id. The request confers nothing until a different org admin approves it.',
   idempotent: false,
   input: z
     .strictObject({
@@ -42,14 +43,30 @@ export const grantsRequest = write({
         .describe('Why you need access. The approving admin reads it.'),
       scope: z.enum(GRANT_SCOPES).describe('One session, or all sessions of one user.'),
       target_session_id: uuidOf('With SINGLE_SESSION: the session').optional(),
-      target_user_id: uuidOf('With USER_SESSIONS: the user').optional(),
+      target_user: z
+        .string()
+        .trim()
+        .min(1)
+        .max(320)
+        .optional()
+        .describe(
+          'With USER_SESSIONS: the email address or GitHub login of the person. The answer never says whether an account matches, so check the spelling with the user.',
+        ),
+      target_user_id: uuidOf(
+        'With USER_SESSIONS, instead of target_user: the user id, if you have it',
+      ).optional(),
     })
     .refine(
-      (v) =>
-        v.scope === 'SINGLE_SESSION'
-          ? v.target_session_id !== undefined && v.target_user_id === undefined
-          : v.target_user_id !== undefined && v.target_session_id === undefined,
-      { message: 'SINGLE_SESSION needs target_session_id; USER_SESSIONS needs target_user_id' },
+      (v) => {
+        const users = [v.target_user, v.target_user_id].filter((t) => t !== undefined).length;
+        return v.scope === 'SINGLE_SESSION'
+          ? v.target_session_id !== undefined && users === 0
+          : v.target_session_id === undefined && users === 1;
+      },
+      {
+        message:
+          'SINGLE_SESSION needs target_session_id only; USER_SESSIONS needs target_user (email or login) or target_user_id, not both',
+      },
     ),
   name: 'grants_request',
   output: writeResult(z.object({ grant_id: idString(), requested_at: isoDateTime() })),

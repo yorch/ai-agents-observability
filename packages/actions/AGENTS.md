@@ -31,6 +31,9 @@ function is `(ctx, input) -> ActionOutcome`.
 - **`alert-target.ts`**: `validateAlertTarget(type, value)`. Requires https, no
   userinfo, and resolves the host and refuses non-public addresses. Used by web and by
   the MCP `admin_add_alert_channel` path. Ingest re-validates at send time and pins the connect (`alert-pin.ts`).
+- **`grant-target.ts`**: turns the email, login or id a requester typed into a target, with the
+  same answer when nobody matches. The target id must not reach the requester before approval
+  (`namesGrantTarget`).
 - **`grants.ts`, `privacy.ts`, `share.ts`, `retention.ts`, `alerts.ts`, `jobs.ts`,
   `model-policy.ts`, `feedback.ts`, `pr-link.ts`, `cli-token.ts`,
   `deletion.ts`**: one module per domain area.

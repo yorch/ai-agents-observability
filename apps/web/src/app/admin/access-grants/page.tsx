@@ -206,7 +206,11 @@ function GrantCard({
             <ConfirmButton
               size="sm"
               variant="secondary"
-              confirmMessage="Decline this request? It is closed without giving any access."
+              confirmMessage={
+                isOwn
+                  ? 'Withdraw your request? It is closed without giving you any access.'
+                  : 'Decline this request? It is closed without giving any access.'
+              }
             >
               {isOwn ? 'Withdraw' : 'Decline'}
             </ConfirmButton>
