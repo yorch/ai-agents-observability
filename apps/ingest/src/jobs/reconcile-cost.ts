@@ -1,4 +1,3 @@
-import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import type { Logger } from 'pino';
 
@@ -7,10 +6,7 @@ import {
   costReconciliationDriftRatio,
   costReconciliationThresholdExceededTotal,
 } from '../lib/metrics';
-
-type DbWithRaw = Pick<PrismaClient, 'jobRun'> & {
-  $queryRaw: PrismaClient['$queryRaw'];
-};
+import { type JobRunDb, withJobRun } from './job-run';
 
 /**
  * Pluggable source of vendor-reported (ground-truth) cost. Keyed by
@@ -78,33 +74,15 @@ type ReconcileOpts = {
  * `reprice-events`, deliberately and by operator trigger.
  */
 export async function runReconcileCost(
-  db: DbWithRaw,
+  db: JobRunDb,
   billingSource: BillingSource,
   opts: ReconcileOpts = {},
 ): Promise<void> {
   const jobName = 'reconcile-cost';
   const logger = opts.logger;
   const driftThreshold = opts.driftThreshold ?? DEFAULT_DRIFT_THRESHOLD;
-  // Single clock read — reused for both the jobRun timestamp and the month window
-  // so they can't skew apart across the advisory-lock acquire.
   const ref = opts.now ?? new Date();
-  const startedAt = ref;
-
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await (db as Pick<PrismaClient, 'jobRun'>).jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     // Previous full calendar month, in UTC.
     const monthStart = new Date(Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth() - 1, 1));
     const monthEnd = new Date(Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth(), 1));
@@ -181,24 +159,6 @@ export async function runReconcileCost(
       }
     }
 
-    await (db as Pick<PrismaClient, 'jobRun'>).jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
     logger?.info({ agents: rows.length, jobName, month, year }, 'Cost reconciliation complete');
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Cost reconciliation failed');
-    if (jobRunId !== undefined) {
-      await (db as Pick<PrismaClient, 'jobRun'>).jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }

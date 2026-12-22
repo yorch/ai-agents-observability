@@ -9,12 +9,14 @@
 */
 
 import { createClient } from '@ai-agents-observability/db';
+import { conversationText } from '@ai-agents-observability/queries/transcript-parser';
 import { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
 import { loadConfig } from '../config';
 import { createLogger } from '../lib/logger';
-import { downloadAndParseTranscript, extractTextContent } from './index-transcripts';
+import { readTranscript } from '../lib/read-transcript';
+import { withJobRun } from './job-run';
 
 const EMBED_MODEL = 'text-embedding-3-small';
 const EMBED_DIMS = 1536;
@@ -178,21 +180,8 @@ async function runEmbedTranscripts(): Promise<void> {
     region: config.s3_region,
   });
 
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${JOB_NAME}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger.warn({ jobName: JOB_NAME }, 'Advisory lock not acquired, another instance running');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await db.jobRun.create({
-      data: { jobName: JOB_NAME, startedAt: new Date(), status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  let ok = false;
+  await withJobRun(db, JOB_NAME, logger, async () => {
     const sampleLimit = sample != null ? sample : 10_000;
     // run-kind-exempt: transcript indexing (same class as index-transcripts.ts).
     // This gated prototype embeds whatever transcript content was stored for
@@ -218,18 +207,12 @@ async function runEmbedTranscripts(): Promise<void> {
 
     for (const row of unembedded) {
       try {
-        const messages = await downloadAndParseTranscript(
-          s3,
-          config.s3_bucket,
-          row.transcript_s3_key,
-          logger,
-        );
-        if (messages === null) {
+        const lines = await readTranscript(s3, config.s3_bucket, row.transcript_s3_key, logger);
+        if (lines === null) {
           continue;
         }
 
-        const fullText = messages
-          .map((m) => extractTextContent(m.content))
+        const fullText = Array.from(lines, (line) => conversationText(line)?.text ?? '')
           .filter(Boolean)
           .join('\n\n');
 
@@ -295,24 +278,11 @@ async function runEmbedTranscripts(): Promise<void> {
       await runMeasure(db, openaiApiKey, logger);
     }
 
-    await db.jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger.error({ err, jobName: JOB_NAME }, 'Embed-transcripts prototype failed');
-    if (jobRunId !== undefined) {
-      await db.jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
+    ok = true;
+  });
+  // Also when another instance held the lock: nothing was embedded.
+  if (!ok) {
     process.exit(1);
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${JOB_NAME}`}))`.catch(() => {});
   }
 }
 

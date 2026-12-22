@@ -14,6 +14,7 @@ import {
   NullBillingSource,
   runReconcileCost,
 } from '../src/jobs/reconcile-cost';
+import { fakeTransaction } from './helpers';
 
 // biome-ignore lint/suspicious/noExplicitAny: test double for PrismaClient
 function asDb(mock: ReturnType<typeof makeMockDb>): any {
@@ -34,25 +35,16 @@ function makeMockDb(opts?: {
 }) {
   const jobRuns: { id: bigint; jobName: string; status: string }[] = [];
   let idCounter = 1n;
-  let lockHeld = false;
 
   return {
     _jobRuns: jobRuns,
     $queryRaw: vi.fn(async (arg0: unknown) => {
       const text = introspect(arg0);
-      if (text.includes('pg_try_advisory_lock')) {
+      if (text.includes('pg_try_advisory_xact_lock')) {
         if (opts?.lockAlwaysFails) {
-          return [{ pg_try_advisory_lock: false }];
+          return [{ locked: false }];
         }
-        if (!lockHeld) {
-          lockHeld = true;
-          return [{ pg_try_advisory_lock: true }];
-        }
-        return [{ pg_try_advisory_lock: false }];
-      }
-      if (text.includes('pg_advisory_unlock')) {
-        lockHeld = false;
-        return [{ pg_advisory_unlock: true }];
+        return [{ locked: true }];
       }
       if (text.includes('SUM(cost_usd)')) {
         // Default the token column so a row that doesn't care about coverage
@@ -61,6 +53,7 @@ function makeMockDb(opts?: {
       }
       return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async (args: { data: { jobName: string; status: string } }) => {
         const run = { id: idCounter++, ...args.data };

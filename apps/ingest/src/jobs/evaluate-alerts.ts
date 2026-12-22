@@ -56,10 +56,10 @@ import { dispatchAlert } from '../lib/notify/channel';
 import type { EmailConfig } from '../lib/notify/email';
 import { buildAlertPayload } from '../lib/notify/payload';
 import { type AlertEvaluation, applyAlertTransition } from './alert-transition';
+import { type JobRunDb, withJobRun } from './job-run';
 
 type AlertsDb = Pick<
   PrismaClient,
-  | 'jobRun'
   | 'alertRule'
   | 'alertEvent'
   | 'alertChannelConfig'
@@ -67,9 +67,8 @@ type AlertsDb = Pick<
   // routing_waste resolves the shared model policy, which lives in a
   // Prisma-managed table rather than the events hypertable.
   | 'modelPolicy'
-> & {
-  $queryRaw: PrismaClient['$queryRaw'];
-};
+> &
+  JobRunDb;
 
 type RuleRow = {
   id: string;
@@ -848,21 +847,7 @@ export async function runEvaluateAlerts(
   emailConfig?: EmailConfig,
 ): Promise<void> {
   const jobName = 'evaluate-alerts';
-  const startedAt = new Date();
-
-  const lock = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lock[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await db.jobRun.create({ data: { jobName, startedAt, status: 'running' } });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     const rules = (await db.alertRule.findMany({ where: { enabled: true } })) as RuleRow[];
     // Load notification channels once; only newly-FIRED transitions notify (no
     // spam on still-firing or resolved). Delivery is best-effort and never throws.
@@ -899,24 +884,6 @@ export async function runEvaluateAlerts(
         logger?.warn({ err, ruleId: rule.id }, 'Alert rule evaluation failed');
       }
     }
-
-    await db.jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
     logger?.info({ fired, jobName, resolved, rules: rules.length }, 'Alert evaluation complete');
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Alert evaluation failed');
-    if (jobRunId !== undefined) {
-      await db.jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }

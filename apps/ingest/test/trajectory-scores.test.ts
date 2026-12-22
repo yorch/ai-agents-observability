@@ -8,6 +8,7 @@ import {
   MAX_EVENTS_PER_SESSION,
   processTrajectoryBatch,
 } from '../src/jobs/compute-trajectory-scores';
+import { fakeTransaction } from './helpers';
 
 // The batch processor's contract is what this file checks: which `scores` rows a
 // batch produces, and — more importantly — which it *declines* to produce. The
@@ -87,7 +88,7 @@ function makeMockDb(events: EventFixture[], mergedSessions: string[] = []) {
       }
       return [];
     }),
-    $transaction: vi.fn(async (statements: Promise<unknown>[]) => Promise.all(statements)),
+    $transaction: vi.fn(fakeTransaction),
   };
 }
 

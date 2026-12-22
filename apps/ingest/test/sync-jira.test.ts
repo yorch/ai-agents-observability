@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runSyncJira, type SyncJiraDb } from '../src/jobs/sync-jira';
+import { fakeTransaction } from './helpers';
 
 const CONFIG = {
   apiToken: 'tok',
@@ -11,8 +12,8 @@ const CONFIG = {
 
 function makeDb({ prKeys = ['OBS-1'], sessionKeys = ['OBS-2'], freshKeys = [] as string[] } = {}) {
   return {
-    $queryRaw: vi.fn().mockResolvedValue([{ pg_try_advisory_lock: true }]),
-    $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    $queryRaw: vi.fn().mockResolvedValue([{ locked: true }]),
+    $transaction: vi.fn(fakeTransaction),
     jiraIssue: {
       findMany: vi.fn().mockResolvedValue(freshKeys.map((key) => ({ key }))),
       upsert: vi.fn().mockResolvedValue({}),

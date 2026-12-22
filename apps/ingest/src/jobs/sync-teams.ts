@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { createGitHubClient, getOrgTeams, getTeamMembers } from '@ai-agents-observability/github';
 import type { Logger } from 'pino';
+import { withJobRun } from './job-run';
 
 /**
  * Org-wide reconciler for Team + TeamMember rows from GitHub orgs.
@@ -22,29 +23,7 @@ export async function runSyncTeams(
   logger?: Logger,
 ): Promise<void> {
   const jobName = 'sync-teams';
-  const startedAt = new Date();
-
-  // Try to acquire advisory lock
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping job run');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await db.jobRun.create({
-      data: {
-        jobName,
-        startedAt,
-        status: 'running',
-      },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     // Per-user OAuth tokens are not persisted; the shared token (if any) drives
     // org-wide reconciliation, while login-time sync covers active users.
     const users = await db.user.findMany({
@@ -78,32 +57,7 @@ export async function runSyncTeams(
         logger?.error({ err, userId: user.id }, 'Failed to sync teams for user');
       }
     }
-
-    await db.jobRun.update({
-      data: {
-        finishedAt: new Date(),
-        status: 'success',
-      },
-      where: { id: jobRunId },
-    });
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Job failed');
-    if (jobRunId !== undefined) {
-      await db.jobRun
-        .update({
-          data: {
-            errorText,
-            finishedAt: new Date(),
-            status: 'error',
-          },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }
 
 async function syncUserTeams(

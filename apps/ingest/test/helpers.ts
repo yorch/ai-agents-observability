@@ -4,6 +4,15 @@ import type { Logger } from 'pino';
 import type { AppDeps } from '../src/app';
 import type { Config } from '../src/config';
 
+/**
+ * `$transaction` for a hand-written fake client, in both forms: a list of statements (awaited
+ * together) and a callback (run with the fake itself as the transaction). `withJobRun` holds
+ * its advisory lock through the second.
+ */
+export async function fakeTransaction(this: unknown, arg: unknown): Promise<unknown> {
+  return typeof arg === 'function' ? arg(this) : Promise.all(arg as Promise<unknown>[]);
+}
+
 export function makeTestDeps(): AppDeps {
   const db = {
     $executeRaw: async () => 0,

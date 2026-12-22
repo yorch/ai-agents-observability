@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runSweepStaleHosts } from '../src/jobs/sweep-stale-hosts';
+import { fakeTransaction } from './helpers';
 
 function asDb(mock: ReturnType<typeof makeMockDb>): PrismaClient {
   return mock as unknown as PrismaClient;
@@ -28,7 +29,6 @@ interface StaleHostRow {
 function makeMockDb(staleHosts: StaleHostRow[] = []) {
   const jobRuns: MockJobRun[] = [];
   let jobRunIdCounter = 1n;
-  let lockAcquired = false;
   const warnCalls: Array<{ msg: string; data: Record<string, unknown> }> = [];
   const infoCalls: Array<{ msg: string; data: Record<string, unknown> }> = [];
 
@@ -46,16 +46,8 @@ function makeMockDb(staleHosts: StaleHostRow[] = []) {
     _warnCalls: warnCalls,
     $queryRaw: vi.fn(async (query: TemplateStringsArray, ..._values: unknown[]) => {
       const sql = query.join('?');
-      if (sql.includes('pg_try_advisory_lock')) {
-        if (!lockAcquired) {
-          lockAcquired = true;
-          return [{ pg_try_advisory_lock: true }];
-        }
-        return [{ pg_try_advisory_lock: false }];
-      }
-      if (sql.includes('pg_advisory_unlock')) {
-        lockAcquired = false;
-        return [{ pg_advisory_unlock: true }];
+      if (sql.includes('pg_try_advisory_xact_lock')) {
+        return [{ locked: true }];
       }
       // The stale-hosts query — return the mock rows.
       if (sql.includes('host_hash')) {
@@ -63,6 +55,7 @@ function makeMockDb(staleHosts: StaleHostRow[] = []) {
       }
       return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async (args: { data: Omit<MockJobRun, 'id'> }) => {
         const id = jobRunIdCounter++;
@@ -135,7 +128,7 @@ describe('runSweepStaleHosts', () => {
     // First call acquires the lock
     await runSweepStaleHosts(asDb(db), db._logger as unknown as Logger);
     // Patch to always refuse
-    db.$queryRaw = vi.fn(async () => [{ pg_try_advisory_lock: false }]);
+    db.$queryRaw = vi.fn(async () => [{ locked: false }]);
     const runsBefore = db._jobRuns.length;
 
     await runSweepStaleHosts(asDb(db), db._logger as unknown as Logger);
