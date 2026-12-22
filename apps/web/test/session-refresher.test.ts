@@ -4,6 +4,7 @@ import {
   REFRESH_INTERVAL_MS,
   REFRESH_PATH,
   refreshSession,
+  signOut,
 } from '../src/components/SessionRefresher';
 
 // The SessionRefresher is a side-effect-only client component. We test the
@@ -21,6 +22,58 @@ describe('SessionRefresher constants', () => {
 
   it('targets the refresh endpoint', () => {
     expect(REFRESH_PATH).toBe('/api/auth/refresh');
+  });
+});
+
+describe('signOut', () => {
+  const fetchMock = vi.fn();
+  let finishRefresh: (r: Response) => void = () => undefined;
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const holdRefresh = () =>
+    fetchMock.mockImplementation((url: string) =>
+      url === REFRESH_PATH
+        ? new Promise((resolve) => {
+            finishRefresh = resolve;
+          })
+        : Promise.resolve(new Response(null, { status: 204 })),
+    );
+
+  it('waits for a refresh in flight, whose response would sign the browser back in', async () => {
+    holdRefresh();
+    refreshSession();
+    const done = signOut();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    finishRefresh(new Response(null, { status: 204 }));
+    expect(await done).toBe(true);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/logout', { method: 'POST' });
+  });
+
+  it('does not wait forever for a refresh that hangs', async () => {
+    vi.useFakeTimers();
+    holdRefresh();
+    const refresh = refreshSession();
+    const done = signOut();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await done).toBe(true);
+    finishRefresh(new Response(null, { status: 204 }));
+    await refresh;
+  });
+
+  it('reports a refusal and a network failure', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    expect(await signOut()).toBe(false);
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await signOut()).toBe(false);
   });
 });
 
