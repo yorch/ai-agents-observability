@@ -109,7 +109,8 @@ Gates summary:
 | Surface | Gate | Effective roles |
 |---|---|---|
 | `/me/*` | `currentUser()` per page (proxy only checks cookie presence) | any authenticated, non-deactivated user |
-| `/me/grants*` | `requireGrantRequester()` | ORG_ADMIN, INVESTIGATOR |
+| `/me/grants`, `/me/grants/[id]` | `currentUser()` | any signed-in user, own rows only |
+| `/me/grants/new` | `requireGrantRequester()` | ORG_ADMIN, INVESTIGATOR |
 | `/team/[slug]/*` | `requireTeamLead(slug)` | active LEAD or MAINTAINER of that team, or ORG_ADMIN (any team) |
 | `/org/*` (aggregate) | `requireOrgViewer()` | ORG_ADMIN, VIEWER_AGGREGATE, INVESTIGATOR |
 | `/org/sessions/[id]`, `/org/sessions/[id]/transcript` | `currentUser()` + `resolveOrgSessionAccess` | ORG_ADMIN, or **any** user (even MEMBER) holding an active covering grant |

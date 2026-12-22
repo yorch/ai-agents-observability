@@ -36,6 +36,9 @@ the seed.
   by `toolOutcomeKnownSql`, and are null ("not reported") when nothing is known.
   `sessions.tool_call_count` and the `daily_*` aggregates count completed calls only.
   `test/tool-calls.db.test.ts` (`test:db`) checks the surfaces against each other.
+- **Own audit feed** (`listOwnAuditLog` in `src/me-read-queries.ts`): the one read behind
+  `/me/settings/audit` and `me_get_audit_log`. `memberProfile` in `src/team-queries.ts` is the one
+  place that decides what a lead may see of a member (hidden sessions hide their transcripts).
 - **Audit reads** (`src/audit-queries.ts`): `countDistinctToolCalls` counts distinct tool
   CALLS (by request id) an actor made in a window, from `audit_log` joined to
   `audit_log_context`. It backs the durable `org_search_transcripts` daily cap. These tables

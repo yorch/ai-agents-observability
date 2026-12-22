@@ -57,6 +57,7 @@ let world: World;
 
 const ctxOf = (over = {}) => ({
   displayName: 'Ada',
+  email: null,
   ownerLogin: 'ada',
   ownerUserId: IDS.owner,
   shareTranscriptsWithOrg: false,

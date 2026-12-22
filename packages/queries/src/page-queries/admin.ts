@@ -24,6 +24,11 @@ export async function listAccessGrants(): Promise<AccessGrant[]> {
   return [...pending, ...decided];
 }
 
+/** One grant by id. */
+export function getAccessGrant(id: string): Promise<AccessGrant | null> {
+  return getPrisma().accessGrant.findUnique({ where: { id } });
+}
+
 const PERSON = {
   deactivatedAt: true,
   displayName: true,
@@ -44,8 +49,8 @@ export type AccessGrantParties = {
 };
 
 /**
- * Who asks for access, whose data it is and which session, per grant id. For the
- * org-admin approval screen only: it answers whether a target exists.
+ * Who asks for access, whose data it is and which session, per grant id. It answers whether a
+ * target exists, so a requester may be shown the owner only once the grant was approved.
  */
 export async function describeAccessGrants(
   grants: AccessGrant[],

@@ -123,6 +123,7 @@ describe('individual-level tools and the admin bypass (F17)', () => {
     {
       canViewStats: true,
       displayName: INJECTION,
+      email: null,
       githubLogin: 'ada',
       role: 'MEMBER',
       sessionCount: 2,
@@ -132,6 +133,7 @@ describe('individual-level tools and the admin bypass (F17)', () => {
     {
       canViewStats: false,
       displayName: 'Hidden Person',
+      email: null,
       githubLogin: 'hidden',
       role: 'MEMBER',
       sessionCount: null,
@@ -226,6 +228,7 @@ describe('team_get_member', () => {
     canViewStats: true,
     canViewTranscripts: false,
     displayName: 'Ada',
+    email: null,
     githubLogin: 'ada',
     role: 'MEMBER',
     userId: IDS.owner,
@@ -299,6 +302,7 @@ describe('team_get_member', () => {
 describe('team_get_session', () => {
   const owner = {
     displayName: 'Ada',
+    email: null,
     ownerLogin: 'ada',
     ownerUserId: IDS.owner,
     shareTranscriptsWithOrg: false,
@@ -349,6 +353,7 @@ describe('team_get_session', () => {
       canViewStats: true,
       canViewTranscripts: false,
       displayName: 'Ada',
+      email: null,
       githubLogin: 'ada',
       role: 'MEMBER',
       userId: IDS.owner,
@@ -419,6 +424,7 @@ describe('team_get_member_session_transcript (lead_strict)', () => {
       canViewStats: true,
       canViewTranscripts: true,
       displayName: 'Ada',
+      email: null,
       githubLogin: 'ada',
       role: 'MEMBER',
       userId: IDS.owner,
@@ -483,6 +489,7 @@ describe('team_get_member_session_transcript (lead_strict)', () => {
       canViewStats: true,
       canViewTranscripts: false,
       displayName: 'Ada',
+      email: null,
       githubLogin: 'ada',
       role: 'MEMBER',
       userId: IDS.owner,

@@ -205,7 +205,7 @@ export async function* iterateSessions(
   }
 }
 
-function toSessionRow(s: SessionWithRepo): SessionRow {
+export function toSessionRow(s: SessionWithRepo): SessionRow {
   return {
     costUsd: Number(s.totalCostUsd),
     durationSeconds: s.endedAt
@@ -632,6 +632,7 @@ export async function getSessionSkills(
 
 export type SessionOrgContext = {
   displayName: string | null;
+  email: string | null;
   ownerLogin: string | null;
   ownerUserId: string;
   shareTranscriptsWithOrg: boolean;
@@ -655,6 +656,7 @@ export async function getSessionOrgContext(sessionId: string): Promise<SessionOr
       user: {
         select: {
           displayName: true,
+          email: true,
           githubLogin: true,
           visibilityPolicy: { select: { shareTranscriptsWithOrg: true } },
         },
@@ -668,6 +670,7 @@ export async function getSessionOrgContext(sessionId: string): Promise<SessionOr
   }
   return {
     displayName: s.user.displayName,
+    email: s.user.email,
     ownerLogin: s.user.githubLogin,
     ownerUserId: s.userId,
     // Conservative default: if no policy row exists, transcripts are NOT org-shared.

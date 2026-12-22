@@ -5,7 +5,7 @@ import {
   toolFailedSql,
   toolOutcomeKnownSql,
 } from '@ai-agents-observability/db';
-import { agentDisplayName } from '@ai-agents-observability/schemas';
+import { agentDisplayName, isUuid } from '@ai-agents-observability/schemas';
 import { getPrisma } from './db';
 import type {
   CategoryStatRow,
@@ -47,6 +47,7 @@ export type TeamModelMix = {
 export type RosterMember = {
   canViewStats: boolean;
   displayName: string | null;
+  email: string | null;
   githubLogin: string | null;
   role: string;
   sessionCount: number | null;
@@ -316,57 +317,61 @@ export type MemberProfile = {
   canViewStats: boolean;
   canViewTranscripts: boolean;
   displayName: string | null;
+  email: string | null;
   githubLogin: string | null;
   role: string;
   userId: string;
 };
+
+const MEMBER_INCLUDE = {
+  user: { include: { visibilityPolicy: true } },
+} satisfies Prisma.TeamMemberInclude;
+
+/**
+ * What a lead may see of a member. The one place the team half of a visibility policy is read for
+ * a single person: a member who hides their sessions from the team also hides the transcripts,
+ * whatever the transcript switch says.
+ */
+function memberProfile(
+  m: Prisma.TeamMemberGetPayload<{ include: typeof MEMBER_INCLUDE }>,
+): MemberProfile {
+  const canViewStats = m.user.visibilityPolicy?.shareMetadataWithTeam ?? true;
+  return {
+    canViewStats,
+    canViewTranscripts:
+      canViewStats && (m.user.visibilityPolicy?.shareTranscriptsWithTeam ?? false),
+    displayName: m.user.displayName,
+    email: m.user.email,
+    githubLogin: m.user.githubLogin,
+    role: m.roleInTeam as string,
+    userId: m.userId,
+  };
+}
 
 export async function getMemberForTeamByUserId(
   teamId: string,
   userId: string,
 ): Promise<MemberProfile | null> {
   const membership = await getPrisma().teamMember.findFirst({
-    include: { user: { include: { visibilityPolicy: true } } },
+    include: MEMBER_INCLUDE,
     where: { leftAt: null, teamId, userId },
   });
-  if (!membership) {
-    return null;
-  }
-  return {
-    canViewStats: membership.user.visibilityPolicy?.shareMetadataWithTeam ?? true,
-    canViewTranscripts: membership.user.visibilityPolicy?.shareTranscriptsWithTeam ?? false,
-    displayName: membership.user.displayName,
-    githubLogin: membership.user.githubLogin,
-    role: membership.roleInTeam as string,
-    userId: membership.userId,
-  };
+  return membership ? memberProfile(membership) : null;
 }
 
+/** A member by GitHub login or, for an account without one, by user id. */
 export async function getMemberForTeam(
   teamId: string,
-  githubLogin: string,
+  loginOrId: string,
 ): Promise<MemberProfile | null> {
   const membership = await getPrisma().teamMember.findFirst({
-    include: {
-      user: { include: { visibilityPolicy: true } },
-    },
-    where: {
-      leftAt: null,
-      teamId,
-      user: { githubLogin },
-    },
+    include: MEMBER_INCLUDE,
+    where: { leftAt: null, teamId, user: { githubLogin: loginOrId } },
   });
-  if (!membership) {
-    return null;
+  if (membership) {
+    return memberProfile(membership);
   }
-  return {
-    canViewStats: membership.user.visibilityPolicy?.shareMetadataWithTeam ?? true,
-    canViewTranscripts: membership.user.visibilityPolicy?.shareTranscriptsWithTeam ?? false,
-    displayName: membership.user.displayName,
-    githubLogin: membership.user.githubLogin,
-    role: membership.roleInTeam as string,
-    userId: membership.userId,
-  };
+  return isUuid(loginOrId) ? getMemberForTeamByUserId(teamId, loginOrId) : null;
 }
 
 export async function getTeamRoster(teamId: string, since: Date): Promise<RosterMember[]> {
@@ -389,6 +394,7 @@ export async function getTeamRoster(teamId: string, since: Date): Promise<Roster
     return {
       canViewStats,
       displayName: m.user.displayName,
+      email: m.user.email,
       githubLogin: m.user.githubLogin,
       role: m.roleInTeam as string,
       sessionCount: null,
@@ -555,7 +561,9 @@ export async function getTeamPrRollups(
 
 export type TeamSessionRow = SessionRow & {
   ownerDisplayName: string | null;
+  ownerEmail: string | null;
   ownerLogin: string | null;
+  ownerUserId: string;
 };
 
 export const TEAM_PAGE_SIZE = 50;
@@ -607,7 +615,7 @@ export async function listTeamSessions(
     prisma.session.findMany({
       include: {
         repo: { select: { githubName: true, githubOwner: true } },
-        user: { select: { displayName: true, githubLogin: true } },
+        user: { select: { displayName: true, email: true, githubLogin: true } },
       },
       orderBy: { startedAt: 'desc' },
       skip: (safePage - 1) * TEAM_PAGE_SIZE,
@@ -627,7 +635,9 @@ export async function listTeamSessions(
       frictionScore: s.frictionScore,
       jiraKey: s.jiraKey,
       ownerDisplayName: s.user.displayName,
+      ownerEmail: s.user.email,
       ownerLogin: s.user.githubLogin,
+      ownerUserId: s.userId,
       repoName: s.repo ? `${s.repo.githubOwner}/${s.repo.githubName}` : null,
       sessionId: s.sessionId,
       shapeLabel: s.shapeLabel,
@@ -645,7 +655,9 @@ export type ActiveTeamSessionRow = {
   costUsd: number;
   lastEventAt: Date;
   ownerDisplayName: string | null;
+  ownerEmail: string | null;
   ownerLogin: string | null;
+  ownerUserId: string;
   primaryModel: string | null;
   repoName: string | null;
   sessionId: string;
@@ -668,7 +680,7 @@ export async function listActiveTeamSessions(
   const rows = await prisma.session.findMany({
     include: {
       repo: { select: { githubName: true, githubOwner: true } },
-      user: { select: { displayName: true, githubLogin: true } },
+      user: { select: { displayName: true, email: true, githubLogin: true } },
     },
     orderBy: { lastEventAt: 'desc' },
     take: 50,
@@ -684,7 +696,9 @@ export async function listActiveTeamSessions(
     costUsd: Number(s.totalCostUsd),
     lastEventAt: s.lastEventAt,
     ownerDisplayName: s.user.displayName,
+    ownerEmail: s.user.email,
     ownerLogin: s.user.githubLogin,
+    ownerUserId: s.userId,
     primaryModel: s.primaryModel,
     repoName: s.repo ? `${s.repo.githubOwner}/${s.repo.githubName}` : null,
     sessionId: s.sessionId,
@@ -1155,7 +1169,7 @@ export async function getTeamSkillTopUsers(
   name: string,
   kind: 'skill' | 'slash',
   since: Date,
-): Promise<SkillTopUserRow[]> {
+): Promise<(SkillTopUserRow & { email: string | null; userId: string })[]> {
   if (visibleIds.length === 0) {
     return [];
   }
@@ -1163,14 +1177,18 @@ export async function getTeamSkillTopUsers(
   const rows = await getPrisma().$queryRaw<
     {
       display_name: string | null;
+      email: string | null;
       github_login: string | null;
       invocation_count: bigint;
       session_count: bigint;
+      user_id: string;
     }[]
   >(Prisma.sql`
     SELECT
       u.github_login,
       u.display_name,
+      u.email,
+      u.id::text                           AS user_id,
       COUNT(*)::bigint                     AS invocation_count,
       COUNT(DISTINCT e.session_id)::bigint AS session_count
     FROM ${skillInvocationsSql(Prisma.sql`
@@ -1180,15 +1198,17 @@ export async function getTeamSkillTopUsers(
       AND CASE WHEN skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END = ${kind}
     `)} e
     JOIN users u ON e.user_id = u.id
-    GROUP BY u.id, u.github_login, u.display_name
+    GROUP BY u.id, u.github_login, u.display_name, u.email
     ORDER BY invocation_count DESC
     LIMIT 20
   `);
   return rows.map((r) => ({
     displayName: r.display_name,
+    email: r.email,
     githubLogin: r.github_login,
     invocationCount: Number(r.invocation_count),
     sessionCount: Number(r.session_count),
+    userId: r.user_id,
   }));
 }
 

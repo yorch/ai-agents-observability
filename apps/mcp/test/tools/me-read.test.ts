@@ -168,9 +168,15 @@ vi.mock('@ai-agents-observability/queries/me-read-queries', async (importOrigina
             },
           ]
         : [],
-    listOwnAuditLog: async (userId: string, offset: number, limit: number) => {
+    listOwnAuditLog: async (
+      userId: string,
+      { limit, offset }: { limit: number; offset: number },
+    ) => {
       const rows = fx.audit.filter((a) => a.targetUserId === userId).map((a) => a.row);
-      return { hasMore: rows.length > offset + limit, rows: rows.slice(offset, offset + limit) };
+      const people = new Map([
+        [OTHER_ACTOR, { displayName: 'Carol', email: null, githubLogin: null }],
+      ]);
+      return { people, rows: rows.slice(offset, offset + limit), total: rows.length };
     },
     listOwnSessionScores: async (_userId: string, id: string) =>
       id === sid(1) ? [{ name: 'friction', value: 0.3 }] : [],
@@ -696,7 +702,7 @@ const OTHER_ACTOR = '33333333-3333-4333-8333-333333333333';
 function auditRow(n: number, over: Record<string, unknown> = {}) {
   return {
     action: 'VIEW_SESSION',
-    actorDisplayName: `Viewer ${n}`,
+    actor: { displayName: `Viewer ${n}`, email: null, githubLogin: null },
     actorUserId: OTHER_ACTOR,
     id: String(n),
     justification: null,
@@ -750,9 +756,28 @@ describe('me_get_audit_log', () => {
     fx.audit.push({ row: auditRow(99), targetUserId: USER_B });
   });
 
+  it('names an actor without a GitHub login, and resolves the people a row mentions', async () => {
+    const mention = (id: string) => ({
+      actor: { displayName: null, email: 'val@corp.example', githubLogin: null },
+      justification: `Approved access for user:${id}`,
+    });
+    fx.audit = [
+      { row: auditRow(1, mention(OTHER_ACTOR)), targetUserId: USER_A },
+      {
+        row: auditRow(2, mention('22222222-2222-4222-8222-2222222222ff')),
+        targetUserId: USER_A,
+      },
+    ];
+    const a = await setup(USER_A);
+    const res = await a.h.call(a.token, a.sessionId, 'me_get_audit_log', {});
+    expect(res.text).toContain('val@corp.example');
+    expect(res.text).toContain('Approved access for Carol');
+    expect(res.text).toContain('Approved access for a deleted account');
+  });
+
   it('returns system-written rows (no actor) with actor null, still scoped to the caller', async () => {
     fx.audit.push({
-      row: auditRow(6, { actorDisplayName: null, actorUserId: null, via: null }),
+      row: auditRow(6, { actor: null, actorUserId: null, via: null }),
       targetUserId: USER_A,
     });
     const a = await setup(USER_A);
