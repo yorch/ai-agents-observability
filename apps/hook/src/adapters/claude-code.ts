@@ -12,15 +12,7 @@ import {
   TurnGrouper,
   toolUseIdsMetadata,
 } from '../lib/claude-turns';
-import {
-  createBackupIfAbsent,
-  dirExists,
-  homeDir,
-  readJsonFile,
-  removeBackup,
-  stripOwnedEntries,
-  writeJsonFile,
-} from '../lib/config-wire';
+import { dirExists, homeDir, mergeOwnedHooks, removeOwnedHooks } from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
 import { log } from '../lib/log';
 import { agentStateDir } from '../lib/paths';
@@ -331,9 +323,6 @@ function detectClaudeCode(): boolean {
 function applyClaudeCode(bin: string): string | null {
   const settingsPath = CLAUDE_SETTINGS_PATH();
   try {
-    const existing = readJsonFile<Record<string, unknown>>(settingsPath) ?? {};
-    createBackupIfAbsent(settingsPath);
-
     // Build our hook entries (same shape as renderSnippet, but as an object).
     const ourHooks: Record<string, HookGroup[]> = {};
     for (const kind of HOOK_KINDS) {
@@ -342,17 +331,7 @@ function applyClaudeCode(bin: string): string | null {
       ];
     }
 
-    // Merge: for each event key, strip our old entries then append new ones.
-    const userHooks = (existing.hooks as Record<string, unknown[]>) ?? {};
-    const merged: Record<string, unknown[]> = {};
-    for (const [event, entries] of Object.entries(userHooks)) {
-      merged[event] = Array.isArray(entries) ? stripOwnedEntries(entries) : [];
-    }
-    for (const [event, entries] of Object.entries(ourHooks)) {
-      merged[event] = [...(merged[event] ?? []), ...entries];
-    }
-
-    writeJsonFile(settingsPath, { ...existing, hooks: merged });
+    mergeOwnedHooks(settingsPath, ourHooks);
     return `merged into ${settingsPath}`;
   } catch (err) {
     process.stderr.write(`Error wiring Claude Code: ${(err as Error).message}\n`);
@@ -363,32 +342,7 @@ function applyClaudeCode(bin: string): string | null {
 function removeClaudeCode(): RemoveOutcome {
   const settingsPath = CLAUDE_SETTINGS_PATH();
   try {
-    const existing = readJsonFile<Record<string, unknown>>(settingsPath);
-    if (!existing) {
-      return 'unchanged';
-    }
-    const hooks = (existing.hooks as Record<string, unknown[]>) ?? {};
-    const cleaned: Record<string, unknown[]> = {};
-    let hadAny = false;
-    for (const [event, entries] of Object.entries(hooks)) {
-      const stripped = Array.isArray(entries) ? stripOwnedEntries(entries) : entries;
-      if (Array.isArray(stripped)) {
-        if (JSON.stringify(stripped) !== JSON.stringify(entries)) {
-          hadAny = true;
-        }
-        if (stripped.length > 0) {
-          cleaned[event] = stripped;
-        }
-      } else {
-        cleaned[event] = stripped;
-      }
-    }
-    if (!hadAny) {
-      return 'unchanged';
-    }
-    writeJsonFile(settingsPath, { ...existing, hooks: cleaned });
-    removeBackup(settingsPath);
-    return 'removed';
+    return removeOwnedHooks(settingsPath) ? 'removed' : 'unchanged';
   } catch (err) {
     process.stderr.write(`Error removing Claude Code hooks: ${(err as Error).message}\n`);
     return 'failed';

@@ -101,12 +101,24 @@ Two things that look like details and are not:
   `notify` stands down when our binary is wired as a hook. That check must stay
   narrow: matching a bare `aiot` substring also matches the notify
   wrapper's own path in `config.toml`, which stands the default install down and
-  captures *nothing*.
+  captures *nothing*. So does matching any mention in `hooks.json`: Codex only runs a
+  matcher group's `hooks[]` handler with a string `command`, and the flat argv entries we
+  once wrote were never run while `notify` stood down for them. Install picks hooks only on
+  an explicit `[features] hooks = true`, because Codex skips hooks the user has not trusted.
 
 Directory-shaped history is no longer an asymmetry: a `transcriptTarget` that
 points at a **directory** is collated into one JSONL by the shipper
 (`lib/transcript-collate.ts`), out of the hot path. That rule is agent-neutral,
 and it closed opencode's P8-004 transcript gap in P12-009.
+
+## Installing into agent configs: never clobber what the user wrote
+
+Every adapter goes through `lib/config-wire.ts`: `mergeOwnedHooks` / `removeOwnedHooks` for
+a JSON config we share, `writeOwnedPlugin` / `removeOwnedPlugin` for a module we own whole,
+and `lib/codex-notify.ts` for Codex's TOML. Ownership is always the CONTENT (our invocation,
+or the marker line in a plugin), never a file name: uninstall once deleted any
+`telemetry.ts` it found. Where our entry cannot be added without replacing something of the
+user's (a second `notify`, a `hooks` of another shape), refuse and print what to do.
 
 ## Installing into agent configs: tests never touch the real HOME
 
@@ -179,7 +191,10 @@ not module import time, so daemon restarts and tests observe config changes.
 
 - **`hook <kind>` always exits 0.** A broken hook must never interrupt the host agent.
   `hook-entry.ts` swallows everything; errors go to the log file only. If you add a
-  code path here, it cannot throw past the top level.
+  code path here, it cannot throw past the top level. Copilot denies every tool call when
+  a hook fails, so the rule covers the whole command: `cli.ts` exits 0 for a `hook` that
+  crashed, and the Rust launcher does when the runtime is missing or cannot start. Every
+  other command prints why it failed and exits non-zero.
 - **The hot path stays tiny.** `hook-entry` writes one row to the local SQLite queue
   (WAL mode) and exits. No network, no redaction, no parsing beyond what the write
   needs — the flusher and shipper do that work out-of-process.
@@ -284,6 +299,14 @@ not module import time, so daemon restarts and tests observe config changes.
   transcript turns; claude-code, codex, gemini-cli) is re-read by the next hook and is delayed, not lost.
   So a contended tool event records its events and a contended Stop records nothing. (Residual: a Stop that
   fell back to the plain single Stop event, with the cursor registered but no new turns, is also uncounted.)
+  An event is also counted when stdin could not be used (over the 16 MB cap in `lib/stdin.ts`,
+  timed out, not JSON) or the queue could not be opened. An empty stdin is not.
+  **A damaged queue.db is moved aside, never deleted** (`lib/queue-recovery.ts`): the hook,
+  flusher, shipper and drain rename it to `queue.db.corrupt-<ms>`, count its events (a `+`
+  line, "at least", when they cannot be read), and carry the install mode over. Only
+  SQLITE_CORRUPT/SQLITE_NOTADB qualify, and only if the file is still the one that failed
+  (inode taken before the open), so two processes cannot move a fresh queue. `status` reports
+  the damage and changes nothing.
   **Reporting is the LAST thing a hook does and never happens on the tool path.** Only a hook whose events
   include a `DRAIN_TRIGGERS` type (Stop, SubagentStop, SessionEnd, SessionStart) reports, after the ship
   marker, the SessionEnd tail and the drainer spawn, and only while the 950 ms deadline has time left
@@ -433,8 +456,12 @@ Each one is here because the obvious version of it is wrong.
   at 5 min; a SessionEnd bypasses it, the 10 s burst dedupe it does not): the row retry time
   only holds back rows that already failed, and each Stop adds a new due row. A 2xx in drain
   mode makes every deferred row and marker due at once, so the recovered drainer delivers
-  the backlog in the same pass; a pass that was merely idle resets nothing. Only a real server response
-  counts toward `MAX_ATTEMPTS`. A drainer prunes 7-day-old rows only while it has a usable
+  the backlog in the same pass; a pass that was merely idle resets nothing. Only a response that
+  can blame the payload counts toward `MAX_ATTEMPTS` (`lib/ingest.ts`): a 4xx other than
+  401/404/405/429, or a 500 or timeout while `/health` answers. 502/503/504 are a proxy in
+  front of a dead ingest and cost nothing, like a refused connection. **A 2xx is "delivered"
+  only with ingest's JSON body**, and every request uses `redirect: 'manual'`: a login page's
+  200 used to delete the rows. A drainer prunes 7-day-old rows only while it has a usable
   token, like the resident flusher.
 - **Enrich once, but only once it worked.** `flushOnce` writes enrichment back to the queue
   row and marks it `enriched = 1` only when every GitHub lookup ANSWERED
@@ -486,7 +513,7 @@ complete list; if you add a difference, add a row.
 | Idle / no-token tick | a full-batch `drain(100)` read each tick | one `hasDue(false)` read; a tick with no token logs `flusher.no_token`, writes state and sleeps **without** touching the lease |
 | Enrichment | in memory, discarded | written back to the row before the POST (one extra UPDATE per fresh batch); the row is marked final only when every lookup answered |
 | Row retry time (`next_attempt_at`) | did not exist | **not honoured** by the flusher (`drain(n, false)`); only drainers read it |
-| Marker retry time | did not exist | written on 404/409/429/401/network holds and by `recordRetryableFailure` on 5xx / collate / read failures; **not honoured** by the shipper |
+| Marker retry time | did not exist | written on 404/405/409/429/401/502-504/network/not-ingest holds and by `recordRetryableFailure` on a payload-suspect 500 / collate / read failures; **not honoured** by the shipper |
 | Shipper sweep | tries every marker; stops only at a 401 | unchanged |
 | Marker bookkeeping | `body_hash` compared to detect a rewrite (wrong for multi-chunk) | `updated_at`, stamped by every hook write; progress and failure writes skip a marker the hook has rewritten |
 | Batch of only undecodable rows | counted as a send (reset the failure counters) | dropped; resets nothing, loop continues |

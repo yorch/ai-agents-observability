@@ -238,12 +238,7 @@ describe('codex adapter — native lifecycle hooks', () => {
       join(codexHome, 'hooks.json'),
       JSON.stringify({
         hooks: {
-          Stop: [
-            {
-              command: ['/bin/aiot', 'hook', 'stop', '--agent', 'codex'],
-              type: 'command',
-            },
-          ],
+          Stop: [{ hooks: [{ command: '/bin/aiot hook stop --agent codex', type: 'command' }] }],
         },
       }),
       'utf8',
@@ -522,8 +517,9 @@ describe('codex adapter — native lifecycle hooks', () => {
     const on = codexAdapter.installConfig();
     expect(on.settingsHint).toContain('hooks.json');
     const parsed = JSON.parse(on.renderSnippet(bin)) as {
-      hooks: Record<string, { command: string[]; type: string }[]>;
+      hooks: Record<string, unknown[]>;
     };
+    expect(on.settingsHint).toContain('/hooks');
     expect(Object.keys(parsed.hooks).sort()).toEqual([
       'PermissionRequest',
       'PostToolUse',
@@ -535,14 +531,25 @@ describe('codex adapter — native lifecycle hooks', () => {
       'SubagentStop',
       'UserPromptSubmit',
     ]);
-    // Exec form: a binary path with spaces must not be word-split.
-    expect(parsed.hooks.PreToolUse?.[0]?.command).toEqual([
-      bin,
-      'hook',
-      'pre-tool-use',
-      '--agent',
-      'codex',
+    // Codex's documented shape: event → matcher groups → handlers, `command` a string.
+    expect(parsed.hooks.PreToolUse).toEqual([
+      {
+        hooks: [{ command: `${bin} hook pre-tool-use --agent codex`, timeout: 5, type: 'command' }],
+      },
     ]);
+    // Codex allows a SessionEnd hook 3 s at most.
+    expect(parsed.hooks.SessionEnd).toEqual([
+      {
+        hooks: [{ command: `${bin} hook session-end --agent codex`, timeout: 3, type: 'command' }],
+      },
+    ]);
+    // It runs through a shell, so a path with spaces has to be quoted.
+    const spaced = JSON.parse(on.renderSnippet('/opt/my tools/aiot')) as {
+      hooks: { Stop: [{ hooks: [{ command: string }] }] };
+    };
+    expect(spaced.hooks.Stop[0].hooks[0].command).toBe(
+      "'/opt/my tools/aiot' hook stop --agent codex",
+    );
   });
 
   it('reads the feature flag TOML-aware: comments, tables and the deprecated alias', () => {
@@ -620,21 +627,29 @@ describe('codex adapter — native lifecycle hooks', () => {
   });
 
   it('detects our binary in hooks.json', () => {
+    enableHooks(); // the hooks snippet is only rendered with the feature on
+    writeFileSync(
+      join(codexHome, 'hooks.json'),
+      codexAdapter.installConfig().renderSnippet('/opt/my tools/aiot'),
+      'utf8',
+    );
+    resetCodexHooksCache();
+    expect(codexHooksWired()).toBe(true);
+  });
+
+  it('does not count the flat entries earlier versions wrote: Codex never runs them', () => {
+    // Codex reads `{command: [argv]}` as a matcher group with no handlers. Counting it
+    // as wired stood `notify` down in favour of hooks that captured nothing.
     writeFileSync(
       join(codexHome, 'hooks.json'),
       JSON.stringify({
         hooks: {
-          Stop: [
-            {
-              command: ['/opt/aiot', 'hook', 'stop', '--agent', 'codex'],
-              type: 'command',
-            },
-          ],
+          Stop: [{ command: ['/opt/aiot', 'hook', 'stop', '--agent', 'codex'], type: 'command' }],
         },
       }),
       'utf8',
     );
     resetCodexHooksCache();
-    expect(codexHooksWired()).toBe(true);
+    expect(codexHooksWired()).toBe(false);
   });
 });

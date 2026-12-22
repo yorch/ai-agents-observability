@@ -15,7 +15,7 @@ import { readMode, withLease } from '../lib/lease';
 import { liveSince } from '../lib/live-sessions';
 import { log } from '../lib/log';
 import { queuePath } from '../lib/paths';
-import { openQueueReader } from '../lib/queue-reader';
+import { openQueueReaderRecovering } from '../lib/queue-recovery';
 import { drainPass } from './drain';
 
 const BATCH_SIZE = 100;
@@ -156,7 +156,7 @@ export async function runImport(args: string[]): Promise<number> {
   if (rest.includes('--dry-run') || rest.includes('-h') || rest.includes('--help')) {
     return runImportUnlocked(args);
   }
-  const queue = openQueueReader(queuePath());
+  const queue = openQueueReaderRecovering(queuePath());
   try {
     const leased = await withLease(queue.db, 'import', (lease) => runImportUnlocked(args, lease), {
       waitMs: LEASE_WAIT_MS,

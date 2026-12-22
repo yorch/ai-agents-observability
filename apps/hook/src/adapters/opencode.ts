@@ -1,4 +1,4 @@
-import { type Dirent, existsSync, readdirSync, rmSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -13,11 +13,11 @@ import {
 import { fieldBytes } from '../lib/bytes';
 import { clientInfo } from '../lib/client-info';
 import {
-  createBackupIfAbsent,
   dirExists,
   homeDir,
-  removeBackup,
-  writeTextFile,
+  PLUGIN_FILE_NAME,
+  removeOwnedPlugin,
+  writeOwnedPlugin,
 } from '../lib/config-wire';
 import { isRecord, optionalNonNegativeInt } from '../lib/fields';
 import { userIdClaim } from '../lib/identity';
@@ -227,7 +227,7 @@ function mapPayload(kind: string, raw: Record<string, unknown>): ConformantEvent
  * spawned is ignored. No prompt or reply text is sent.
  */
 function renderSnippet(bin: string): string {
-  return `// ~/.config/opencode/plugin/telemetry.ts
+  return `// ~/.config/opencode/plugin/aiot-telemetry.ts
 import { spawn } from "node:child_process";
 import type { Plugin } from "@opencode-ai/plugin";
 
@@ -307,7 +307,9 @@ export const telemetry: Plugin = async ({ directory }) => {
 
 const OPENCODE_CONFIG_DIR = () => join(homeDir(), '.config', 'opencode');
 const OPENCODE_PLUGIN_DIR = () => join(OPENCODE_CONFIG_DIR(), 'plugin');
-const OPENCODE_PLUGIN_FILE = () => join(OPENCODE_PLUGIN_DIR(), 'telemetry.ts');
+const OPENCODE_PLUGIN_FILE = () => join(OPENCODE_PLUGIN_DIR(), PLUGIN_FILE_NAME);
+/** Where earlier versions wrote the plugin. */
+const OPENCODE_LEGACY_FILES = () => [join(OPENCODE_PLUGIN_DIR(), 'telemetry.ts')];
 
 function detectOpencode(): boolean {
   return dirExists(OPENCODE_CONFIG_DIR());
@@ -316,8 +318,7 @@ function detectOpencode(): boolean {
 function applyOpencode(bin: string): string | null {
   const pluginFile = OPENCODE_PLUGIN_FILE();
   try {
-    createBackupIfAbsent(pluginFile);
-    writeTextFile(pluginFile, renderSnippet(bin));
+    writeOwnedPlugin(pluginFile, renderSnippet(bin), OPENCODE_LEGACY_FILES());
     return `wrote ${pluginFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring opencode: ${(err as Error).message}\n`);
@@ -328,12 +329,7 @@ function applyOpencode(bin: string): string | null {
 function removeOpencode(): RemoveOutcome {
   const pluginFile = OPENCODE_PLUGIN_FILE();
   try {
-    const existed = existsSync(pluginFile);
-    if (existed) {
-      rmSync(pluginFile, { force: true });
-    }
-    removeBackup(pluginFile);
-    return existed ? 'removed' : 'unchanged';
+    return removeOwnedPlugin(pluginFile, OPENCODE_LEGACY_FILES()) ? 'removed' : 'unchanged';
   } catch (err) {
     process.stderr.write(`Error removing opencode plugin: ${(err as Error).message}\n`);
     return 'failed';
@@ -351,7 +347,7 @@ export const opencodeAdapter: HookAdapter = {
       hookKinds: Object.keys(OPENCODE_EVENT_TYPE),
       remove: removeOpencode,
       renderSnippet,
-      settingsHint: 'Add an opencode plugin (~/.config/opencode/plugin/telemetry.ts):',
+      settingsHint: 'Add an opencode plugin (~/.config/opencode/plugin/aiot-telemetry.ts):',
     };
   },
 

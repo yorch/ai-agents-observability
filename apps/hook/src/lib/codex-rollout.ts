@@ -1,4 +1,5 @@
 import { fieldBytes } from './bytes';
+import { isPlainRecord } from './fields';
 
 // Parser for OpenAI Codex CLI "rollout" session logs (P8-007). Codex's only
 // stable extension point is its `notify` program, which fires once per turn
@@ -42,10 +43,6 @@ export type RolloutParse = {
   cumulativeUsage: CodexUsage | null;
 };
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 function numOr0(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
@@ -88,10 +85,10 @@ export function codexExitStatus(output: unknown): number | null {
       return null;
     }
   }
-  if (!isRecord(output)) {
+  if (!isPlainRecord(output)) {
     return null;
   }
-  const code = isRecord(output.metadata) ? output.metadata.exit_code : output.exit_code;
+  const code = isPlainRecord(output.metadata) ? output.metadata.exit_code : output.exit_code;
   if (typeof code === 'number' && Number.isInteger(code)) {
     return code;
   }
@@ -101,7 +98,7 @@ export function codexExitStatus(output: unknown): number | null {
 // Unwrap a rollout line into { type, body }. Newer Codex wraps the real record in
 // a `{ type, payload }` envelope; older versions are flat. Tolerate both.
 function unwrap(rec: Record<string, unknown>): { type: string; body: Record<string, unknown> } {
-  if (isRecord(rec.payload)) {
+  if (isPlainRecord(rec.payload)) {
     return {
       body: rec.payload,
       type: (str(rec.payload.type) ?? str(rec.type) ?? '').toLowerCase(),
@@ -117,7 +114,7 @@ function unwrap(rec: Record<string, unknown>): { type: string; body: Record<stri
 // Returns token counts only; the model is owned by parseRolloutRecords (it lives
 // on different records than the usage block), so it's attached there once.
 function extractUsage(body: Record<string, unknown>): Omit<CodexUsage, 'model'> | null {
-  const info = isRecord(body.info) ? body.info : undefined;
+  const info = isPlainRecord(body.info) ? body.info : undefined;
   const candidates: unknown[] = [
     body,
     info?.total_token_usage,
@@ -126,7 +123,7 @@ function extractUsage(body: Record<string, unknown>): Omit<CodexUsage, 'model'> 
     body.total_token_usage,
   ];
   for (const c of candidates) {
-    if (!isRecord(c)) {
+    if (!isPlainRecord(c)) {
       continue;
     }
     const input = c.input_tokens ?? c.input;
@@ -150,7 +147,7 @@ export function parseRolloutRecords(records: unknown[]): RolloutParse {
   let cumulative: Omit<CodexUsage, 'model'> | null = null;
 
   for (const rec of records) {
-    if (!isRecord(rec)) {
+    if (!isPlainRecord(rec)) {
       continue;
     }
     const { type, body } = unwrap(rec);

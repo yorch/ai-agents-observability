@@ -16,6 +16,7 @@ import {
   toolUseIdsMetadata,
 } from './claude-turns';
 import { clientInfo } from './client-info';
+import { isPlainRecord } from './fields';
 import { userIdClaim } from './identity';
 import { claudeFailureExitStatus } from './payload';
 import type { ClaudeEntry, MessageContent } from './transcript-parser';
@@ -123,10 +124,6 @@ export function noteSkippedEntry(entry: ClaudeEntry, ctx: SynthCtx): void {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function buildImportToolInfo(
   name: string,
   input: unknown,
@@ -147,7 +144,7 @@ function buildImportToolInfo(
   }
 
   const subagentType =
-    isClaudeSubagentTool(name) && isRecord(input) && typeof input.subagent_type === 'string'
+    isClaudeSubagentTool(name) && isPlainRecord(input) && typeof input.subagent_type === 'string'
       ? input.subagent_type
       : null;
 
@@ -200,7 +197,7 @@ function exitStatusOf(block: { content?: unknown; is_error?: unknown }): number 
     return 0;
   }
   const first = Array.isArray(block.content) ? block.content[0] : null;
-  return claudeFailureExitStatus(isRecord(first) ? first.text : block.content);
+  return claudeFailureExitStatus(isPlainRecord(first) ? first.text : block.content);
 }
 
 /** A tool event's linkage, or an empty one when its issuing turn was never seen. */

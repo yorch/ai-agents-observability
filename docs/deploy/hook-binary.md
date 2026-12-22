@@ -43,10 +43,10 @@ The default prefix is `~/.local/bin` — a user-writable directory that avoids `
 2. **Detects platform** — `uname -s` + `uname -m` → one of `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`. Exits 1 on unsupported platforms.
 3. **Resolves version** — if no `--version`, queries the GitHub API for the latest release tag.
 4. **Downloads the binary** — prefers `gh release download` if `gh` is installed and authenticated, otherwise falls back to `curl`. Shows a progress bar for the 50–80 MB download.
-5. **Fetches checksums** — downloads `SHA256SUMS-hook` from the same release. A 404 (asset not published for older releases) warns and continues; any other HTTP error or network failure **aborts** — the binary is not installed without verification.
-6. **Verifies checksum** — uses `sha256sum` on Linux or `shasum -a 256` on macOS (strips CRLF from the checksums file first). Aborts on mismatch or if neither tool is available.
-7. **Detects upgrades** — if an existing binary is at the install path, runs `--version` (with a 5s timeout) and reports the old version.
-8. **Installs** — `mv` into the prefix, using `sudo` only if the prefix is not writable.
+5. **Fetches checksums** — downloads `SHA256SUMS-hook` from the same release. Any failure to get it, a 404 included, **aborts**: a binary is never installed without verification. There is no flag to skip this; every release publishes the file. For a release without it, download manually (Option B) if you accept an unverified binary.
+6. **Verifies checksum** — uses `sha256sum` on Linux or `shasum -a 256` on macOS (strips CRLF from the checksums file first). Aborts on a mismatch, on a missing entry for either binary, or if neither tool is available.
+7. **Detects upgrades** — reports an existing binary at the install path (without running it).
+8. **Installs** — copies each binary beside its destination and renames it into place (runtime first), so a hook that fires during an upgrade never meets a partial file. Uses `sudo` only if the prefix is not writable.
 9. **Quarantine notice** — on macOS, if the binary has the `com.apple.quarantine` xattr, prints the `xattr -d` command to remove it.
 
 ### Option B: Manual download

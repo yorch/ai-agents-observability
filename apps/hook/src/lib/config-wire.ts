@@ -21,6 +21,8 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { isPlainRecord } from './fields';
+
 /** Suffix appended to config files before aiot's first modification. */
 export const BACKUP_SUFFIX = '.aiot-backup';
 
@@ -298,13 +300,25 @@ const KNOWN_HOOK_KINDS: ReadonlySet<string> = new Set([
   'user-prompt-submit',
 ]);
 
+/** Quote `value` as ONE word for a POSIX shell. Plain paths stay readable. */
+export function shellQuote(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 /**
  * Split a shell-ish command string into tokens, honouring "double" and 'single'
- * quotes. Only used for hook shapes that put the whole invocation in one string
- * (Gemini CLI writes `"<bin>" hook <kind> --agent gemini-cli`).
+ * quotes, and the adjacent pieces {@link shellQuote} writes for a path that holds
+ * a quote (`'it'\''s'`). Only used for hook shapes that put the whole invocation in
+ * one string (Gemini CLI writes `"<bin>" hook <kind> --agent gemini-cli`; Codex the
+ * same with shellQuote).
  */
 function splitCommand(command: string): string[] {
-  return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? '');
+  return [...command.matchAll(/(?:"[^"]*"|'[^']*'|\\'|[^\s"'])+/g)].map((m) =>
+    m[0].replace(
+      /"([^"]*)"|'([^']*)'|\\(')/g,
+      (_, dq?: string, sq?: string, esc?: string) => dq ?? sq ?? esc ?? '',
+    ),
+  );
 }
 
 /**
@@ -391,10 +405,146 @@ function isOwnedHook(h: Record<string, unknown>, plainGroup: boolean): boolean {
   return isAiotInvocation(argv) || (plainGroup && isLegacyBunHook(h));
 }
 
+/** Hook entries keyed by the agent's event name, as one aiot install writes them. */
+export type HookEntries = Record<string, unknown[]>;
+
+/**
+ * Merge our entries into the `hooks` object of a JSON config the USER owns: strip
+ * what an earlier install left, append `ours`, keep everything else verbatim.
+ *
+ * A `hooks` (or `hooks.<event>`) that is not the shape the agent documents is
+ * refused, not replaced: it is the user's data, and every adapter used to turn it
+ * into `[]` without a word.
+ */
+export function mergeOwnedHooks(filePath: string, ours: HookEntries): void {
+  const existing = readJsonFile<unknown>(filePath) ?? {};
+  if (!isPlainRecord(existing)) {
+    throw new Error(`${filePath} is not a JSON object; not changed`);
+  }
+  const userHooks = existing.hooks ?? {};
+  if (!isPlainRecord(userHooks)) {
+    throw new Error(`"hooks" in ${filePath} is not an object; not changed`);
+  }
+  const merged: Record<string, unknown> = {};
+  for (const [event, entries] of Object.entries(userHooks)) {
+    merged[event] = Array.isArray(entries) ? stripOwnedEntries(entries) : entries;
+  }
+  for (const [event, entries] of Object.entries(ours)) {
+    const kept = merged[event] ?? [];
+    if (!Array.isArray(kept)) {
+      throw new Error(`"hooks.${event}" in ${filePath} is not an array; not changed`);
+    }
+    merged[event] = [...kept, ...entries];
+  }
+  createBackupIfAbsent(filePath);
+  writeJsonFile(filePath, { ...existing, hooks: merged });
+}
+
+/** Undo {@link mergeOwnedHooks}. Returns false when nothing of ours was there. */
+export function removeOwnedHooks(filePath: string): boolean {
+  const existing = readJsonFile<unknown>(filePath);
+  if (!isPlainRecord(existing) || !isPlainRecord(existing.hooks)) {
+    return false;
+  }
+  const cleaned: Record<string, unknown> = {};
+  let hadAny = false;
+  for (const [event, entries] of Object.entries(existing.hooks)) {
+    if (!Array.isArray(entries)) {
+      cleaned[event] = entries;
+      continue;
+    }
+    const stripped = stripOwnedEntries(entries);
+    hadAny ||= JSON.stringify(stripped) !== JSON.stringify(entries);
+    if (stripped.length > 0) {
+      cleaned[event] = stripped;
+    }
+  }
+  if (!hadAny) {
+    return false;
+  }
+  writeJsonFile(filePath, { ...existing, hooks: cleaned });
+  removeBackup(filePath);
+  return true;
+}
+
+// ── Whole-file plugins (opencode, Pi, omp) ────────────────────────────────────
+
+/**
+ * First line of every plugin module aiot writes. Ownership is this line, never the
+ * file's name: install once wrote a generic `telemetry.ts` and uninstall deleted
+ * whatever file had that name, a user's own plugin and its backup included.
+ */
+export const PLUGIN_MARKER =
+  '// Managed by aiot (`aiot install` rewrites this file, `aiot uninstall` deletes it).';
+
+/** The file name aiot uses in an agent's plugin directory. */
+export const PLUGIN_FILE_NAME = 'aiot-telemetry.ts';
+
+/**
+ * True when aiot wrote `text`: it carries {@link PLUGIN_MARKER}, or it is one of the
+ * unmarked modules earlier versions rendered (a `// ~/<path>` header line, and the
+ * one spawn call all of them share).
+ */
+function isOwnedPlugin(text: string): boolean {
+  return (
+    text.startsWith(PLUGIN_MARKER) ||
+    (/^\/\/ ~\/\S*telemetry\.ts\b/.test(text) && /'hook', kind, '--agent', '[\w-]+'\]/.test(text))
+  );
+}
+
+/**
+ * Remove a module an earlier version wrote under a generic name, putting back the
+ * user's own file when that install overwrote one. (A backup can also be a copy of
+ * our OWN older module, from the second install; that one is dropped.)
+ */
+function removeLegacyPlugin(filePath: string): boolean {
+  if (!existsSync(filePath) || !isOwnedPlugin(readFileSync(filePath, 'utf8'))) {
+    return false;
+  }
+  rmSync(filePath, { force: true });
+  const backup = `${filePath}${BACKUP_SUFFIX}`;
+  if (existsSync(backup)) {
+    if (isOwnedPlugin(readFileSync(backup, 'utf8'))) {
+      rmSync(backup, { force: true });
+    } else {
+      renameSync(backup, filePath);
+    }
+  }
+  return true;
+}
+
+/**
+ * Write our plugin module to `filePath`, then clear the `legacy` paths earlier
+ * versions used (two copies loaded side by side would report every event twice).
+ * Refuses to replace a file aiot did not write.
+ */
+export function writeOwnedPlugin(filePath: string, content: string, legacy: string[] = []): void {
+  if (existsSync(filePath) && !isOwnedPlugin(readFileSync(filePath, 'utf8'))) {
+    throw new Error(`${filePath} exists and was not written by aiot; not changed. Move it away`);
+  }
+  writeTextFile(filePath, `${PLUGIN_MARKER}\n${content}\n`);
+  for (const path of legacy) {
+    removeLegacyPlugin(path);
+  }
+}
+
+/** Delete our plugin module and any legacy copy. Files aiot did not write are left alone. */
+export function removeOwnedPlugin(filePath: string, legacy: string[] = []): boolean {
+  let removed = false;
+  if (existsSync(filePath) && isOwnedPlugin(readFileSync(filePath, 'utf8'))) {
+    rmSync(filePath, { force: true });
+    removed = true;
+  }
+  for (const path of legacy) {
+    removed = removeLegacyPlugin(path) || removed;
+  }
+  return removed;
+}
+
 /**
  * Strip aiot-owned hooks from a hooks array. Works for both the Claude Code /
  * Gemini CLI shape (entries with `hooks` arrays of `{ command, args, type }`)
- * and the Codex shape (entries that are `{ command: string[], type }`).
+ * and the flat Copilot / legacy Codex shape (`{ command: string[], type }`).
  *
  * Ownership is structural — see {@link isOwnedHook} — never a substring test:
  * `command.includes('aiot')` missed `bun hook` (so every re-install appended
@@ -446,7 +596,8 @@ function stripEntry(entry: unknown): unknown | null {
     return { ...e, hooks: filtered };
   }
 
-  // Codex / Copilot shape: { command: string[] }
+  // Copilot shape, and what aiot wrote for Codex before it used matcher groups:
+  // { command: string[] }
   if (Array.isArray(e.command)) {
     return isOwnedHook(e, true) ? null : entry;
   }

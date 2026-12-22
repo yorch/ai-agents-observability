@@ -1,12 +1,12 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  createBackupIfAbsent,
   dirExists,
   homeDir,
-  removeBackup,
-  writeTextFile,
+  PLUGIN_FILE_NAME,
+  removeOwnedPlugin,
+  writeOwnedPlugin,
 } from '../lib/config-wire';
 
 import type { HookAdapter, RemoveOutcome } from './index';
@@ -80,35 +80,49 @@ function renderSnippet(bin: string): string {
       `// "${bin} hook <kind> --agent omp" there instead. We ship the native module`,
       '// because it needs no third-party package to keep working.',
     ],
-    header: '// ~/.omp/agent/extensions/telemetry.ts   (or ~/.oh-omp/agent/extensions/)',
+    header: '// ~/.omp/agent/extensions/aiot-telemetry.ts   (or ~/.oh-omp/agent/extensions/)',
     paramName: 'omp',
   });
 }
 
 // ── Auto-wire: detect / apply / remove ────────────────────────────────────────
 
-/** The config root to wire: `~/.oh-omp` only for a machine that has just that one. */
+function ompHomes(): string[] {
+  return process.env.OMP_HOME
+    ? [process.env.OMP_HOME]
+    : OMP_HOME_CANDIDATES.map((name) => join(homeDir(), name));
+}
+
+/**
+ * The config root to wire: the one omp keeps sessions in, else the first that exists. A
+ * bare `~/.omp` proves nothing: earlier versions created it on a `~/.oh-omp` machine.
+ */
 function ompHome(): string {
-  if (process.env.OMP_HOME) {
-    return process.env.OMP_HOME;
-  }
-  const homes = OMP_HOME_CANDIDATES.map((name) => join(homeDir(), name));
-  return homes.find((home) => dirExists(home)) ?? join(homeDir(), '.omp');
+  const homes = ompHomes();
+  return (
+    homes.find((home) => dirExists(join(home, 'agent', 'sessions'))) ??
+    homes.find((home) => dirExists(home)) ??
+    (homes[0] as string)
+  );
 }
 
 function ompPluginFile(): string {
-  return join(ompHome(), 'agent', 'extensions', 'telemetry.ts');
+  return join(ompHome(), 'agent', 'extensions', PLUGIN_FILE_NAME);
 }
 
-/** Remove the module older versions wrote to `agent/hooks/`, where omp never loaded it. */
-function removeLegacyModule(): boolean {
-  const file = join(ompHome(), 'agent', 'hooks', 'telemetry.ts');
-  if (!existsSync(file) || !readFileSync(file, 'utf8').includes("'--agent', 'omp'")) {
-    return false; // not there, or not ours
-  }
-  rmSync(file, { force: true });
-  removeBackup(file);
-  return true;
+/**
+ * Where earlier versions wrote the module (`agent/hooks/`, where omp never loaded it,
+ * and always under `~/.omp`), plus the current places under the other config root.
+ */
+function ompLegacyFiles(): string[] {
+  return ompHomes()
+    .flatMap((home) =>
+      ['extensions', 'hooks'].flatMap((dir) => [
+        join(home, 'agent', dir, 'telemetry.ts'),
+        join(home, 'agent', dir, PLUGIN_FILE_NAME),
+      ]),
+    )
+    .filter((file) => file !== ompPluginFile());
 }
 
 function detectOmp(): boolean {
@@ -118,9 +132,7 @@ function detectOmp(): boolean {
 function applyOmp(bin: string): string | null {
   const pluginFile = ompPluginFile();
   try {
-    createBackupIfAbsent(pluginFile);
-    writeTextFile(pluginFile, renderSnippet(bin));
-    removeLegacyModule();
+    writeOwnedPlugin(pluginFile, renderSnippet(bin), ompLegacyFiles());
     return `wrote ${pluginFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring omp: ${(err as Error).message}\n`);
@@ -131,13 +143,7 @@ function applyOmp(bin: string): string | null {
 function removeOmp(): RemoveOutcome {
   const pluginFile = ompPluginFile();
   try {
-    const existed = existsSync(pluginFile);
-    if (existed) {
-      rmSync(pluginFile, { force: true });
-    }
-    removeBackup(pluginFile);
-    const legacy = removeLegacyModule();
-    return existed || legacy ? 'removed' : 'unchanged';
+    return removeOwnedPlugin(pluginFile, ompLegacyFiles()) ? 'removed' : 'unchanged';
   } catch (err) {
     process.stderr.write(`Error removing omp extension: ${(err as Error).message}\n`);
     return 'failed';
@@ -152,7 +158,7 @@ export const ompAdapter: HookAdapter = createPiFamilyAdapter({
     detect: detectOmp,
     remove: removeOmp,
     renderSnippet,
-    settingsHint: 'Add an OMP extension (~/.omp/agent/extensions/telemetry.ts):',
+    settingsHint: 'Add an OMP extension (~/.omp/agent/extensions/aiot-telemetry.ts):',
   },
   sessionRoots,
 });
