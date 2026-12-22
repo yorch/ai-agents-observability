@@ -78,7 +78,7 @@ export type SchedulerHandle = {
 
 // All job names accepted by the manual-trigger endpoint. sync-jira is included
 // so an operator can trigger a first sync right after configuring credentials —
-// it no-ops with a warning when Jira is not configured. backfill-redaction is
+// it fails with what to set when Jira is not configured. backfill-redaction is
 // included so an operator can drain the pre-column redaction_flags backlog
 // after deploy (one trigger drains the whole backlog — see backfill-redaction.ts).
 //

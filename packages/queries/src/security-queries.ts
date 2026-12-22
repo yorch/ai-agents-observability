@@ -1,4 +1,5 @@
 import { Prisma, toolCallsSql } from '@ai-agents-observability/db';
+import { PERSONAL_DATA_CLASSES, SECRET_CLASSES } from '@ai-agents-observability/redaction';
 
 import { getPrisma } from './db';
 import { groupIsShown, type Held, holdBack } from './small-groups';
@@ -193,14 +194,21 @@ export type RedactionClassRow = {
 };
 
 export type RedactionSummary = {
+  /** Secrets only: personal data is counted apart. */
   classes: Held<RedactionClassRow>;
+  /** Null: hidden, as below. */
+  sessionsWithPersonalData: number | null;
   /** Null: hidden, because they are one or two developers' sessions. */
   sessionsWithSecrets: number | null;
   totalSessionsWithTranscript: number;
 };
 
-// Secret-exposure signal: sessions whose shipped transcript matched a redaction
-// class (e.g. an AWS key, a GitHub PAT), grouped by class. Visibility-scoped to
+const hasClassOf = (classes: string[]) => Prisma.sql`s.redaction_flags && ${classes}::text[]`;
+
+// Secret-exposure signal: sessions whose shipped transcript matched a secret
+// class (e.g. an AWS key, a GitHub PAT), grouped by class. Sessions with personal data
+// (email addresses) are most of them and say nothing about secrets, so they are one
+// separate number. Visibility-scoped to
 // org-metadata sharers. Transcripts stored by an older version need one run of the
 // backfill-redaction job before they count here.
 export async function getRedactionExposure(
@@ -208,6 +216,8 @@ export async function getRedactionExposure(
   canViewIndividuals: boolean,
 ): Promise<RedactionSummary> {
   const prisma = getPrisma();
+  const hasSecret = hasClassOf(SECRET_CLASSES);
+  const hasPersonal = hasClassOf(PERSONAL_DATA_CLASSES);
   const [classRows, totals] = await Promise.all([
     prisma.$queryRaw<
       { redaction_class: string; session_count: bigint; user_ids: string[] }[]
@@ -219,16 +229,25 @@ export async function getRedactionExposure(
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
       CROSS JOIN LATERAL unnest(s.redaction_flags) AS flag
       WHERE s.started_at >= ${since}
+        AND flag = ANY(${SECRET_CLASSES}::text[])
         AND COALESCE(vp.share_metadata_with_org, true) = true
       GROUP BY flag
       ORDER BY session_count DESC
     `),
     prisma.$queryRaw<
-      { secret_users: bigint; sessions_with_secrets: bigint; total_with_transcript: bigint }[]
+      {
+        personal_users: bigint;
+        secret_users: bigint;
+        sessions_with_personal: bigint;
+        sessions_with_secrets: bigint;
+        total_with_transcript: bigint;
+      }[]
     >(Prisma.sql`
       SELECT
-        COUNT(*) FILTER (WHERE array_length(s.redaction_flags, 1) > 0)   AS sessions_with_secrets,
-        COUNT(DISTINCT s.user_id) FILTER (WHERE array_length(s.redaction_flags, 1) > 0) AS secret_users,
+        COUNT(*) FILTER (WHERE ${hasSecret})                             AS sessions_with_secrets,
+        COUNT(DISTINCT s.user_id) FILTER (WHERE ${hasSecret})            AS secret_users,
+        COUNT(*) FILTER (WHERE ${hasPersonal})                           AS sessions_with_personal,
+        COUNT(DISTINCT s.user_id) FILTER (WHERE ${hasPersonal})          AS personal_users,
         COUNT(*) FILTER (WHERE s.transcript_s3_key IS NOT NULL)          AS total_with_transcript
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
@@ -238,6 +257,7 @@ export async function getRedactionExposure(
     `),
   ]);
   const secretUsers = Number(totals[0]?.secret_users ?? 0);
+  const personalUsers = Number(totals[0]?.personal_users ?? 0);
   return {
     classes: holdBack(
       classRows,
@@ -245,6 +265,9 @@ export async function getRedactionExposure(
       (r) => ({ redactionClass: r.redaction_class, sessionCount: Number(r.session_count) }),
       { name: (r) => r.redaction_class },
     ),
+    sessionsWithPersonalData: groupIsShown(personalUsers, canViewIndividuals)
+      ? Number(totals[0]?.sessions_with_personal ?? 0)
+      : null,
     sessionsWithSecrets: groupIsShown(secretUsers, canViewIndividuals)
       ? Number(totals[0]?.sessions_with_secrets ?? 0)
       : null,
@@ -260,7 +283,7 @@ export type RecentSecretExposureRow = {
   startedAt: Date;
 };
 
-// Recent sessions whose shipped transcript matched a redaction class — the
+// Recent sessions whose shipped transcript matched a secret class — the
 // detail rows behind the "Secret exposure by class" aggregate. Visibility-scoped
 // like the other security queries; ordered most-recent first.
 export async function getRecentSecretExposures(
@@ -293,7 +316,7 @@ export async function getRecentSecretExposures(
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
     LEFT JOIN repos r ON r.id = s.repo_id
     WHERE s.started_at >= ${since}
-      AND array_length(s.redaction_flags, 1) > 0
+      AND ${hasClassOf(SECRET_CLASSES)}
       AND COALESCE(vp.share_metadata_with_org, true) = true
     ORDER BY s.started_at DESC
     LIMIT ${limit}
@@ -302,7 +325,9 @@ export async function getRecentSecretExposures(
     agentType: r.agent_type,
     // Prisma's pg adapter usually deserializes text[] into string[], but
     // defend against a raw Postgres array literal ("{a,b}") slipping through.
-    redactionClasses: Array.isArray(r.redaction_classes) ? r.redaction_classes : [],
+    redactionClasses: Array.isArray(r.redaction_classes)
+      ? r.redaction_classes.filter((c) => SECRET_CLASSES.includes(c))
+      : [],
     repoName: r.repo_name,
     sessionId: r.session_id,
     startedAt: r.started_at,

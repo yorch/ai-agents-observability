@@ -300,7 +300,7 @@ CREATE TABLE sessions (
   transcript_bytes        BIGINT,
   transcript_uploaded_at  TIMESTAMPTZ,
   transcript_redacted     BOOLEAN NOT NULL DEFAULT false,
-  redaction_flags         TEXT[] NOT NULL DEFAULT '{}',  -- redaction classes detected at ship time (populated by the ingest pipeline; historical rows backfilled by the operator-triggered backfill-redaction job); drives /org/security secret-exposure-by-class
+  redaction_flags         TEXT[] NOT NULL DEFAULT '{}',  -- redaction classes detected at ship time (populated by the ingest pipeline; historical rows backfilled by the operator-triggered backfill-redaction job); drives /org/security secret-exposure-by-class; `email` is personal data and is counted apart
 
   -- Effectiveness signals (computed by ingest scheduler; see §10.2)
   shape_label             TEXT,         -- 'exploratory'|'implementation'|'debugging'|'planning'
@@ -769,7 +769,7 @@ Every failure mode of the read — missing, truncated, locked or malformed trans
 | `compute-subject-scores` | configurable, default 06:00 UTC | Skill and MCP-server effectiveness (P13-004) — invocation volume against downstream friction, tool-error rate, and PR outcome, written as `scores` rows keyed on `SKILL` / `MCP_SERVER` subjects |
 | `judge-sessions` | configurable, **disabled by default** | Opt-in LLM-as-judge over consented transcripts (P13-009). Sampled and batched; gated by two independent guards (the owner's `allow_judge_analysis` consent **and** an own-sessions-only code constant), audit-logged before every read, rationales stored by reference. Enabling it is an operator decision taken in `/admin/jobs`, not a consequence of deploying |
 | `backfill-session-ends` | operator-triggered via `/admin/jobs` | Moves `sessions.ended_at` to the last `Stop`/`SessionEnd` for sessions stored while ingest kept the first one |
-| `backfill-redaction` | operator-triggered via `/admin/jobs` | Backfills `sessions.redaction_flags` for transcripts archived before the column existed, by scanning stored (already-redacted) transcript text for `[REDACTED:<class>]` markers; drains the whole backlog in one run via a keyset walk (memory-bounded per page) |
+| `backfill-redaction` | operator-triggered via `/admin/jobs` | Sets `sessions.redaction_flags` for transcripts archived before the column existed, or flagged wrongly by an older version, to what an upload would record today, by scanning stored (already-redacted) transcript text for `[REDACTED:<class>]` markers; drains the whole backlog in one run via a keyset walk (memory-bounded per page) |
 | `reprice-events` / `reprice-events-apply` | operator-triggered via `/admin/jobs` | Recomputes historical `events.cost_usd` from the stored token counts against the **current** price tables, then the `sessions` / `pr_rollups` totals and the two cost continuous aggregates that derive from it. Two names, one job: the bare name only reports what would change, `-apply` writes. Repricing is all-or-nothing — a windowed run would leave sessions straddling the boundary summed from a mix of old and new rates |
 | `repair-claude-usage` / `repair-claude-usage-apply` | operator-triggered via `/admin/jobs` | Corrects Claude Code sessions stored while the hook billed every transcript line instead of every API message, from the archived transcript. The bare name reports, `-apply` writes: [runbook](docs/runbooks/repair-claude-usage.md) |
 

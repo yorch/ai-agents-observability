@@ -170,7 +170,8 @@ export const AUTONOMY_SURGE_MIN_SESSIONS = 20;
 export const AUTONOMY_SURGE_WARN = 0.5;
 export const AUTONOMY_SURGE_CRITICAL = 0.75;
 
-// Secret exposure: count of sessions with redaction_flags in the recent window.
+// Secret exposure: count of sessions with a secret class (SECRET_CLASSES in
+// packages/redaction, so not email addresses) in the recent window.
 // Fires when the count exceeds the threshold (overridable per-rule via
 // params.threshold). Like unknown_model_surge, this is a count-based rule —
 // a sudden spike in sessions shipping secrets is a security signal worth
