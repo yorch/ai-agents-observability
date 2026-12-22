@@ -100,10 +100,10 @@ services:
       # and this is already where the service's network policy lives — the route
       # allowlist directly above.
       #
-      # Rate limiting is SAFE for this endpoint specifically: Traefik answers
-      # over-limit requests with 429, GitHub retries non-2xx, so a throttled
-      # delivery is deferred rather than lost. That is not true of most limits,
-      # and it is why the ceiling can be set with some confidence.
+      # A throttled delivery is LOST unless someone redelivers it: Traefik answers
+      # 429 and GitHub does not retry on its own. So the ceiling is for abuse only
+      # and must stay well above real traffic. A 429 shows as failed in the App's
+      # Recent Deliveries, where it can be redelivered for 3 days.
       #
       # Defaults are far above any real webhook volume (50/s sustained, 100
       # burst) and far below what a CPU-exhaustion attempt needs. Override per

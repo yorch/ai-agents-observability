@@ -10,6 +10,15 @@ const config = { jira_project_keys: [] } as unknown as Config;
 
 type ReviewPayload = EmitterWebhookEvent<'pull_request_review'>['payload'];
 
+const REPO_ROW = {
+  defaultBranch: 'main',
+  firstSeenAt: new Date(0),
+  githubId: 123n,
+  githubName: 'widget',
+  githubOwner: 'acme',
+  id: 'repo-id',
+};
+
 function makeDb({ prTracked = true } = {}) {
   return {
     jiraIssue: {
@@ -20,14 +29,12 @@ function makeDb({ prTracked = true } = {}) {
       upsert: vi.fn().mockResolvedValue({}),
     },
     pullRequest: {
+      create: vi.fn().mockResolvedValue({}),
       findUnique: vi.fn().mockResolvedValue(prTracked ? { prNumber: 7 } : null),
       update: vi.fn().mockResolvedValue({}),
-      upsert: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
-    repo: {
-      findFirst: vi.fn().mockResolvedValue({ id: 'repo-id' }),
-      upsert: vi.fn().mockResolvedValue({ id: 'repo-id' }),
-    },
+    repo: { findMany: vi.fn().mockResolvedValue([REPO_ROW]) },
     user: { findUnique: vi.fn().mockResolvedValue(null) },
   };
 }
@@ -90,7 +97,8 @@ describe('handlePullRequestReview', () => {
 
     await handlePullRequestReview(payload('submitted'), db as never, config, logger);
 
-    expect(db.pullRequest.upsert).not.toHaveBeenCalled();
+    expect(db.pullRequest.updateMany).not.toHaveBeenCalled();
+    expect(db.pullRequest.create).not.toHaveBeenCalled();
   });
 
   it('creates the PR from the payload when it is not tracked yet', async () => {
@@ -98,9 +106,9 @@ describe('handlePullRequestReview', () => {
 
     await handlePullRequestReview(payload('submitted'), db as never, config, logger);
 
-    expect(db.pullRequest.upsert).toHaveBeenCalledWith(
+    expect(db.pullRequest.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ prNumber: 7, state: 'OPEN' }),
+        data: expect.objectContaining({ prNumber: 7, state: 'OPEN' }),
       }),
     );
     expect(db.pRReview.upsert).toHaveBeenCalled();

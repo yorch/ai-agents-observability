@@ -594,7 +594,7 @@ CREATE TABLE pr_rollups (
   total_tool_errors        INT,
   total_permission_denies  INT,
   cost_per_loc             NUMERIC(12,6),
-  check_failures_count     INT,           -- CI check failures at merge time (P5-005)
+  check_failures_count     INT,           -- failing pr_check_runs rows (P5-005)
   computed_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (repo_id, pr_number)
 );
@@ -802,9 +802,10 @@ GitHub does several jobs in this design.
 
 ### 7.2 As Work-Unit Source (GitHub App, separate from OAuth App)
 
-- Webhook receiver for `pull_request` events: `opened`, `synchronize`, `closed` (with `merged=true`)
-- On open/synchronize: upsert the PR and link sessions by branch name (open-PR dashboards see links before merge)
-- On merge: finalize PR rollup, compute final cost, link contributing sessions (by branch name and by commit SHA), snapshot lines changed
+- Webhook receiver for `pull_request` events: `opened`, `synchronize`, `reopened`, `closed` (with `merged=true`), plus draft, title, base, label and reviewer changes. A late delivery never undoes a merge
+- Repos are identified by GitHub's repository id, so a rename or transfer keeps its history; names are compared ignoring case
+- On open/synchronize: upsert the PR and link sessions by branch name, except for forks and the default branch (open-PR dashboards see links before merge)
+- On merge: finalize PR rollup, compute final cost, link contributing sessions (by branch name and by commit SHA), snapshot lines changed. A rollup whose sessions or check runs change afterwards is recomputed (every 15 minutes for PRs merged in the last 30 days, all PRs when `apps/github-app` starts)
 - Webhook for `pull_request_review`: per-review rows in `pr_reviews`; `review_count` maintained from submitted reviews
 - Webhook for `check_run`: per-run outcomes in `pr_check_runs`; the P5-005 failure counter is derived from those rows (idempotent under redeliveries)
 - Webhook for `push` on default branch: commit→sessions correlation via author + timestamp window (grace configurable via `COMMIT_LINK_GRACE_HOURS`, default 24h) into `session_commit_links`
@@ -1151,7 +1152,7 @@ Resist the urge to build all of it. The MVP that proves value:
 ### 12.2 Phase 2 — PR Loop
 
 8. GitHub App for webhooks + PR enrichment
-9. PR rollup compute on session end + PR merge
+9. PR rollup compute on PR merge, refreshed while its sessions go on
 10. PR bot — post merge summary comments (opt-in via `.aiot.yml`)
 11. Self-service PR list with cost-per-PR for the dev's own PRs
 

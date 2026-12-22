@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { backfillPRLinks } from './backfill-pr-links';
+import { backfillPRLinks, matchableHeadBranch } from './backfill-pr-links';
 
 type BackfillDb = Parameters<typeof backfillPRLinks>[0];
 
@@ -106,5 +106,33 @@ describe('backfillPRLinks', () => {
         }),
       }),
     );
+  });
+});
+
+describe('matchableHeadBranch', () => {
+  const repo = { default_branch: 'main', id: 1 };
+
+  it('returns the branch of a PR opened from the same repository', () => {
+    expect(matchableHeadBranch({ ref: 'feat/x', repo: { id: 1 } }, repo)).toBe('feat/x');
+  });
+
+  it('returns null for a fork, a deleted fork and the default branch', () => {
+    expect(matchableHeadBranch({ ref: 'feat/x', repo: { id: 2 } }, repo)).toBeNull();
+    expect(matchableHeadBranch({ ref: 'feat/x', repo: null }, repo)).toBeNull();
+    expect(matchableHeadBranch({ ref: 'main', repo: { id: 1 } }, repo)).toBeNull();
+  });
+
+  it('falls back to commit SHAs only, or to nothing, without a branch', async () => {
+    const db = makeDb(['s1']);
+    await backfillPRLinks(db, 'repo-id', 42, null, null, { commitShas: ['abc'] });
+    expect(db.session.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ OR: [{ gitCommit: { in: ['abc'] } }] }),
+      }),
+    );
+
+    const none = makeDb(['s1']);
+    expect(await backfillPRLinks(none, 'repo-id', 42, null, null)).toBe(0);
+    expect(none.session.findMany).not.toHaveBeenCalled();
   });
 });

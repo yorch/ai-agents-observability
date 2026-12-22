@@ -9,12 +9,15 @@ import { type CheckRunPayload, handleCheckRun } from '../handlers/check-run';
 import { handlePullRequest } from '../handlers/pull-request';
 import { handlePullRequestReview } from '../handlers/pull-request-review';
 import { handlePush, type PushPayload } from '../handlers/push';
+import { STALE_AFTER_MS } from '../jobs/sweep-stale-deliveries';
 import { recordFailed, recordProcessed, recordReceived } from '../lib/metrics';
+import { resolveRepo } from '../lib/resolve-repo';
 import {
   CheckRunPayloadSchema,
   PullRequestPayloadSchema,
   PullRequestReviewPayloadSchema,
   PushPayloadSchema,
+  RepositoryPayloadSchema,
 } from '../lib/webhook-payloads';
 import type { AppDb, AppEnv } from '../types';
 
@@ -31,6 +34,26 @@ import type { AppDb, AppEnv } from '../types';
  * unauthenticated one had neither that nor a rate limit.
  */
 const MAX_BODY_BYTES = 25 * 1_048_576; // 25 MB
+
+/**
+ * Take over a delivery that failed or was abandoned mid-way. The update is
+ * conditional and resets what it matched on, so of several simultaneous
+ * redeliveries only one gets it.
+ */
+async function claimForReprocessing(db: AppDb, deliveryId: string): Promise<boolean> {
+  const now = new Date();
+  const { count } = await db.webhookDelivery.updateMany({
+    data: { errorText: null, processedAt: null, receivedAt: now, status: 'received' },
+    where: {
+      deliveryId,
+      OR: [
+        { status: 'error' },
+        { receivedAt: { lt: new Date(now.getTime() - STALE_AFTER_MS) }, status: 'received' },
+      ],
+    },
+  });
+  return count > 0;
+}
 
 export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
@@ -60,7 +83,8 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
 
       const body = await c.req.text();
 
-      const valid = await webhooks.verify(body, sig);
+      // `verify` throws on an empty body, and GitHub never signs one.
+      const valid = body !== '' && (await webhooks.verify(body, sig));
       if (!valid) {
         return c.json({ error: 'Invalid signature' }, 401);
       }
@@ -77,22 +101,31 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
       recordReceived(event);
 
       // Idempotency + durable record. Persist the delivery keyed by the unique
-      // X-GitHub-Delivery id BEFORE acking. A unique-constraint violation means
-      // we've already seen this delivery — short-circuit as a duplicate.
+      // X-GitHub-Delivery id BEFORE acking.
       //
-      // DELIVERY IS AT-MOST-ONCE, DELIBERATELY. We ack 202 before processing, and
-      // GitHub only retries non-2xx, so it will never redeliver — that is the
-      // point: a handler failure must not make GitHub resend and post a duplicate
-      // PR comment. The cost is that a process death between this row and handler
-      // completion loses the event outright, and the row is the only trace.
+      // GitHub never redelivers by itself, whatever we answer; a person (or a
+      // script) can ask for it for 3 days, and the redelivery carries the SAME id.
+      // The 202 goes out before processing because GitHub gives up after 10
+      // seconds, not to prevent a resend. So a process death or a failed handler
+      // loses the event until somebody redelivers it, and this row decides what
+      // that redelivery does:
       //
-      // This row is therefore a RECORD, not a recovery mechanism. Nothing
-      // reprocesses it. `jobs/sweep-stale-deliveries.ts` exists so that loss is at
-      // least visible rather than silent; read its header before assuming a
-      // `received` row will be retried.
+      //   processed           → duplicate, not run again
+      //   received, recent    → another request is on it, duplicate
+      //   error, or abandoned → claimed and run again
+      //
+      // Running a delivery again is safe: the handlers upsert, a payload older
+      // than the row is ignored (lib/pr-upsert.ts), rollups are recomputed from
+      // their inputs, and the PR comment is skipped if its marker is present.
       // (If the header is absent — never true for real GitHub — fall back to a
       // random id so a missing header can't collide and block processing.)
       const deliveryId = id === 'unknown' ? `unknown-${crypto.randomUUID()}` : id;
+      // We cannot record the delivery, so do not ack it: the 503 shows as failed in
+      // GitHub's delivery log, where it can be redelivered.
+      const storageUnavailable = (err: unknown) => {
+        logger.error({ delivery: deliveryId, err, event }, 'webhook.persist.error');
+        return c.json({ error: 'Storage unavailable, redeliver later' }, 503);
+      };
       try {
         await db.webhookDelivery.create({
           data: {
@@ -104,17 +137,20 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
           },
         });
       } catch (err) {
-        if (isUniqueViolation(err)) {
+        if (!isUniqueViolation(err)) {
+          return storageUnavailable(err);
+        }
+        let claimed: boolean;
+        try {
+          claimed = await claimForReprocessing(db, deliveryId);
+        } catch (claimErr) {
+          return storageUnavailable(claimErr);
+        }
+        if (!claimed) {
           logger.info({ delivery: deliveryId, event }, 'webhook.duplicate');
           return c.json({ accepted: true, delivery: id, duplicate: true }, 202);
         }
-        // DB unavailable (non-unique error): we cannot record the delivery, so we
-        // cannot guarantee exactly-once processing. Do NOT process+ack — return 503
-        // so GitHub redelivers later; when the DB recovers, the redelivery creates
-        // the row and processes exactly once. Processing here would risk duplicate
-        // side effects (e.g. a second PR comment) with no dedup record.
-        logger.error({ delivery: deliveryId, err, event }, 'webhook.persist.error');
-        return c.json({ error: 'Storage unavailable, retry later' }, 503);
+        logger.info({ delivery: deliveryId, event }, 'webhook.reprocessing');
       }
 
       const start = Date.now();
@@ -182,6 +218,14 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
             const p = parsed(PushPayloadSchema);
             if (p) {
               await handlePush(p as PushPayload, db, config, logger);
+            }
+          }
+
+          // Rename or transfer: update the name now, not at the next PR event.
+          if (event === 'repository') {
+            const p = parsed(RepositoryPayloadSchema);
+            if (p && (p.action === 'renamed' || p.action === 'transferred')) {
+              await resolveRepo(db, p.repository, { create: false });
             }
           }
           recordProcessed(`${event}.${action}`, Date.now() - start);

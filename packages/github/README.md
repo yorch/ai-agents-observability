@@ -5,11 +5,11 @@ Host-agnostic Octokit wrappers for github.com and GitHub Enterprise Server (GHES
 ## Usage
 
 ```typescript
-import { createGitHubClient, getCurrentUser, getPRDetails } from '@ai-agents-observability/github';
+import { createGitHubClient, getCurrentUser, getRepo } from '@ai-agents-observability/github';
 
 const client = createGitHubClient({ token, host: 'https://github.example.com' });
 const user = await getCurrentUser(client);
-const pr = await getPRDetails(client, 'owner', 'repo', 42);
+const repo = await getRepo(client, 'owner', 'repo');
 ```
 
 ## GHES compatibility notes

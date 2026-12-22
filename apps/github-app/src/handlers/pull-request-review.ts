@@ -3,7 +3,8 @@ import { parseRepoFullName } from '@ai-agents-observability/github';
 import type { EmitterWebhookEvent } from '@octokit/webhooks';
 import type { Logger } from 'pino';
 import type { Config } from '../config';
-import { upsertPullRequest } from '../lib/pr-upsert';
+import { prState, upsertPullRequest } from '../lib/pr-upsert';
+import { resolveRepo } from '../lib/resolve-repo';
 import type { AppDb } from '../types';
 
 type PullRequestReviewEvent = EmitterWebhookEvent<'pull_request_review'>['payload'];
@@ -29,16 +30,12 @@ export async function handlePullRequestReview(
     return;
   }
 
-  const parsed = parseRepoFullName(repo.full_name);
-  if (!parsed) {
+  if (!parseRepoFullName(repo.full_name)) {
     logger.warn({ repoFullName: repo.full_name }, 'pr_review: unexpected repository full_name');
     return;
   }
 
-  const repoRow = await db.repo.findFirst({
-    select: { id: true },
-    where: { githubName: parsed.name, githubOwner: parsed.owner },
-  });
+  const repoRow = await resolveRepo(db, repo, { create: false });
   const existing = repoRow
     ? await db.pullRequest.findUnique({
         select: { prNumber: true },
@@ -51,14 +48,12 @@ export async function handlePullRequestReview(
   if (repoRow && existing) {
     repoId = repoRow.id;
   } else {
-    // First time we see this PR — create it from the payload. The abbreviated
-    // PR object has no `merged` boolean; derive state from state + merged_at.
-    const state = pr.state === 'open' ? 'OPEN' : pr.merged_at ? 'MERGED' : 'CLOSED';
+    // First time we see this PR — create it from the payload.
     const created = await upsertPullRequest(
       db,
       repo,
       { ...pr, merged: pr.merged_at != null } as Parameters<typeof upsertPullRequest>[2],
-      state,
+      prState(pr),
       await getJiraProjectAllowlist(db, config.jira_project_keys),
     );
     repoId = created.repoId;

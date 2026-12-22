@@ -1,4 +1,4 @@
-import { getJiraProjectAllowlist } from '@ai-agents-observability/db';
+import { findRepoByName, getJiraProjectAllowlist } from '@ai-agents-observability/db';
 import type { Event } from '@ai-agents-observability/schemas';
 import { EventSchema, EventsBatchEnvelopeSchema } from '@ai-agents-observability/schemas';
 import { zValidator } from '@hono/zod-validator';
@@ -102,11 +102,15 @@ export function eventsRouter(
       const repoIdByKey = new Map<string, string>();
       for (const key of repoKeys) {
         const [owner, name] = key.split('/', 2) as [string, string];
-        const row = await db.repo.upsert({
-          create: { githubName: name, githubOwner: owner },
-          update: {},
-          where: { githubOwner_githubName: { githubName: name, githubOwner: owner } },
-        });
+        // GitHub names ignore case and git keeps the case of the clone URL, so look
+        // for an existing row that way before creating one.
+        const row =
+          (await findRepoByName(db, owner, name)) ??
+          (await db.repo.upsert({
+            create: { githubName: name, githubOwner: owner },
+            update: {},
+            where: { githubOwner_githubName: { githubName: name, githubOwner: owner } },
+          }));
         repoIdByKey.set(key, row.id);
       }
 

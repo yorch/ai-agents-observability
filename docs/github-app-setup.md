@@ -64,6 +64,7 @@ because a reverse proxy can present an internal container address to the web ser
    - `pull_request_review` — feeds `pr_reviews` + review-latency metrics
    - `check_run` — feeds `pr_check_runs` + the CI failure counter
    - `push` — default-branch commit→session correlation
+   - `repository` — optional; follows a rename or transfer at once instead of at the next PR event
    - `installation`
    - `installation_repositories`
 
@@ -95,7 +96,9 @@ After creating the App:
 1. On the App's settings page, scroll to **Private keys** and click **Generate a private key**.
    A `.pem` file will be downloaded.
 
-2. Base64-encode the key (single line, no line wraps):
+2. Base64-encode the file as downloaded (single line, no line wraps). No conversion is needed:
+   GitHub's PKCS#1 key (`BEGIN RSA PRIVATE KEY`) and a PKCS#8 one both work. The service refuses
+   to start with a key it cannot read.
    ```bash
    base64 -w0 private-key.pem
    ```

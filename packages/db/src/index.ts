@@ -7,7 +7,14 @@ export type * from './generated/client/client';
 export * from './generated/client/enums';
 export { getJiraProjectAllowlist, resetJiraProjectAllowlistCache } from './jira-projects';
 export { buildPoolConfig, type ClientOptions } from './pool-config';
-export { computePRRollup, type RollupResult } from './pr-rollup';
+export {
+  computePRRollup,
+  countFailedChecks,
+  FAILING_CHECK_CONCLUSIONS,
+  findStalePRRollups,
+  type RollupResult,
+} from './pr-rollup';
+export { findRepoByName, isSameRepoName, pickRepo, repoNameFilter } from './repo-identity';
 export { type GuardedOperation, withInteractiveOnly } from './run-kind-client';
 export { type ScoreUpsertRow, scoreUpsertSql } from './score-upsert';
 export { applySqlMigrations } from './sql-migrate';
