@@ -15,7 +15,7 @@
  */
 
 import { hashPassword } from '@ai-agents-observability/auth';
-import { createClient } from '@ai-agents-observability/db';
+import { createClient, findUserForLogin, normalizeEmail } from '@ai-agents-observability/db';
 
 const args = process.argv.slice(2);
 
@@ -24,7 +24,7 @@ function flag(name: string): string | undefined {
   return idx !== -1 ? args[idx + 1] : undefined;
 }
 
-const email = flag('email');
+const email = normalizeEmail(flag('email'));
 const name = flag('name');
 let password = flag('password');
 
@@ -55,7 +55,7 @@ if (!databaseUrl) {
 const db = createClient(databaseUrl);
 
 try {
-  const existing = await db.user.findUnique({ where: { email } });
+  const existing = await findUserForLogin(db, email);
 
   if (existing?.deactivatedAt) {
     console.error(
@@ -66,19 +66,19 @@ try {
 
   const passwordHash = await hashPassword(password);
 
-  const user = await db.user.upsert({
-    create: {
-      displayName: name ?? email,
-      email,
-      passwordHash,
-      visibilityPolicy: { create: {} },
-    },
-    update: {
-      ...(name ? { displayName: name } : {}),
-      passwordHash,
-    },
-    where: { email },
-  });
+  const user = existing
+    ? await db.user.update({
+        data: { ...(name ? { displayName: name } : {}), passwordHash },
+        where: { id: existing.id },
+      })
+    : await db.user.create({
+        data: {
+          displayName: name ?? email,
+          email,
+          passwordHash,
+          visibilityPolicy: { create: {} },
+        },
+      });
 
   const verb = existing ? 'Updated password for' : 'Created';
   console.log(`${verb} user: ${email} (id: ${user.id})`);

@@ -6,6 +6,7 @@ import { withRouteLogging } from '@/lib/api-logging';
 import { getProvider } from '@/lib/auth-provider';
 import { getConfig } from '@/lib/config';
 import { ensureVisibilityPolicy } from '@/lib/ensure-visibility-policy';
+import { signInGitHubUser } from '@/lib/github-sign-in';
 import { logger } from '@/lib/logger';
 import { type OAuthErrorCode, oauthErrorLocation } from '@/lib/oauth-errors';
 import { oauthCallbackUrl, publicAppOrigin } from '@/lib/oauth-origin';
@@ -80,59 +81,28 @@ export const GET = withRouteLogging('auth.callback', async (request: Request) =>
     }
 
     const db = getPrisma();
-    const githubId = BigInt(identity.external_id);
-    // F8: refuse a deactivated account BEFORE the upsert, so a refused login does
-    // not refresh `lastSeenAt` (or profile fields) and look recently active.
-    const existing = await db.user.findUnique({
-      select: { deactivatedAt: true, id: true },
-      where: { githubId },
-    });
-    if (existing?.deactivatedAt) {
-      logger.warn(
-        { reqId: getRequestId(), userId: existing.id },
-        'auth.callback.account_deactivated',
-      );
-      return await oauthErrorResponse('account_deactivated');
+    const user = await signInGitHubUser(db, identity);
+    if (!user.ok) {
+      logger.warn({ reqId: getRequestId(), userId: user.userId }, `auth.callback.${user.reason}`);
+      return await oauthErrorResponse(user.reason);
     }
-    const user = await db.user.upsert({
-      create: {
-        displayName: identity.display_name,
-        email: identity.email,
-        githubId,
-        githubLogin: (identity.raw as { login: string }).login,
-        lastSeenAt: new Date(),
-      },
-      update: {
-        displayName: identity.display_name,
-        email: identity.email,
-        lastSeenAt: new Date(),
-      },
-      where: { githubId },
-    });
+    const { userId } = user;
 
-    if (user.deactivatedAt) {
-      logger.warn({ reqId: getRequestId(), userId: user.id }, 'auth.callback.account_deactivated');
-      return await oauthErrorResponse('account_deactivated');
-    }
-
-    await ensureVisibilityPolicy(db, user.id);
+    await ensureVisibilityPolicy(db, userId);
 
     // Sync the user's GitHub team membership at login so `/team/*` has data
     // immediately. Best-effort: a GitHub/API failure must not block sign-in.
     try {
       const memberships = await getProvider().fetchTeams(identity);
-      await syncLoginTeams(db, user.id, memberships);
+      await syncLoginTeams(db, userId, memberships);
     } catch (err) {
       // non-fatal — the org-wide sync-teams cron will reconcile later
-      logger.warn(
-        { err, reqId: getRequestId(), userId: user.id },
-        'auth.callback.team_sync_failed',
-      );
+      logger.warn({ err, reqId: getRequestId(), userId }, 'auth.callback.team_sync_failed');
     }
 
     const [access, refresh] = await Promise.all([
-      issueAccessToken(user.id),
-      issueRefreshToken(db, user.id),
+      issueAccessToken(userId),
+      issueRefreshToken(db, userId),
     ]);
 
     await setAuthCookies(access, refresh);

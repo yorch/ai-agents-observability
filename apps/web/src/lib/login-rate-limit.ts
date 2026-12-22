@@ -1,8 +1,8 @@
 // Best-effort in-process rate limit for password-based login endpoints.
-// Tracks failed attempts per (IP, email) pair in a Map with stale-entry
-// eviction. Limits: 5 failed attempts per 15-minute window; the 6th attempt
-// within the window gets a 429. Only FAILED attempts are counted — a successful
-// login resets the counter for that key.
+// Tracks attempts per (IP, email) pair in a Map with stale-entry eviction.
+// Limits: 5 failed attempts per 15-minute window; the 6th attempt within the
+// window gets a 429. An attempt counts from the moment it starts, so attempts
+// in flight share the limit; a successful login resets the counter.
 //
 // Tradeoff: this is in-process and per-instance, so multi-instance deployments
 // need a shared store (e.g. Redis) for true brute-force protection.
@@ -34,7 +34,8 @@ const MAX_FAILURES = 5;
 const MAX_FAILURES_PER_EMAIL = 20;
 const MAX_TRACKED = 10_000;
 
-const failures = new Map<string, { count: number; firstTs: number }>();
+type Entry = { count: number; firstTs: number };
+const failures = new Map<string, Entry>();
 
 function evictStale(): void {
   const cutoff = Date.now() - WINDOW_MS;
@@ -62,20 +63,31 @@ function retryAfterFor(key: string, max: number): number | null {
   return null;
 }
 
-function bump(key: string): void {
-  const entry = failures.get(key);
-  if (entry) {
-    entry.count += 1;
-  } else {
-    failures.set(key, { count: 1, firstTs: Date.now() });
-  }
+function bump(key: string): Entry {
+  const entry = failures.get(key) ?? { count: 0, firstTs: Date.now() };
+  entry.count += 1;
+  failures.set(key, entry);
+  return entry;
 }
 
+/** An attempt that has been counted. Settle it once its outcome is known. */
+export type LoginAttempt = {
+  /** The credentials were right: the guesses were not an attack, so forget them. */
+  succeeded(): void;
+  /** The attempt never got an answer (an error, or the server was busy): take it back. */
+  abandoned(): void;
+};
+
 /**
- * Returns `null` if the request is allowed to proceed, or a `Retry-After` value
- * in seconds if the (IP, email) pair has exceeded the failure threshold.
+ * Counts an attempt BEFORE the credentials are checked, or refuses it with the seconds to wait.
+ * Checking first and counting afterwards let a parallel burst pass the check together: 60
+ * simultaneous guesses at one account were all answered. An attempt that is not settled stays
+ * counted, which is what a wrong password should do.
  */
-export function checkLoginRateLimit(ip: string | null, email: string): number | null {
+export function beginLoginAttempt(
+  ip: string | null,
+  email: string,
+): LoginAttempt | { retryAfter: number } {
   evictStale();
   if (failures.size >= MAX_TRACKED) {
     // Eviction already ran above, so anything still here is inside the window
@@ -87,33 +99,27 @@ export function checkLoginRateLimit(ip: string | null, email: string): number | 
       failures.delete(key);
     }
   }
+  const keys = [rateKey(ip, email), emailKey(email)] as const;
   // Either dimension can throttle. The per-email one is the load-bearing check
   // when the IP is attacker-controlled.
-  return (
-    retryAfterFor(rateKey(ip, email), MAX_FAILURES) ??
-    retryAfterFor(emailKey(email), MAX_FAILURES_PER_EMAIL)
-  );
-}
-
-/**
- * Records a failed login attempt for the (IP, email) pair. Must be called on
- * every authentication failure.
- */
-export function recordLoginFailure(ip: string | null, email: string): void {
-  bump(rateKey(ip, email));
-  bump(emailKey(email));
-}
-
-/**
- * Resets the failure counter for the (IP, email) pair. Must be called on every
- * successful login.
- */
-export function resetLoginRateLimit(ip: string | null, email: string): void {
-  failures.delete(rateKey(ip, email));
-  // Clear the account counter too: a successful login proves the guesses were
-  // not an attack on this account, and leaving it would let a failed burst from
-  // elsewhere throttle the legitimate owner.
-  failures.delete(emailKey(email));
+  const retryAfter =
+    retryAfterFor(keys[0], MAX_FAILURES) ?? retryAfterFor(keys[1], MAX_FAILURES_PER_EMAIL);
+  if (retryAfter !== null) {
+    return { retryAfter };
+  }
+  const entries = keys.map((key) => ({ entry: bump(key), key }));
+  return {
+    abandoned() {
+      for (const { entry } of entries) {
+        entry.count -= 1;
+      }
+    },
+    succeeded() {
+      for (const { key } of entries) {
+        failures.delete(key);
+      }
+    },
+  };
 }
 
 /**

@@ -30,17 +30,8 @@ const mocks = vi.hoisted(() => ({
   ensureVisibilityPolicy: vi.fn(),
   requestId: 'a2ef1e4f-6f2b-4a2c-8a9f-5f3c2b1d0e7a',
   setAuthCookies: vi.fn(),
-  userFindUnique: vi.fn(),
+  userFindMany: vi.fn(),
   userUpdate: vi.fn(),
-}));
-
-vi.mock('@ai-agents-observability/db', () => ({
-  createClient: vi.fn(() => ({})),
-  Prisma: {
-    empty: { strings: [''], values: [] },
-    sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values }),
-  },
-  withInteractiveOnly: <T>(c: T): T => c,
 }));
 
 vi.mock('next/headers', () => ({ cookies: vi.fn(async () => ({ set: vi.fn() })) }));
@@ -59,15 +50,13 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 vi.mock('@/lib/prisma', () => ({
-  getPrisma: () => ({ user: { findUnique: mocks.userFindUnique, update: mocks.userUpdate } }),
+  getPrisma: () => ({ user: { findMany: mocks.userFindMany, update: mocks.userUpdate } }),
 }));
 
 // Rate limiting is not what this file tests — keep it permissive so a 401 here
 // always means "credentials rejected", never "throttled".
 vi.mock('@/lib/login-rate-limit', () => ({
-  checkLoginRateLimit: () => null,
-  recordLoginFailure: vi.fn(),
-  resetLoginRateLimit: vi.fn(),
+  beginLoginAttempt: () => ({ abandoned: vi.fn(), succeeded: vi.fn() }),
 }));
 
 vi.mock('@/lib/request-context', () => ({ getRequestId: () => mocks.requestId }));
@@ -83,7 +72,11 @@ vi.mock('@/lib/session-cookie', () => ({
 function post(email: string, password: string, ip = '198.51.100.7'): Request {
   return new Request('http://localhost/api/auth/password', {
     body: JSON.stringify({ email, password }),
-    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': ip },
+    headers: {
+      'Content-Type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+      'x-forwarded-for': ip,
+    },
     method: 'POST',
   });
 }
@@ -103,7 +96,7 @@ describe('POST /api/auth/password — accounts with no password', {
 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.userFindUnique.mockResolvedValue(PASSWORDLESS_USER);
+    mocks.userFindMany.mockResolvedValue([PASSWORDLESS_USER]);
   });
 
   it('rejects the sentinel string that used to authenticate as the user', async () => {
