@@ -398,7 +398,7 @@ function TierBadge({ tier }: { tier: ModelTier | null }) {
     );
   }
   return (
-    <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-series-1/10 text-series-1 border border-series-1/30">
+    <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-surface-2 text-text-2 border border-border">
       standard
     </span>
   );

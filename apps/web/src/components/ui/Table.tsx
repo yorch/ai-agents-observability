@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { cx } from './cx';
+import { ScrollX } from './ScrollX';
 
 export type Column = {
   align?: 'left' | 'right';
@@ -15,11 +16,21 @@ export type Column = {
 /**
  * Table primitive. Wraps itself in an overflow container so a wide table
  * scrolls inside its own card rather than pushing the page sideways, with an
- * edge shadow (`scroll-cue-x`, globals.css) while columns are out of view.
+ * edge shadow (`scroll-cue-x`, globals.css) while columns are out of view, and
+ * becomes a keyboard-scrollable region (`ScrollX`) while it overflows.
  */
-export function Table({ children, columns }: { children: ReactNode; columns: Column[] }) {
+export function Table({
+  children,
+  columns,
+  label,
+}: {
+  children: ReactNode;
+  columns: Column[];
+  /** Names the table for assistive tech when no heading does; defaults to its first column. */
+  label?: string | undefined;
+}) {
   return (
-    <div className="scroll-cue-x overflow-x-auto">
+    <ScrollX label={label ?? `Table by ${columns[0]?.label.toLowerCase() || 'row'}`}>
       {/* Column gutters are imposed by the table rather than by each cell, so
           rows built from bare `<td>`s stay aligned with the header. */}
       <table className="w-full text-sm [&_td]:pr-6 [&_td:last-child]:pr-0 [&_th]:pr-6 [&_th:last-child]:pr-0">
@@ -46,7 +57,7 @@ export function Table({ children, columns }: { children: ReactNode; columns: Col
         </thead>
         <tbody>{children}</tbody>
       </table>
-    </div>
+    </ScrollX>
   );
 }
 

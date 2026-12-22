@@ -286,14 +286,20 @@ export default async function OrgDashboardPage({
 
       {/* Weekly cost trend */}
       {trend.length > 0 && (
-        <Card title="Weekly cost trend" caption="Twelve weeks" hint="hover for detail">
+        <Card
+          title="Weekly cost trend"
+          caption="Cost of the sessions that started each week, last twelve weeks."
+        >
           <BarChart
             data={trend.map((t) => ({
               label: fmtDayShort(new Date(t.day)),
               values: [t.costUsd],
             }))}
-            format={axisMoney}
-            series={['Spend']}
+            axisFormat={axisMoney}
+            format={fmtUsd}
+            series={['Cost']}
+            xTitle="Week starting (UTC)"
+            yTitle="Cost (USD)"
           />
         </Card>
       )}

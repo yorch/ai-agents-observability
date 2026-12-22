@@ -1,6 +1,6 @@
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
-import { fmtDayShort, fmtUsd } from '@/lib/fmt';
+import { BarChart, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
+import { fmtDate, fmtDayShort, fmtUsd } from '@/lib/fmt';
 import {
   getActiveUsersTrend,
   getAdoptionByTeam,
@@ -40,23 +40,33 @@ export default async function OrgAdoptionPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`How the org is ramping on AI coding agents · trailing ${range} days`}
+        description={`Who uses AI coding agents, and how often · last ${range} days · developers who share activity with the org`}
         range={range}
         title="Adoption"
       />
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label={`Active users (${range}d)`} value={summary.activeUsers.toString()} />
-        <Stat label={`Total sessions (${range}d)`} value={summary.sessionCount.toString()} />
         <Stat
-          label={`Sessions / user (${range}d)`}
+          label="Active developers"
+          sub="with at least one session"
+          value={summary.activeUsers.toString()}
+        />
+        <Stat
+          label="Sessions"
+          sub="started in this period"
+          value={summary.sessionCount.toString()}
+        />
+        <Stat
+          label="Sessions per developer"
+          sub="average, active developers"
           value={
             summary.activeUsers > 0 ? (summary.sessionCount / summary.activeUsers).toFixed(1) : '—'
           }
         />
         <Stat
-          label={`Avg cost / session (${range}d)`}
+          label="Cost per session"
+          sub="average"
           value={
             summary.sessionCount > 0 && summary.totalCostUsd > 0
               ? fmtUsd(summary.totalCostUsd / summary.sessionCount)
@@ -66,25 +76,23 @@ export default async function OrgAdoptionPage({
       </div>
 
       {/* Weekly active users trend */}
-      <Card>
-        <h2 className="mb-4 font-display text-sm font-semibold text-text">
-          Weekly active users (trailing {range} days)
-        </h2>
+      <Card
+        title="Weekly active developers"
+        caption="Developers with at least one session that week."
+      >
         {weeklyTrend.length === 0 ? (
-          <CardEmpty>No active users in this period.</CardEmpty>
+          <CardEmpty>No active developers in this period.</CardEmpty>
         ) : (
-          <ActiveUsersBars trend={weeklyTrend} />
+          <ActiveDevelopersChart trend={weeklyTrend} />
         )}
       </Card>
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Session frequency distribution */}
         <Card contentClassName="space-y-3">
-          <h2 className="font-display text-sm font-semibold text-text">
-            Session frequency ({range}d)
-          </h2>
+          <h2 className="font-display text-sm font-semibold text-text">Session frequency</h2>
           <p className="text-xs text-text-3">
-            Among org-sharing users — how often are they using their agents?
+            How many developers use their agents often, sometimes or not at all.
           </p>
           {totalUsersInDist === 0 ? (
             <CardEmpty>No sessions in this period.</CardEmpty>
@@ -98,7 +106,8 @@ export default async function OrgAdoptionPage({
                     <div className="flex justify-between text-xs">
                       <span className="text-text-2">{b.bucket}</span>
                       <span className="text-text-2">
-                        {b.userCount} {b.userCount === 1 ? 'user' : 'users'} · {pct.toFixed(0)}%
+                        {b.userCount} {b.userCount === 1 ? 'developer' : 'developers'} ·{' '}
+                        {pct.toFixed(0)}%
                       </span>
                     </div>
                     <div className="h-2 rounded-full bg-surface-2">
@@ -116,11 +125,9 @@ export default async function OrgAdoptionPage({
 
         {/* Adoption by team */}
         <Card contentClassName="space-y-3">
-          <h2 className="font-display text-sm font-semibold text-text">
-            Team adoption rate ({range}d)
-          </h2>
+          <h2 className="font-display text-sm font-semibold text-text">Adoption by team</h2>
           <p className="text-xs text-text-3">
-            Active members / total team members with sessions in the window.
+            Share of each team's members with at least one session in this period.
           </p>
           {adoptionByTeam.length === 0 ? (
             <CardEmpty>No team activity in this period.</CardEmpty>
@@ -161,32 +168,40 @@ export default async function OrgAdoptionPage({
       </div>
 
       <p className="text-xs text-text-3 text-center pt-2">
-        Only users who have opted into org-level metadata sharing are counted in these aggregates.
+        Only developers who share activity with the org are counted here.
       </p>
     </div>
   );
 }
 
-function ActiveUsersBars({ trend }: { trend: { activeUsers: number; day: Date }[] }) {
-  const max = Math.max(...trend.map((t) => t.activeUsers), 1);
+function ActiveDevelopersChart({ trend }: { trend: { activeUsers: number; day: Date }[] }) {
   return (
-    <div className="flex items-end gap-1 h-24">
-      {trend.map((t) => {
-        const height = Math.max(4, (t.activeUsers / max) * 96);
-        const label = fmtDayShort(new Date(t.day));
-        return (
-          <div key={t.day.toISOString()} className="flex-1 flex flex-col items-center gap-1">
-            <span className="text-[10px] text-text-3">{t.activeUsers}</span>
-            <div
-              className="w-full rounded-t bg-accent-muted min-h-1"
-              style={{ height: `${height}px` }}
-              title={`${label}: ${t.activeUsers} active users`}
-            />
-            <span className="text-[9px] text-text-3">{label}</span>
-          </div>
-        );
-      })}
-    </div>
+    <>
+      <BarChart
+        data={trend.map((t) => ({
+          label: fmtDayShort(new Date(t.day)),
+          values: [t.activeUsers],
+        }))}
+        format={(v) => v.toLocaleString()}
+        integer
+        series={['Active developers']}
+        xTitle="Week starting (UTC)"
+        yTitle="Active developers"
+      />
+      <details className="mt-4 text-sm text-text-2">
+        <summary className="cursor-pointer text-text-3">View chart data</summary>
+        <Table
+          columns={[{ label: 'Week starting' }, { align: 'right', label: 'Active developers' }]}
+        >
+          {trend.map((t) => (
+            <Row key={t.day.toISOString()}>
+              <Cell>{fmtDate(new Date(t.day))}</Cell>
+              <Cell num>{t.activeUsers.toLocaleString()}</Cell>
+            </Row>
+          ))}
+        </Table>
+      </details>
+    </>
   );
 }
 

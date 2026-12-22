@@ -1,5 +1,5 @@
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, CardEmpty, Cell, ChartHover, Row, Stat, Table } from '@/components/ui';
+import { BarChart, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtDayShort, fmtHoursShort, fmtUsd } from '@/lib/fmt';
 import {
   getOrgCheckHealth,
@@ -33,8 +33,6 @@ export default async function OrgDeliveryPage({
     getOrgReviewHealth(since),
     getOrgCheckHealth(since),
   ]);
-
-  const maxPRs = Math.max(...weeklyTrend.map((w) => w.mergedPRs), 1);
 
   return (
     <div className="space-y-6">
@@ -92,41 +90,18 @@ export default async function OrgDeliveryPage({
           <h2 className="mb-4 font-display text-sm font-semibold text-text">
             Weekly merged PRs ({trendWeeks} weeks)
           </h2>
-          {/*
-            `mergedPRs` is rendered above each bar, but `totalCostUsd` lived only
-            in `title` — unreachable by keyboard, unreliable to a screen reader,
-            absent on touch. House grammar instead: data-tip marks inside
-            ChartHover, each focusable with an aria-label carrying BOTH values,
-            plus the data table that makes the series readable rather than merely
-            reachable (tabbing N bars to hear N numbers is not reading a trend).
-          */}
-          <ChartHover>
-            <div className="flex items-end gap-1 h-24">
-              {weeklyTrend.map((w) => {
-                const height = Math.max(4, (w.mergedPRs / maxPRs) * 96);
-                const label = fmtDayShort(new Date(w.week));
-                const cost = fmtUsd(w.totalCostUsd);
-                return (
-                  <div
-                    key={w.week.toISOString()}
-                    className="flex-1 flex flex-col items-center gap-1"
-                  >
-                    <span className="text-[10px] text-text-3">{w.mergedPRs}</span>
-                    <div
-                      role="img"
-                      // biome-ignore lint/a11y/noNoninteractiveTabindex: chart marks need keyboard tooltip parity
-                      tabIndex={0}
-                      aria-label={`${label}: ${w.mergedPRs} merged PRs, ${cost} total`}
-                      data-tip={`${label}|${w.mergedPRs} PRs · ${cost}`}
-                      className="w-full rounded-t bg-accent-muted min-h-1 outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent"
-                      style={{ height: `${height}px` }}
-                    />
-                    <span className="text-[9px] text-text-3">{label}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </ChartHover>
+          <BarChart
+            data={weeklyTrend.map((w) => ({
+              label: fmtDayShort(new Date(w.week)),
+              tip: `${w.mergedPRs.toLocaleString()} ${w.mergedPRs === 1 ? 'PR' : 'PRs'} · ${fmtUsd(w.totalCostUsd)}`,
+              values: [w.mergedPRs],
+            }))}
+            format={(v) => v.toLocaleString()}
+            integer
+            series={['Merged PRs']}
+            xTitle="Week starting (UTC)"
+            yTitle="Merged PRs"
+          />
           <details className="mt-4 text-sm text-text-2">
             <summary className="cursor-pointer text-text-3">View chart data</summary>
             <Table
