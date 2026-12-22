@@ -1,10 +1,9 @@
+import { isUuid } from '@ai-agents-observability/schemas';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-
 import { withRouteLogging } from '@/lib/api-logging';
 import { currentUser } from '@/lib/auth';
 import { getAllRunsPrisma } from '@/lib/prisma';
-import { isUuid } from '@/lib/route-params';
 import { transcriptResponse } from '@/lib/transcript-response';
 
 export const dynamic = 'force-dynamic';

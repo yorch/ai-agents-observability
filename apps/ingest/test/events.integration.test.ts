@@ -239,6 +239,7 @@ describe('repository names in POST /v1/events', () => {
           id: 'tok-1',
           kind: 'HOOK',
           revokedAt: null,
+          user: { deactivatedAt: null },
           userId: '00000000-0000-0000-0000-000000000001',
         }),
       },

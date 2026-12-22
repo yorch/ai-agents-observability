@@ -1,12 +1,11 @@
 import { decideOrgTranscriptContent } from '@ai-agents-observability/access';
+import { isUuid } from '@ai-agents-observability/schemas';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-
 import { withRouteLogging } from '@/lib/api-logging';
 import { writeAuditLog } from '@/lib/audit';
 import { currentUser } from '@/lib/auth';
 import { resolveOrgSessionAccess } from '@/lib/roles';
-import { isUuid } from '@/lib/route-params';
 import { getSessionOrgContext } from '@/lib/sessions-queries';
 import { transcriptResponse } from '@/lib/transcript-response';
 

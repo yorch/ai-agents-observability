@@ -1,12 +1,11 @@
 import { decideMemberTranscriptAccess, resolveTeamAccess } from '@ai-agents-observability/access';
+import { isUuid } from '@ai-agents-observability/schemas';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-
 import { withRouteLogging } from '@/lib/api-logging';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser } from '@/lib/auth';
 import { getAllRunsPrisma } from '@/lib/prisma';
-import { isUuid } from '@/lib/route-params';
 import { teamSlugFromParam } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
 import { transcriptResponse } from '@/lib/transcript-response';
