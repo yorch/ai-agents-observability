@@ -556,6 +556,37 @@ describe('org_get_session_transcript', () => {
     expect(turns[0]?.text).toEqual({ untrusted: true, value: INJECTION });
   });
 
+  it('reads past a line over 1 MiB and pages by turn index', async () => {
+    S.getSessionOrgContext.mockResolvedValue(ctxOf({ shareTranscriptsWithOrg: true }));
+    const line = (content: string) =>
+      JSON.stringify({ message: { content, role: 'user' }, type: 'user' });
+    const body = [line('first'), line('z'.repeat(2 * 1024 * 1024)), line('last')].join('\n');
+    h.deps.openTranscript = async () =>
+      new ReadableStream({
+        start(c) {
+          for (let at = 0; at < body.length; at += 65_536) {
+            c.enqueue(new TextEncoder().encode(body.slice(at, at + 65_536)));
+          }
+          c.close();
+        },
+      });
+    type Page = { next_cursor: string | null; turns: { index: number }[] };
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const res = await callAs(h, IDS.adminUser, SCOPES, 'org_get_session_transcript', {
+        ...args,
+        max_bytes: 4096,
+        ...(cursor && { cursor }),
+      });
+      expect(res.isError).toBe(false);
+      const page = res.structured as Page;
+      seen.push(...page.turns.map((t) => t.index));
+      cursor = page.next_cursor;
+    } while (cursor);
+    expect(seen).toEqual([0, 1, 2]);
+  });
+
   it('needs no justification when the owner shares transcripts with the org, and records none', async () => {
     S.getSessionOrgContext.mockResolvedValue(ctxOf({ shareTranscriptsWithOrg: true }));
     const res = await callAs(h, IDS.adminUser, SCOPES, 'org_get_session_transcript', args);

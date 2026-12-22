@@ -1,24 +1,21 @@
+import { readTranscriptTurnsPage } from '@ai-agents-observability/queries/transcript-turns';
 import { asUntrusted, type TranscriptPage } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
 import { McpToolError } from '../registry';
 
 /**
- * Paged, byte-capped transcript reads from S3 (docs/mcp/DESIGN.md 4.1). Shared by the
- * team and org transcript tools.
+ * Paged, byte-capped transcript reads from S3 (docs/mcp/DESIGN.md 4.1). Shared by the own,
+ * team and org transcript tools; the parser is the one the browser viewer uses
+ * (packages/queries transcript-parser), so an `index` here is the `turn_index` of a search hit.
  *
  * The object is zstd-compressed NDJSON, so it cannot be seeked: a later page re-streams
- * from the start and discards bytes up to the cursor offset. The cursor is a byte offset
- * on a line boundary (bound to user, tool and arguments by `ctx.cursor`), so pages never
- * split or repeat a line. Transcripts are redacted before they reach S3; nothing here
- * adds content.
+ * from the start and parses up to the cursor's turn index (bound to user, tool and arguments
+ * by `ctx.cursor`). Transcripts are redacted before they reach S3; nothing here adds content.
  */
 
-export type TranscriptCursor = { index: number; offset: number };
-type Turn = z.infer<typeof TranscriptPage>['turns'][number];
-type Role = Turn['role'];
-
-const MAX_LINE_BYTES = 1024 * 1024;
+type TranscriptCursor = { index: number };
+type Page = z.infer<typeof TranscriptPage>;
 
 const wireEncoder = new TextEncoder();
 
@@ -65,191 +62,22 @@ export function fitTurnsToWire<T extends { index: number; text: { value: string 
   return { kept, resumeAt: null };
 }
 
-function textOfContent(content: unknown): string {
-  if (typeof content === 'string') {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return '';
-  }
-  const parts: string[] = [];
-  for (const block of content) {
-    if (!block || typeof block !== 'object') {
-      continue;
-    }
-    const b = block as Record<string, unknown>;
-    if (b.type === 'text' && typeof b.text === 'string') {
-      parts.push(b.text);
-    } else if (b.type === 'tool_use') {
-      parts.push(`[tool_use ${String(b.name ?? '')}] ${JSON.stringify(b.input ?? null)}`);
-    } else if (b.type === 'tool_result') {
-      const inner = typeof b.content === 'string' ? b.content : textOfContent(b.content);
-      parts.push(`[tool_result] ${inner}`);
-    }
-  }
-  return parts.join('\n');
-}
-
-/** One NDJSON line as a turn; unparseable lines are kept verbatim as `system` text. */
-export function turnOfLine(line: string, index: number): Omit<Turn, 'text'> & { text: string } {
-  let obj: Record<string, unknown> | null = null;
-  try {
-    const parsed = JSON.parse(line);
-    obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    obj = null;
-  }
-  if (!obj) {
-    return { at: null, index, role: 'system', text: line };
-  }
-  const message = (obj.message ?? null) as Record<string, unknown> | null;
-  const type = typeof obj.type === 'string' ? obj.type : '';
-  const content = message ? message.content : obj.content;
-  let role: Role = 'system';
-  if (type === 'assistant' || message?.role === 'assistant') {
-    role = 'assistant';
-  } else if (type === 'user' || message?.role === 'user') {
-    const blocks = Array.isArray(content) ? content : [];
-    role = blocks.some((b) => (b as { type?: string } | null)?.type === 'tool_result')
-      ? 'tool'
-      : 'user';
-  }
-  const text = textOfContent(content) || JSON.stringify(obj);
-  const ts = typeof obj.timestamp === 'string' ? new Date(obj.timestamp) : null;
+/** One page of turns, starting at turn `startIndex` and fitted to the wire size. */
+export async function readPage(
+  stream: ReadableStream<Uint8Array>,
+  opts: { maxBytes: number; signal: AbortSignal; startIndex: number },
+): Promise<{ next: number | null; page: Pick<Page, 'bytes' | 'truncated' | 'turns'> }> {
+  const page = await readTranscriptTurnsPage(stream, opts);
+  // The query reader sizes by its own envelope; re-fit to the wire size so the output cap
+  // never has to trim (and lose the cursor). The cursor resumes at the first dropped turn.
+  const { kept, resumeAt } = fitTurnsToWire(
+    page.turns.map((t) => ({ ...t, text: asUntrusted(t.text) })),
+    opts.maxBytes,
+  );
+  const next = resumeAt ?? page.nextIndex;
   return {
-    at: ts && !Number.isNaN(ts.getTime()) ? ts.toISOString() : null,
-    index,
-    role,
-    text,
-  };
-}
-
-export type ReadPageInput = {
-  cursor: TranscriptCursor | null;
-  key: string;
-  maxBytes: number;
-  /** Opens the object as decompressed NDJSON (`ctx.openTranscript`). */
-  open: (key: string) => Promise<ReadableStream<Uint8Array>>;
-  sessionId: string;
-  signal: AbortSignal;
-};
-
-export type TranscriptPageResult = {
-  next: TranscriptCursor | null;
-  page: z.infer<typeof TranscriptPage>;
-};
-
-export async function readTranscriptPage(input: ReadPageInput): Promise<TranscriptPageResult> {
-  const start = input.cursor ?? { index: 0, offset: 0 };
-  let stream: ReadableStream<Uint8Array>;
-  try {
-    stream = await input.open(input.key);
-  } catch {
-    throw new McpToolError('not_found', 'The transcript is not available.');
-  }
-  const reader = stream.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: false });
-  const encoder = new TextEncoder();
-
-  const budget = turnBudget(input.maxBytes);
-  const turns: Turn[] = [];
-  let used = 0;
-  let consumed = 0; // bytes of the decompressed stream seen so far
-  let index = start.index;
-  let nextOffset = start.offset;
-  let pending: Uint8Array = new Uint8Array(0);
-  let truncated = false;
-  let more = false;
-  let done = false;
-
-  const concat = (a: Uint8Array, b: Uint8Array) => {
-    const out = new Uint8Array(a.length + b.length);
-    out.set(a);
-    out.set(b, a.length);
-    return out;
-  };
-
-  // Handle one complete line that begins at stream offset `lineStart`.
-  const handleLine = (bytes: Uint8Array, lineStart: number, lineEnd: number): boolean => {
-    if (lineStart < start.offset) {
-      return true; // before the cursor: skip
-    }
-    const text = decoder.decode(bytes).replace(/\r$/, '');
-    if (text.trim() === '') {
-      nextOffset = lineEnd;
-      return true;
-    }
-    const turn = turnOfLine(text, index);
-    let body = turn.text;
-    let size = turnWireBytes(body);
-    if (turns.length > 0 && used + size > budget) {
-      more = true;
-      return false;
-    }
-    if (size > budget) {
-      // A single oversized turn: keep the part that fits on the wire, flag the page.
-      let keep = Math.max(1, Math.floor(budget / 6));
-      body = decoder.decode(encoder.encode(body).slice(0, keep)).replace(/�+$/, '');
-      while (turnWireBytes(body) > budget && keep > 1) {
-        keep = Math.floor(keep / 2);
-        body = decoder.decode(encoder.encode(body).slice(0, keep)).replace(/�+$/, '');
-      }
-      size = turnWireBytes(body);
-      truncated = true;
-    }
-    turns.push({ ...turn, text: asUntrusted(body) });
-    used += size;
-    index += 1;
-    nextOffset = lineEnd;
-    return true;
-  };
-
-  try {
-    outer: while (!done) {
-      if (input.signal.aborted) {
-        throw new McpToolError('internal', 'The request was cancelled.');
-      }
-      const { done: finished, value } = await reader.read();
-      if (finished) {
-        done = true;
-      } else if (value) {
-        pending = concat(pending, value);
-      }
-      let nl = pending.indexOf(0x0a);
-      while (nl !== -1) {
-        const lineStart = consumed;
-        const line = pending.subarray(0, nl);
-        consumed += nl + 1;
-        pending = pending.subarray(nl + 1);
-        if (!handleLine(line, lineStart, consumed)) {
-          break outer;
-        }
-        nl = pending.indexOf(0x0a);
-      }
-      if (pending.length > MAX_LINE_BYTES) {
-        throw new McpToolError('internal', 'The transcript contains an oversized line.');
-      }
-    }
-    if (done && pending.length > 0) {
-      const lineStart = consumed;
-      consumed += pending.length;
-      if (!handleLine(pending, lineStart, consumed)) {
-        more = true;
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-
-  return {
-    next: more ? { index, offset: nextOffset } : null,
-    page: {
-      bytes: used,
-      next_cursor: null,
-      session_id: input.sessionId,
-      truncated: truncated || more,
-      turns,
-    },
+    next,
+    page: { bytes: page.bytes, truncated: page.truncated || next !== null, turns: kept },
   };
 }
 
@@ -257,31 +85,36 @@ export async function readTranscriptPage(input: ReadPageInput): Promise<Transcri
 export async function transcriptPage(
   ctx: {
     cursor: { decode<X>(t: string): Promise<X>; encode(p: unknown): Promise<string> };
-    openTranscript: ReadPageInput['open'];
+    /** Opens the object as decompressed NDJSON. */
+    openTranscript: (key: string) => Promise<ReadableStream<Uint8Array>>;
   },
-  input: Omit<ReadPageInput, 'cursor' | 'open'> & { cursor: string | undefined },
-): Promise<z.infer<typeof TranscriptPage>> {
-  let start: TranscriptCursor | null = null;
+  input: {
+    cursor: string | undefined;
+    key: string;
+    maxBytes: number;
+    sessionId: string;
+    signal: AbortSignal;
+  },
+): Promise<Page> {
+  let startIndex = 0;
   if (input.cursor) {
-    try {
-      start = await ctx.cursor.decode<TranscriptCursor>(input.cursor);
-    } catch {
+    const decoded = await ctx.cursor.decode<TranscriptCursor>(input.cursor).catch(() => null);
+    if (!decoded || !Number.isSafeInteger(decoded.index) || decoded.index < 0) {
       throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
     }
-    if (
-      !start ||
-      !Number.isSafeInteger(start.offset) ||
-      start.offset < 0 ||
-      !Number.isSafeInteger(start.index) ||
-      start.index < 0
-    ) {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
-    }
+    startIndex = decoded.index;
   }
-  const { next, page } = await readTranscriptPage({
-    ...input,
-    cursor: start,
-    open: ctx.openTranscript,
-  });
-  return { ...page, next_cursor: next ? await ctx.cursor.encode(next) : null };
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    stream = await ctx.openTranscript(input.key);
+  } catch {
+    throw new McpToolError('not_found', 'The transcript is not available.');
+  }
+  const { maxBytes, signal } = input;
+  const { next, page } = await readPage(stream, { maxBytes, signal, startIndex });
+  return {
+    ...page,
+    next_cursor: next === null ? null : await ctx.cursor.encode({ index: next }),
+    session_id: input.sessionId,
+  };
 }
