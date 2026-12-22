@@ -1,9 +1,9 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HeldStat, HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { McpServerCard, mcpErrorRate } from '@/components/team-org/McpServerCard';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
-import { Card, Cell, EmptyState, Row, Stat, Table } from '@/components/ui';
+import { Card, Cell, EmptyState, Row, Table } from '@/components/ui';
 import { addNullable, getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtDurationOrDash, fmtUsdOrDash } from '@/lib/fmt';
 import {
@@ -13,6 +13,7 @@ import {
   orgVisibleUserIds,
 } from '@/lib/org-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { shownRows } from '@/lib/small-groups';
 import {
   getMcpFailureSplit,
   getMcpQuality,
@@ -63,7 +64,7 @@ export default async function OrgMcpPage({
   };
 
   const serverMap = new Map<string, ServerEntry>();
-  for (const row of details) {
+  for (const row of shownRows(details)) {
     if (!serverMap.has(row.mcpServer)) {
       serverMap.set(row.mcpServer, {
         attributedCostUsd: null,
@@ -112,7 +113,7 @@ export default async function OrgMcpPage({
 
   // The stored series behind the error-rate column (P13-013). Keyed the same
   // way `scores.subject_id` is, so the panel needs no id-shaping of its own.
-  const qualitySeries = await getSubjectScoreSeries('MCP_SERVER', quality);
+  const qualitySeries = await getSubjectScoreSeries('MCP_SERVER', shownRows(quality));
 
   return (
     <div className="space-y-6">
@@ -124,36 +125,46 @@ export default async function OrgMcpPage({
       />
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label="MCP calls" value={totalCalls.toLocaleString()} sub="in this period" />
-        <Stat
+        <HeldStat
+          label="MCP calls"
+          noun="tool"
+          rows={details}
+          sub="in this period"
+          value={() => totalCalls.toLocaleString()}
+        />
+        <HeldStat
           label="Active servers"
-          value={servers.length.toString()}
+          noun="tool"
+          rows={details}
+          value={() => servers.length.toString()}
           sub="with at least one call"
         />
-        <Stat
+        <HeldStat
           label="Failed or denied"
+          noun="tool"
+          rows={details}
           sub="of calls with a known result"
-          value={
+          value={() =>
             overallErrorRate !== null
               ? `${(overallErrorRate * 100).toFixed(1)}%`
               : totalCalls > 0
                 ? 'not reported'
                 : '—'
           }
-          accent={overallErrorRate !== null && overallErrorRate > 0.05 ? 'warn' : undefined}
+          accent={() => (overallErrorRate !== null && overallErrorRate > 0.05 ? 'warn' : undefined)}
         />
         {/* P14-004. Two lenses on the same dollars — the tile shows the
             issuing-turn share, and the caption below names the other. */}
-        <Stat
+        <HeldStat
           label="Turn-share cost"
+          noun="tool"
+          rows={details}
           sub="the calls' part of their turns' cost"
-          value={fmtUsdOrDash(sumAttributed(details.map((d) => d.attributedCostUsd)))}
+          value={(shown) => fmtUsdOrDash(sumAttributed(shown.map((d) => d.attributedCostUsd)))}
         />
       </div>
 
       <CostAttributionNote coverage={coverage} />
-      <HiddenNote noun="server" rows={quality} />
-      <HiddenNote noun="server" rows={failureSplit} />
 
       <SubjectQualityPanel
         caption={`How sessions that used each server compare with matched sessions that did not, over the last ${range} days.`}
@@ -163,42 +174,46 @@ export default async function OrgMcpPage({
         title="Effectiveness"
       />
 
-      {failureSplit.length > 0 && (
+      {(shownRows(failureSplit).length > 0 || failureSplit.hidden) && (
         <Card
           caption="A non-zero exit that returned no payload at all did not reach a tool — that is the server. One that returned a payload is the tool's own error. The two need different owners, so they are never summed into one rate."
           flush
           title="Failure attribution"
         >
           <div className="px-4 pb-4">
-            <Table
-              columns={[
-                { label: 'Server' },
-                { align: 'right', label: 'Calls', mono: true },
-                { align: 'right', label: 'Server unavailable', mono: true },
-                { align: 'right', label: 'Tool returned error', mono: true },
-                { align: 'right', label: 'p95 duration', mono: true },
-              ]}
-            >
-              {failureSplit.map((r) => (
-                <Row key={r.mcpServer}>
-                  <Cell>
-                    <span className="font-mono text-text">{r.mcpServer}</span>
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {r.calls.toLocaleString()}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {r.knownCalls > 0 ? r.unavailable.toLocaleString() : 'not reported'}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {r.knownCalls > 0 ? r.toolErrors.toLocaleString() : 'not reported'}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {fmtDurationOrDash(r.p95DurationMs)}
-                  </Cell>
-                </Row>
-              ))}
-            </Table>
+            <HeldRows empty={null} noun="server" rows={failureSplit}>
+              {(shown) => (
+                <Table
+                  columns={[
+                    { label: 'Server' },
+                    { align: 'right', label: 'Calls', mono: true },
+                    { align: 'right', label: 'Server unavailable', mono: true },
+                    { align: 'right', label: 'Tool returned error', mono: true },
+                    { align: 'right', label: 'p95 duration', mono: true },
+                  ]}
+                >
+                  {shown.map((r) => (
+                    <Row key={r.mcpServer}>
+                      <Cell>
+                        <span className="font-mono text-text">{r.mcpServer}</span>
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {r.calls.toLocaleString()}
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {r.knownCalls > 0 ? r.unavailable.toLocaleString() : 'not reported'}
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {r.knownCalls > 0 ? r.toolErrors.toLocaleString() : 'not reported'}
+                      </Cell>
+                      <Cell num className="text-text-2">
+                        {fmtDurationOrDash(r.p95DurationMs)}
+                      </Cell>
+                    </Row>
+                  ))}
+                </Table>
+              )}
+            </HeldRows>
           </div>
         </Card>
       )}
@@ -217,6 +232,7 @@ export default async function OrgMcpPage({
             return (
               <McpServerCard
                 key={server}
+                anyToolHidden={details.hidden?.names.some((n) => n.startsWith(`${server}/`))}
                 avgDurationMs={avgDurationMs}
                 data={data}
                 errorRate={errorRate}

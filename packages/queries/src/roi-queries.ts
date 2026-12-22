@@ -1,7 +1,16 @@
 import { Prisma } from '@ai-agents-observability/db';
 
 import { getPrisma } from './db';
-import { groupIsShown, groupItems, type Held, hideNested } from './small-groups';
+import { prPeopleSql } from './pr-people';
+import {
+  groupIsShown,
+  groupItems,
+  type Held,
+  held,
+  hideNested,
+  holdBack,
+  shownRows,
+} from './small-groups';
 
 // Outcome-based ROI queries (org scope). These complement org-queries' delivery
 // stats (throughput, cycle time, cost-per-PR) by joining agent SPEND to delivery
@@ -10,20 +19,27 @@ import { groupIsShown, groupItems, type Held, hideNested } from './small-groups'
 //
 // PR-level numbers have one row per pull request, cost from its pr_rollup, so no
 // double-counting. Like the delivery queries they are NOT visibility-policy filtered: a PR
-// is an org artifact, and its rollup cost is already an aggregate. Spend per Jira ticket is
-// about people, and follows the small-group rule (`getJiraSpend`).
+// is an org artifact, so its total cost and the counts of PRs are shown to every org reader.
+// A part of that cost (a repo, a CI outcome, reverted work) can be one developer's, so it
+// follows the small-group rule over the people who worked on the PRs, and so does spend per
+// Jira ticket (`getJiraSpend`).
 
 export type OrgRoiSummary = {
   ciCleanMergeRate: number; // merged PRs with no CI failures / merged PRs
   costPerMergedPr: number;
   mergedPrs: number;
   revertedPrs: number;
-  revertedSpendShare: number; // reverted spend / total spend
-  revertedSpendUsd: number;
+  /** Reverted spend / total spend. Null: hidden, as `revertedSpendUsd`. */
+  revertedSpendShare: number | null;
+  /** Null: hidden, because one or two developers worked on the reverted PRs. */
+  revertedSpendUsd: number | null;
   totalSpendUsd: number;
 };
 
-export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
+export async function getOrgRoiSummary(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<OrgRoiSummary> {
   const rows = await getPrisma().$queryRaw<
     {
       ci_failed_merged_prs: bigint;
@@ -32,6 +48,7 @@ export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
       merged_spend: number | null;
       reverted_prs: bigint;
       reverted_spend: number | null;
+      reverted_user_ids: string[] | null;
       total_spend: number | null;
     }[]
   >(Prisma.sql`
@@ -41,6 +58,7 @@ export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
       COALESCE(SUM(prr.total_cost_usd) FILTER (WHERE pr.state = 'MERGED'), 0)       AS merged_spend,
       COUNT(pr.github_id) FILTER (WHERE pr.reverted_at IS NOT NULL)                 AS reverted_prs,
       COALESCE(SUM(prr.total_cost_usd) FILTER (WHERE pr.reverted_at IS NOT NULL), 0) AS reverted_spend,
+      ${prPeopleSql(Prisma.sql`pr.reverted_at IS NOT NULL`)}                      AS reverted_user_ids,
       COUNT(pr.github_id) FILTER (
         WHERE pr.state = 'MERGED' AND COALESCE(prr.check_failures_count, 0) = 0
       )                                                                             AS clean_merged_prs,
@@ -58,23 +76,27 @@ export async function getOrgRoiSummary(since: Date): Promise<OrgRoiSummary> {
   const mergedSpend = Number(r?.merged_spend ?? 0);
   const merged = Number(r?.merged_prs ?? 0);
   const cleanMerged = Number(r?.clean_merged_prs ?? 0);
-  const revertedSpend = Number(r?.reverted_spend ?? 0);
+  const revertedSpend = groupIsShown(r?.reverted_user_ids?.length ?? 0, canViewIndividuals)
+    ? Number(r?.reverted_spend ?? 0)
+    : null;
 
   return {
     ciCleanMergeRate: merged > 0 ? cleanMerged / merged : 0,
     costPerMergedPr: merged > 0 ? mergedSpend / merged : 0,
     mergedPrs: merged,
     revertedPrs: Number(r?.reverted_prs ?? 0),
-    revertedSpendShare: totalSpend > 0 ? revertedSpend / totalSpend : 0,
+    revertedSpendShare:
+      revertedSpend === null ? null : totalSpend > 0 ? revertedSpend / totalSpend : 0,
     revertedSpendUsd: revertedSpend,
     totalSpendUsd: totalSpend,
   };
 }
 
 export type CiCostCorrelation = {
-  cleanAvgCost: number;
+  /** Null: hidden. If one side is about one or two developers, both are hidden. */
+  cleanAvgCost: number | null;
   cleanCount: number;
-  failedAvgCost: number;
+  failedAvgCost: number | null;
   failedCount: number;
 };
 
@@ -86,36 +108,39 @@ export type CiCostCorrelation = {
 // window of PRs) and counted with COUNT(total_cost_usd) — not COUNT(*) — so the "N
 // PRs" label and the AVG cover the same costed population (PRs whose rollup has a
 // non-null cost). PRs without a cost rollup contribute to neither.
-export async function getCiCostCorrelation(since: Date): Promise<CiCostCorrelation> {
+export async function getCiCostCorrelation(
+  since: Date,
+  canViewIndividuals: boolean,
+): Promise<CiCostCorrelation> {
   const rows = await getPrisma().$queryRaw<
-    {
-      clean_avg_cost: number | null;
-      clean_count: bigint;
-      failed_avg_cost: number | null;
-      failed_count: bigint;
-    }[]
+    { avg_cost: number; clean: boolean; count: bigint; user_ids: string[] | null }[]
   >(Prisma.sql`
     SELECT
-      COUNT(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) = 0)
-                                                                          AS clean_count,
-      AVG(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) = 0)
-                                                                          AS clean_avg_cost,
-      COUNT(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) > 0)
-                                                                          AS failed_count,
-      AVG(prr.total_cost_usd) FILTER (WHERE COALESCE(prr.check_failures_count, 0) > 0)
-                                                                          AS failed_avg_cost
+      COALESCE(prr.check_failures_count, 0) = 0 AS clean,
+      COUNT(*)                                  AS count,
+      AVG(prr.total_cost_usd)                   AS avg_cost,
+      ${prPeopleSql()}                          AS user_ids
     FROM pull_requests pr
-    LEFT JOIN pr_rollups prr
+    JOIN pr_rollups prr
       ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
-    WHERE pr.state = 'MERGED' AND pr.opened_at >= ${since}
+    WHERE pr.state = 'MERGED' AND pr.opened_at >= ${since} AND prr.total_cost_usd IS NOT NULL
+    GROUP BY 1
   `);
 
-  const r = rows[0];
+  const shown = shownRows(holdBack(rows, canViewIndividuals, (r) => r));
+  const side = (clean: boolean) => {
+    const row = rows.find((r) => r.clean === clean);
+    return {
+      avg: !row ? 0 : shown.includes(row) ? Number(row.avg_cost) : null,
+      count: Number(row?.count ?? 0),
+    };
+  };
+  const [clean, failed] = [side(true), side(false)];
   return {
-    cleanAvgCost: Number(r?.clean_avg_cost ?? 0),
-    cleanCount: Number(r?.clean_count ?? 0),
-    failedAvgCost: Number(r?.failed_avg_cost ?? 0),
-    failedCount: Number(r?.failed_count ?? 0),
+    cleanAvgCost: clean.avg,
+    cleanCount: clean.count,
+    failedAvgCost: failed.avg,
+    failedCount: failed.count,
   };
 }
 
@@ -202,6 +227,10 @@ export type JiraSpend = {
 };
 
 const UNCLASSIFIED = 'Unclassified';
+
+/** A ticket key names the work of one person, so hidden ones are counted, not named. */
+const countOnly = (hidden: Set<unknown>) =>
+  hidden.size > 0 ? { count: hidden.size, names: [] } : undefined;
 
 /**
  * Agent spend by Jira ticket, and the same tickets added up by project, epic, issue type,
@@ -319,15 +348,12 @@ export async function getJiraSpend(
   ): Held<R> => {
     const groups = groupItems(tickets, tables[index] ?? (() => null));
     const hiddenKeys = hidden.groups[index] ?? new Set<string>();
-    const out: Held<R> = [...groups]
+    const out = [...groups]
       .filter(([key]) => !hiddenKeys.has(key))
       .map(([key, list]) => toRow(key, list))
       .sort((a, b) => b.sessionCostUsd - a.sessionCostUsd)
       .slice(0, limit);
-    if (hiddenKeys.size > 0) {
-      out.hidden = { count: hiddenKeys.size, names: [] };
-    }
-    return out;
+    return held(out, countOnly(hiddenKeys));
   };
   const mergedOf = (list: Ticket[]) => list.reduce((sum, t) => sum + t.row.mergedPrs, 0);
   const sumOf = (index: number, value: (t: Ticket) => number) => {
@@ -341,13 +367,10 @@ export async function getJiraSpend(
         };
   };
 
-  const ticketRows: Held<JiraSpendRow> = tickets
+  const ticketRows = tickets
     .filter((t) => !hidden.items.has(t))
     .slice(0, ticketLimit)
     .map((t) => t.row);
-  if (hidden.items.size > 0) {
-    ticketRows.hidden = { count: hidden.items.size, names: [] };
-  }
   const points = sumOf(3, (t) => t.storyPoints);
   const value = sumOf(4, (t) => t.businessValue);
   return {
@@ -391,7 +414,7 @@ export async function getJiraSpend(
       ticketCount: points.ticketCount,
       totalStoryPoints: points.total,
     },
-    tickets: ticketRows,
+    tickets: held(ticketRows, countOnly(hidden.items)),
   };
 }
 
@@ -437,7 +460,13 @@ export type RepoRoiRow = {
 // Per-repo ROI quality: cost per merged PR alongside the outcome signals delivery's
 // top-repo table omits (revert rate, CI-clean rate). Ordered by spend so the
 // highest-investment repos surface first.
-export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[]> {
+//
+// Part of the total PR cost next to it, so a repo with one or two contributors is hidden.
+export async function getRoiByRepo(
+  since: Date,
+  canViewIndividuals: boolean,
+  limit = 10,
+): Promise<Held<RepoRoiRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       clean_merged_prs: bigint;
@@ -446,9 +475,11 @@ export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[
       repo_name: string;
       repo_owner: string;
       reverted_prs: bigint;
+      user_ids: string[] | null;
     }[]
   >(Prisma.sql`
     SELECT
+      ${prPeopleSql(Prisma.sql`pr.state = 'MERGED'`)}                               AS user_ids,
       r.github_owner                                                                 AS repo_owner,
       r.github_name                                                                  AS repo_name,
       COUNT(pr.github_id) FILTER (WHERE pr.state = 'MERGED')                          AS merged_prs,
@@ -465,10 +496,9 @@ export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[
     GROUP BY r.id, r.github_owner, r.github_name
     HAVING COUNT(pr.github_id) FILTER (WHERE pr.state = 'MERGED') > 0
     ORDER BY merged_spend DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((row) => {
+  const toRow = (row: (typeof rows)[number]): RepoRoiRow => {
     const merged = Number(row.merged_prs);
     const mergedSpend = Number(row.merged_spend ?? 0);
     const clean = Number(row.clean_merged_prs);
@@ -481,5 +511,9 @@ export async function getRoiByRepo(since: Date, limit = 10): Promise<RepoRoiRow[
       repoOwner: row.repo_owner,
       revertRate: merged > 0 ? Number(row.reverted_prs) / merged : 0,
     };
+  };
+  return holdBack(rows, canViewIndividuals, toRow, {
+    limit,
+    name: (r) => `${r.repo_owner}/${r.repo_name}`,
   });
 }

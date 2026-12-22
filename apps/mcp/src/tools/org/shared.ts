@@ -4,7 +4,11 @@ import {
   reportCsv,
   reportMarkdown,
 } from '@ai-agents-observability/queries/reporting';
-import { type Held, hiddenNote } from '@ai-agents-observability/queries/small-groups';
+import {
+  type Held,
+  type HiddenGroups,
+  hiddenNote,
+} from '@ai-agents-observability/queries/small-groups';
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
   asUntrusted,
@@ -125,9 +129,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date);
 }
 
+/** What `holdBack` left out of a list. At run time a `Held` list is an array with this on it. */
+const hiddenOf = (rows: unknown) => (rows as { hidden?: HiddenGroups }).hidden;
+
 /** A list of rows, also one whose rows were all hidden: its hint has to be told. */
 function isTable(v: unknown): v is unknown[] {
-  return Array.isArray(v) && (v.some(isPlainObject) || (v as Held<unknown>).hidden !== undefined);
+  return Array.isArray(v) && (v.some(isPlainObject) || hiddenOf(v) !== undefined);
 }
 
 function isScalar(v: unknown): boolean {
@@ -171,7 +178,7 @@ function rowsPanel(
   maxRows: number = MAX_PANEL_ROWS,
 ): PanelT {
   const objects = rows.filter(isPlainObject);
-  const held = hiddenNote((rows as Held<unknown>).hidden) ?? undefined;
+  const held = hiddenNote(hiddenOf(rows)) ?? undefined;
   const flat = objects.map((o) => new Map(flattenScalars(o)));
   const keys: string[] = [];
   const sample = new Map<string, unknown>();
@@ -243,8 +250,12 @@ export function toPanel(view: string, data: unknown, hint?: string): PanelT {
 }
 
 /** A bounded series as one panel, returned whole (see `MAX_SERIES_ROWS`). */
-export function toSeriesPanel(view: string, data: unknown[], hint?: string): PanelT {
-  return rowsPanel(view, data, hint, MAX_SERIES_ROWS);
+export function toSeriesPanel(
+  view: string,
+  data: unknown[] | Held<unknown>,
+  hint?: string,
+): PanelT {
+  return rowsPanel(view, data as unknown[], hint, MAX_SERIES_ROWS);
 }
 
 /**
@@ -278,11 +289,11 @@ export function toPanelWithExtras(
 }
 
 /** Panels for an object whose scalar part and each list are separately useful. */
-export function toPanels(view: string, data: Record<string, unknown>): PanelT[] {
+export function toPanels(view: string, data: Record<string, unknown>, hint?: string): PanelT[] {
   const scalars = Object.fromEntries(flattenScalars(data));
   const panels: PanelT[] = [];
   if (Object.keys(scalars).length > 0) {
-    panels.push(keyValuePanel(view, scalars));
+    panels.push(keyValuePanel(view, scalars, hint));
   }
   for (const [k, v] of Object.entries(data)) {
     if (isTable(v)) {

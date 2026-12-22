@@ -1,5 +1,5 @@
 import { parseDayBound } from '@ai-agents-observability/schemas';
-import { fmtDate } from './fmt';
+import { fmtDate, fmtDateTime } from './fmt';
 
 export type ReportRange = {
   /** A from/to window is in effect, so no trailing preset is selected. */
@@ -38,6 +38,20 @@ export function dayRangeProblem(rawFrom: RawParam, rawTo: RawParam): string | nu
     return `"${to}" is not a date. Use the form 2026-12-31.`;
   }
   return start && end && start > end ? 'The From date is after the To date.' : null;
+}
+
+/**
+ * A From/To filter for the reader. A report links with the exact time its period starts and
+ * ends, which a date input cannot hold: it gets the day (`dayInputValue`), and the chip says
+ * the time.
+ */
+export function dayFilterLabel(raw: string): string {
+  const at = parseDayBound(raw, 'start');
+  return at && /T/.test(raw) ? `${fmtDateTime(at)} UTC` : raw;
+}
+
+export function dayInputValue(at: Date | undefined): string {
+  return at?.toISOString().slice(0, 10) ?? '';
 }
 
 export function parseReportRange(

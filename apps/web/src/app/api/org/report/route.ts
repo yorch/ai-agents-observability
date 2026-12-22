@@ -3,6 +3,7 @@ import { withRouteLogging } from '@/lib/api-logging';
 import { getOrgReport, getOrgReportAnalytics } from '@/lib/reporting-queries';
 import { reportDays, reportResponse } from '@/lib/reporting-route';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { shownRows } from '@/lib/small-groups';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,10 +20,13 @@ export const GET = withRouteLogging('org.report', async (req: NextRequest) => {
   ]);
   report.notes.push(...notes);
   report.analytics = {
-    concurrency: concurrency.map((p) => ({ ...p, day: p.day.toISOString().slice(0, 10) })),
-    heatmap,
+    concurrency: shownRows(concurrency).map((p) => ({
+      ...p,
+      day: p.day.toISOString().slice(0, 10),
+    })),
+    heatmap: shownRows(heatmap),
     scatter,
-    trends: trends.map((p) => ({
+    trends: shownRows(trends).map((p) => ({
       costUsd: p.costUsd,
       day: p.day.toISOString().slice(0, 10),
       sessionCount: p.sessionCount,

@@ -8,7 +8,7 @@ import { TeamOverlapNote } from '@/components/team-org/TeamOverlapNote';
 import { Button, Card, Field, FilterPanel, Input, PageHeader, Select } from '@/components/ui';
 import { teamTitle } from '@/lib/page-title';
 import { parsePageParam } from '@/lib/pagination';
-import { dayRangeProblem } from '@/lib/reporting-range';
+import { dayFilterLabel, dayInputValue, dayRangeProblem } from '@/lib/reporting-range';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams, textParam } from '@/lib/route-params';
 import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
@@ -49,15 +49,17 @@ export default async function TeamSessionsPage({
   const from = rangeProblem ? undefined : textParam(search.from) || undefined;
   const to = rangeProblem ? undefined : textParam(search.to) || undefined;
 
+  const dateFrom = parseDayBound(from, 'start');
+  const dateTo = parseDayBound(to, 'end');
   const repo = textParam(search.repo) || undefined;
 
   const [{ sessions, total }, repos] = await Promise.all([
     listTeamSessions(visibleIds, {
-      from: parseDayBound(from, 'start'),
+      from: dateFrom,
       page,
       repo,
       status,
-      to: parseDayBound(to, 'end'),
+      to: dateTo,
     }),
     listTrendRepos(visibleIds),
   ]);
@@ -71,6 +73,12 @@ export default async function TeamSessionsPage({
     to,
   };
   const basePath = teamHref(slug, 'sessions');
+  const chipValue = (key: string, value: string) => {
+    if (key === 'status') {
+      return enumLabel(value);
+    }
+    return key === 'from' || key === 'to' ? dayFilterLabel(value) : value;
+  };
   const chips = Object.entries(active)
     .filter(([, value]) => Boolean(value))
     .map(([key, value]) => {
@@ -83,7 +91,7 @@ export default async function TeamSessionsPage({
       const qs = query.toString();
       return {
         href: qs ? `?${qs}` : basePath,
-        label: `${CHIP_LABELS[key]}: ${key === 'status' ? enumLabel(value ?? '') : value}`,
+        label: `${CHIP_LABELS[key]}: ${chipValue(key, value ?? '')}`,
       };
     });
 
@@ -141,10 +149,15 @@ export default async function TeamSessionsPage({
             </Select>
           </Field>
           <Field label="From" htmlFor="team-from-filter">
-            <Input id="team-from-filter" type="date" name="from" defaultValue={from} />
+            <Input
+              id="team-from-filter"
+              type="date"
+              name="from"
+              defaultValue={dayInputValue(dateFrom)}
+            />
           </Field>
           <Field label="To" htmlFor="team-to-filter">
-            <Input id="team-to-filter" type="date" name="to" defaultValue={to} />
+            <Input id="team-to-filter" type="date" name="to" defaultValue={dayInputValue(dateTo)} />
           </Field>
         </div>
         <Button type="submit" size="sm">

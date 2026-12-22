@@ -35,12 +35,18 @@ import {
   getOrgReportAnalytics,
 } from '@ai-agents-observability/queries/reporting-queries';
 import { getOrgRoiSummary } from '@ai-agents-observability/queries/roi-queries';
-import { sumRoutingSpend } from '@ai-agents-observability/queries/routing-queries';
+import {
+  hiddenRoutingNote,
+  sumRoutingSpend,
+} from '@ai-agents-observability/queries/routing-queries';
 import { getOrgCostDuration } from '@ai-agents-observability/queries/scatter-queries';
 import { getCategoryExposure } from '@ai-agents-observability/queries/security-queries';
 import {
+  type Held,
+  hiddenNote,
   MIN_GROUP_USERS,
   PR_COST_NOTE,
+  shownRows,
   VIEW_HIDDEN,
 } from '@ai-agents-observability/queries/small-groups';
 import { getOrgTrends } from '@ai-agents-observability/queries/trend-queries';
@@ -82,6 +88,10 @@ function seesIndividuals(ctx: ToolCtx): boolean {
   );
 }
 
+/** Said next to a number that is withheld, because an empty value reads as "none". */
+const NULL_IS_HIDDEN = `Null means hidden: fewer than ${MIN_GROUP_USERS} developers.`;
+const withheld = (...values: unknown[]) => (values.includes(null) ? NULL_IS_HIDDEN : undefined);
+
 export const orgGetOverviewTool = defineTool(orgGetOverview, async (ctx, input) => {
   const days = rangeDays(input.range);
   const since = rangeSince(input.range);
@@ -106,13 +116,21 @@ export const orgGetOverviewTool = defineTool(orgGetOverview, async (ctx, input) 
     Object.entries(summary.deltas).map(([k, v]) => [`delta_${k}`, v]),
   );
   const panels = [
-    toPanel('summary', { ...summary.current, ...flat }),
+    toPanel(
+      'summary',
+      { ...summary.current, ...flat },
+      summary.prior === null ? 'No change shown: the prior period is hidden.' : undefined,
+    ),
     toPanel('cost_by_team', byTeam),
     toPanel('cost_by_model', byModel),
     toPanel('top_tools', tools),
     ...toPanels('effectiveness', effectiveness as unknown as Record<string, unknown>),
     toPanel('friction_trend', friction),
-    ...toPanels('oversight', oversight as unknown as Record<string, unknown>),
+    ...toPanels(
+      'oversight',
+      oversight as unknown as Record<string, unknown>,
+      withheld(oversight.lowOversightShare),
+    ),
     toPanel('cohort_friction', cohort),
     ...toPanels('adoption_funnel', funnel as unknown as Record<string, unknown>),
   ];
@@ -137,10 +155,11 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
       : undefined;
   const panel = async (view: string, load: () => Promise<unknown>, note?: string) =>
     toPanelWithExtras(view, await load(), [note, ignored].filter(Boolean).join(' ') || undefined);
-  const series = async (view: string, load: () => Promise<unknown[]>) =>
+  const series = async (view: string, load: () => Promise<unknown[] | Held<unknown>>) =>
     toSeriesPanel(view, await load(), ignored);
 
-  // PR numbers are not held back: a PR's cost and outcome are org facts (docs/mcp/DESIGN.md).
+  // The PR views do not depend on who was active: their totals are org facts, and the parts of
+  // them that are about too few people come back null (docs/mcp/DESIGN.md).
   const individuals = seesIndividuals(ctx);
   const repo = REPO_VIEWS.has(input.view) ? input.repo : undefined;
   if (!PR_VIEWS.has(input.view) && (await orgViewIsHidden(since, individuals, { repo }))) {
@@ -157,12 +176,24 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
       // Per-team detail is admin-only; other viewers see the org medians (web parity).
       return isOrgAdmin(ctx.principal.orgRole)
         ? toPanel('benchmarks', result.teams, ignored)
-        : toPanel('benchmarks', result.medians, ignored);
+        : toPanel(
+            'benchmarks',
+            result.medians,
+            [
+              result.teams.hidden && 'Medians of the teams that are not hidden.',
+              hiddenNote(result.teams.hidden, 'team'),
+              ignored,
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined,
+          );
     }
     case 'delivery':
       return panel('delivery', () => getOrgPRDeliveryStats(since), PR_COST_NOTE);
-    case 'governance':
-      return panel('governance', () => getOrgOversight(since, individuals));
+    case 'governance': {
+      const oversight = await getOrgOversight(since, individuals);
+      return panel('governance', async () => oversight, withheld(oversight.lowOversightShare));
+    }
     case 'knowledge':
       return panel('knowledge', () => getKnowledgeTopics(since), SMALL_GROUPS);
     case 'mcp':
@@ -173,8 +204,11 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
       return panel('prompts', () => getPromptIntents(since), SMALL_GROUPS);
     case 'quality':
       return panel('quality', () => getOutcomesByFrictionBand(since, individuals), PR_COST_NOTE);
-    case 'roi':
-      return panel('roi', () => getOrgRoiSummary(since), PR_COST_NOTE);
+    case 'roi': {
+      const summary = await getOrgRoiSummary(since, individuals);
+      const note = [withheld(summary.revertedSpendUsd), PR_COST_NOTE].filter(Boolean).join(' ');
+      return panel('roi', async () => summary, note);
+    }
     case 'security':
       return panel('security', () => getCategoryExposure(since, individuals));
     case 'skills':
@@ -214,10 +248,13 @@ export const orgGetReportTool = defineTool(orgGetReport, async (ctx, input) => {
   ]);
   digest.notes.push(...notes);
   digest.analytics = {
-    concurrency: concurrency.map((p) => ({ ...p, day: p.day.toISOString().slice(0, 10) })),
-    heatmap,
+    concurrency: shownRows(concurrency).map((p) => ({
+      ...p,
+      day: p.day.toISOString().slice(0, 10),
+    })),
+    heatmap: shownRows(heatmap),
     scatter,
-    trends: trends.map((p) => ({
+    trends: shownRows(trends).map((p) => ({
       costUsd: p.costUsd,
       day: p.day.toISOString().slice(0, 10),
       sessionCount: p.sessionCount,
@@ -252,15 +289,20 @@ export const orgSimulateModelRoutingTool = defineTool(
       );
     }
     const { callCount, spendUsd } = sumRoutingSpend(
-      routing,
+      shownRows(routing),
       agentType,
       from,
       policy.cheapCategories,
     );
     const rows = toPanel(
       'routing_source',
-      routing.filter((r) => r.agentType === agentType && r.model === from),
+      shownRows(routing).filter((r) => r.agentType === agentType && r.model === from),
     );
+    const hidden = hiddenRoutingNote(routing.hidden, from, policy.cheapCategories);
+    if (spendUsd === null && hidden) {
+      // Zeros here would say that the model cost nothing.
+      throw new McpToolError('not_found', `Savings cannot be estimated. ${hidden}`);
+    }
     if (spendUsd === null) {
       return {
         current_spend_usd: '0',
@@ -290,7 +332,13 @@ export const orgSimulateModelRoutingTool = defineTool(
       current_spend_usd: String(spendUsd),
       estimated_savings_ratio: result.savingRate,
       estimated_savings_usd: String(result.estimatedSavingUsd * monthly),
-      rows: { ...rows, hint: 'Savings are a monthly estimate.' },
+      rows: {
+        ...rows,
+        hint: ['Savings are a monthly estimate.', hidden && `Partial. ${hidden}`]
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 200),
+      },
     };
   },
 );

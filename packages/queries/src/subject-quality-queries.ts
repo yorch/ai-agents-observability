@@ -12,7 +12,8 @@ import {
 } from '@ai-agents-observability/schemas';
 
 import { getPrisma } from './db';
-import { type Held, holdBack } from './small-groups';
+import { mcpHidingPlan, skillHidingPlan } from './shared-totals';
+import { groupIsShown, type Held, held, holdBack } from './small-groups';
 import { fisherExactTwoTailed } from './stats';
 
 /**
@@ -84,8 +85,11 @@ export type SubjectQualityRow = {
   /** `skill` / `slash` for skills; always `mcp_server` for MCP rows. */
   kind: string;
   name: string;
-  /** Sessions that never invoked the subject, matched on shape. */
-  without: SubjectArm;
+  /**
+   * Sessions that never invoked the subject, matched on shape. Null: hidden, because one or
+   * two developers are behind them.
+   */
+  without: SubjectArm | null;
   /** Sessions that invoked the subject at least once. */
   with: SubjectArm;
 };
@@ -109,9 +113,11 @@ export type SubjectComparison = {
  * Pure, so the gate and the test are unit-testable without a database.
  */
 export function compareSubjectOutcomes(row: SubjectQualityRow): SubjectComparison[] {
+  const { without } = row;
   const gated =
+    without === null ||
     row.with.sessionCount < SUBJECT_MIN_SESSIONS_PER_ARM ||
-    row.without.sessionCount < SUBJECT_MIN_SESSIONS_PER_ARM;
+    without.sessionCount < SUBJECT_MIN_SESSIONS_PER_ARM;
 
   const arms: {
     key: SubjectComparison['outcome'];
@@ -124,9 +130,9 @@ export function compareSubjectOutcomes(row: SubjectQualityRow): SubjectCompariso
 
   return arms.map(({ hit, key, total }) => {
     const withTotal = total(row.with);
-    const withoutTotal = total(row.without);
+    const withoutTotal = without ? total(without) : 0;
     const withHit = hit(row.with);
-    const withoutHit = hit(row.without);
+    const withoutHit = without ? hit(without) : 0;
     const measurable =
       !gated &&
       withTotal >= SUBJECT_MIN_SESSIONS_PER_ARM &&
@@ -167,7 +173,7 @@ function userFilter(visibleIds: string[]): Prisma.Sql {
  */
 function scopedSessions(visibleIds: string[], since: Date): Prisma.Sql {
   return Prisma.sql`
-    SELECT s.session_id, s.shape_label, s.friction_score, s.pr_ci_status
+    SELECT s.session_id, s.user_id, s.shape_label, s.friction_score, s.pr_ci_status
     FROM interactive_sessions s
     WHERE s.user_id IN (${userFilter(visibleIds)})
       AND s.started_at >= ${since}
@@ -243,6 +249,7 @@ type ArmRow = {
   name: string;
   reverted_prs: bigint;
   session_count: bigint;
+  user_count: bigint;
 };
 
 const EMPTY_ARM: SubjectArm = {
@@ -266,9 +273,11 @@ async function subjectQuality(
   invocationsFor: (visibleIds: string[], since: Date) => Prisma.Sql,
   limit: number,
   canViewIndividuals: boolean,
+  /** What the usage tables on the same page hide. */
+  isHidden: (subject: { kind: string; name: string }) => boolean,
 ): Promise<Held<SubjectQualityRow>> {
   if (visibleIds.length === 0) {
-    return [];
+    return held([]);
   }
   const prisma = getPrisma();
   const scoped = scopedSessions(visibleIds, since);
@@ -316,7 +325,7 @@ async function subjectQuality(
   `);
 
   if (profiles.length === 0) {
-    return [];
+    return held([]);
   }
 
   // Matched arms. `shape_mix` is the match: the comparison pool for a subject is
@@ -342,7 +351,7 @@ async function subjectQuality(
       GROUP BY 1, 2, 3
     ),
     paired AS (
-      SELECT sm.name, sm.kind, sc.session_id, sc.friction_score, sc.pr_ci_status,
+      SELECT sm.name, sm.kind, sc.session_id, sc.user_id, sc.friction_score, sc.pr_ci_status,
              (i.session_id IS NOT NULL) AS invoked
       FROM shape_mix sm
       JOIN scoped sc    ON sc.shape_label = sm.shape_label
@@ -351,6 +360,7 @@ async function subjectQuality(
     )
     SELECT p.name, p.kind, p.invoked,
            COUNT(*)::bigint                                                        AS session_count,
+           COUNT(DISTINCT p.user_id)::bigint                                       AS user_count,
            PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY p.friction_score)           AS median_friction,
            COUNT(*) FILTER (WHERE po.merged)::bigint                               AS merged_prs,
            COUNT(*) FILTER (WHERE po.reverted)::bigint                             AS reverted_prs,
@@ -361,9 +371,18 @@ async function subjectQuality(
     GROUP BY p.name, p.kind, p.invoked
   `);
 
-  const armIndex = new Map<string, SubjectArm>();
+  const armIndex = new Map<string, SubjectArm | null>();
+  const armOf = (p: ProfileRow, invoked: boolean) => {
+    const arm = armIndex.get(`${p.kind}\u0000${p.name}\u0000${invoked}`);
+    return arm === undefined ? EMPTY_ARM : arm;
+  };
   for (const a of arms) {
-    armIndex.set(`${a.kind}\u0000${a.name}\u0000${a.invoked}`, {
+    const key = `${a.kind}\u0000${a.name}\u0000${a.invoked}`;
+    if (!groupIsShown(Number(a.user_count), canViewIndividuals)) {
+      armIndex.set(key, null);
+      continue;
+    }
+    armIndex.set(key, {
       ciClean: Number(a.ci_clean),
       ciKnown: Number(a.ci_known),
       medianFriction: a.median_friction === null ? null : Number(a.median_friction),
@@ -384,10 +403,10 @@ async function subjectQuality(
       invocations: Number(p.invocations),
       kind: p.kind,
       name: p.name,
-      with: armIndex.get(`${p.kind}\u0000${p.name}\u0000true`) ?? EMPTY_ARM,
-      without: armIndex.get(`${p.kind}\u0000${p.name}\u0000false`) ?? EMPTY_ARM,
+      with: armOf(p, true) ?? EMPTY_ARM,
+      without: armOf(p, false),
     }),
-    { limit, name: (p) => p.name },
+    { alsoHide: (p) => isHidden(p), limit, name: (p) => p.name },
   );
 }
 
@@ -398,7 +417,10 @@ export async function getSkillQuality(
   /** False for an org viewer who may not see individuals: see small-groups.ts. */
   canViewIndividuals = true,
 ): Promise<Held<SubjectQualityRow>> {
-  return subjectQuality(visibleIds, since, skillInvocations, limit, canViewIndividuals);
+  const isHidden = await skillHidingPlan(visibleIds, since, canViewIndividuals);
+  return subjectQuality(visibleIds, since, skillInvocations, limit, canViewIndividuals, (s) =>
+    isHidden('skill', s.kind, s.name),
+  );
 }
 
 export async function getMcpQuality(
@@ -408,7 +430,10 @@ export async function getMcpQuality(
   /** False for an org viewer who may not see individuals: see small-groups.ts. */
   canViewIndividuals = true,
 ): Promise<Held<SubjectQualityRow>> {
-  return subjectQuality(visibleIds, since, mcpInvocations, limit, canViewIndividuals);
+  const isHidden = await mcpHidingPlan(visibleIds, since, canViewIndividuals);
+  return subjectQuality(visibleIds, since, mcpInvocations, limit, canViewIndividuals, (s) =>
+    isHidden('server', s.name),
+  );
 }
 
 // ── MCP failure split ────────────────────────────────────────────────────────
@@ -442,8 +467,9 @@ export async function getMcpFailureSplit(
   canViewIndividuals = true,
 ): Promise<Held<McpFailureRow>> {
   if (visibleIds.length === 0) {
-    return [];
+    return held([]);
   }
+  const isHidden = await mcpHidingPlan(visibleIds, since, canViewIndividuals);
   const rows = await getPrisma().$queryRaw<
     {
       calls: bigint;
@@ -487,7 +513,7 @@ export async function getMcpFailureSplit(
       toolErrors: Number(r.tool_errors),
       unavailable: Number(r.unavailable),
     }),
-    { name: (r) => r.mcp_server },
+    { alsoHide: (r) => isHidden('server', r.mcp_server), name: (r) => r.mcp_server },
   );
 }
 
@@ -514,7 +540,7 @@ export async function getDeprecationCandidates(
   canViewIndividuals = true,
 ): Promise<Held<DeprecationCandidate>> {
   if (visibleIds.length === 0) {
-    return [];
+    return held([]);
   }
   const users = userFilter(visibleIds);
   const rows = await getPrisma().$queryRaw<

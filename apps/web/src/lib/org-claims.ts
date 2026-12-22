@@ -9,7 +9,7 @@ import {
 import type { GuardMetrics, ProjectionInput, RegisteredProjection } from './projections';
 import { rangeFrom, recordProjections, startOfUtcDay } from './projections';
 import { computeRoutingRecommendations, type RoutingRecommendation } from './routing-queries';
-import { groupIsShown, type Held } from './small-groups';
+import { groupIsShown, type Held, shownRows } from './small-groups';
 
 /**
  * Registers the forecasts of the org pages.
@@ -26,15 +26,15 @@ const DAY_MS = 86_400_000;
 export const ROUTING_CLAIM_DAYS = 30;
 
 /**
- * Whether this reader may see a claim. It records how many developers were behind it; one
- * from before that was recorded says nothing, and only its outcome can hide it.
+ * Whether this reader may see a claim. It records how many developers were behind it. One
+ * from before that was recorded may be about a single person, so it is hidden.
  */
 export function claimIsShown(
   claim: { metadata?: Record<string, unknown> },
   canViewIndividuals: boolean,
 ): boolean {
   const { developers } = claim.metadata ?? {};
-  return typeof developers !== 'number' || groupIsShown(developers, canViewIndividuals);
+  return canViewIndividuals || (typeof developers === 'number' && groupIsShown(developers, false));
 }
 
 /**
@@ -78,10 +78,11 @@ export async function registerSpendClaims(opts: {
   now: Date;
 }): Promise<SpendClaims> {
   const { budget, guardBaseline, last7Start, monthStart, now } = opts;
-  const [org, teams] = await Promise.all([
+  const [org, teamRows] = await Promise.all([
     getSpendForecast(monthStart, last7Start, true),
     getTeamSpendForecast(last7Start, true),
   ]);
+  const teams = shownRows(teamRows);
   const last7Spend = org.last7Spend ?? 0;
   const mtdSpend = org.mtdSpend ?? 0;
   const dayOfMonth = now.getDate();
@@ -179,7 +180,8 @@ export async function registerRoutingClaims(opts: {
   since: Date;
 }): Promise<{ claims: RoutingClaim[]; rows: Held<OrgRoutingRow> }> {
   const { guardBaseline, now, rangeDays, since } = opts;
-  const rows = await getOrgModelRoutingBreakdown(since, true);
+  const allRows = await getOrgModelRoutingBreakdown(since, true);
+  const rows = shownRows(allRows);
   const policies = await getModelPolicies(rows.map((r) => r.agentType));
   const byModel = new Map<string, RoutingRecommendation[]>();
   for (const rec of computeRoutingRecommendations(rows, rangeDays, policies).recommendations) {
@@ -234,7 +236,7 @@ export async function registerRoutingClaims(opts: {
     const projection = registered.find((p) => p.segment === model);
     return projection ? [{ projection, recommendations }] : [];
   });
-  return { claims, rows };
+  return { claims, rows: allRows };
 }
 
 /**

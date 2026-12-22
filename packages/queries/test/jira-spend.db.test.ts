@@ -5,6 +5,7 @@ import { setQueriesDbForTesting } from '../src/db';
 import { getSpendActuals } from '../src/projection-queries';
 import { getDefectAttributions } from '../src/quality-queries';
 import { getJiraSpend } from '../src/roi-queries';
+import { shownRows } from '../src/small-groups';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
@@ -134,7 +135,9 @@ describe.skipIf(!RUN_DB_TESTS)('spend per ticket, epic and project (real Postgre
   it('an admin sees every ticket, and the groups add up to them', async () => {
     const all = await getJiraSpend(since, true, wide);
     // An opted-out developer's session is not in it (QC-1).
-    expect(Object.fromEntries(all.tickets.map((t) => [t.jiraKey, t.sessionCostUsd]))).toEqual({
+    expect(
+      Object.fromEntries(shownRows(all.tickets).map((t) => [t.jiraKey, t.sessionCostUsd])),
+    ).toEqual({
       'QA-1': 3,
       'QA-2': 1,
       'QA-3': 4,
@@ -144,12 +147,12 @@ describe.skipIf(!RUN_DB_TESTS)('spend per ticket, epic and project (real Postgre
       'QC-1': 2,
       'QC-2': 2,
     });
-    expect(all.projects).toMatchObject([
+    expect(shownRows(all.projects)).toMatchObject([
       { mergedPrs: 1, projectKey: 'QA', sessionCostUsd: 17, ticketCount: 5 },
       { projectKey: 'QC', sessionCostUsd: 4 },
       { projectKey: 'QB', sessionCostUsd: 1 },
     ]);
-    expect(all.epics.map((e) => [e.epicKey, e.sessionCostUsd])).toEqual([
+    expect(shownRows(all.epics).map((e) => [e.epicKey, e.sessionCostUsd])).toEqual([
       ['QA-90', 8],
       ['QA-91', 5],
     ]);
@@ -159,13 +162,13 @@ describe.skipIf(!RUN_DB_TESTS)('spend per ticket, epic and project (real Postgre
 
   it('a reader of totals gets no ticket or project of one or two developers', async () => {
     const held = await getJiraSpend(since, false, wide);
-    const shown = held.tickets.map((t) => t.jiraKey);
+    const shown = shownRows(held.tickets).map((t) => t.jiraKey);
     for (const key of ['QA-2', 'QB-1', 'QC-1', 'QC-2']) {
       expect(shown).not.toContain(key);
     }
     // Five developers' sessions, but its PR spend is one developer's.
     expect(shown).not.toContain('QA-5');
-    expect(held.projects.map((p) => p.projectKey)).not.toContain('QB');
+    expect(shownRows(held.projects).map((p) => p.projectKey)).not.toContain('QB');
     expect(held.tickets.hidden).toEqual({ count: 8 - shown.length, names: [] });
     expect(held.projects.hidden?.count).toBeGreaterThanOrEqual(1);
     // The only estimated ticket is Eve's.
@@ -174,12 +177,14 @@ describe.skipIf(!RUN_DB_TESTS)('spend per ticket, epic and project (real Postgre
 
   it('what is left of a visible epic or project is never one or two developers', async () => {
     const held = await getJiraSpend(since, false, wide);
-    expect(held.projects.map((p) => p.projectKey)).toContain('QA');
-    const shown = new Set(held.tickets.map((t) => t.jiraKey));
+    expect(shownRows(held.projects).map((p) => p.projectKey)).toContain('QA');
+    const shown = new Set(shownRows(held.tickets).map((t) => t.jiraKey));
     const workersOf = (rows: typeof TICKETS) => new Set(rows.flatMap(([, , w]) => w)).size;
     const groups = [
-      ...held.epics.map((e) => TICKETS.filter(([, epic]) => epic === e.epicKey)),
-      ...held.projects.map((p) => TICKETS.filter(([key]) => key.startsWith(p.projectKey))),
+      ...shownRows(held.epics).map((e) => TICKETS.filter(([, epic]) => epic === e.epicKey)),
+      ...shownRows(held.projects).map((p) =>
+        TICKETS.filter(([key]) => key.startsWith(p.projectKey)),
+      ),
     ];
     for (const group of groups) {
       expect([1, 2]).not.toContain(workersOf(group.filter(([key]) => !shown.has(key))));

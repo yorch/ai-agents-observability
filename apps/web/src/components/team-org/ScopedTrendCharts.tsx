@@ -11,16 +11,19 @@ import {
 } from '@/components/ui';
 import { fmtDayShort, fmtUsd } from '@/lib/fmt';
 import type { CostDurationPoint } from '@/lib/scatter-queries';
+import { type Held, held, shownRows } from '@/lib/small-groups';
 import type { ActivityHeatmapCell, ConcurrencyPoint, ScopedTrendPoint } from '@/lib/trend-queries';
 import { ActivityCalendar, type TrendPeriod } from './ActivityCalendar';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import { CostDurationScatter } from './CostDurationScatter';
+import { HiddenNote } from './HiddenGroups';
 import { WeeklyDigestTable } from './WeeklyDigestTable';
 
 export type { TrendPeriod };
 
 const MIN_POINTS = 2;
-const X_TITLE = 'Day (UTC), active days only';
+const xTitleOf = (rows: Held<unknown>) =>
+  rows.hidden ? 'Day (UTC), without hidden and inactive days' : 'Day (UTC), active days only';
 
 function modelSeries(points: ScopedTrendPoint[]) {
   const totals = new Map<string, number>();
@@ -34,27 +37,31 @@ function modelSeries(points: ScopedTrendPoint[]) {
 }
 
 export function ScopedTrendCharts({
-  points,
+  points: rows,
   scatter,
   aggregateScatter = false,
-  concurrency = [],
-  heatmap = [],
+  concurrency = held<ConcurrencyPoint>([]),
+  heatmap = held<ActivityHeatmapCell>([]),
   drilldownHref,
   period,
   timezone = 'UTC',
 }: {
   /** The window `points` was queried for. */
   period: TrendPeriod;
-  points: ScopedTrendPoint[];
+  points: Held<ScopedTrendPoint>;
   scatter?: CostDurationPoint[];
   aggregateScatter?: boolean;
-  concurrency?: ConcurrencyPoint[];
-  heatmap?: ActivityHeatmapCell[];
+  concurrency?: Held<ConcurrencyPoint>;
+  heatmap?: Held<ActivityHeatmapCell>;
   drilldownHref?: string | undefined;
   /** IANA zone the heatmap was bucketed in; defaults to UTC. */
   timezone?: string | undefined;
 }) {
+  const points = shownRows(rows);
+  const parallel = shownRows(concurrency);
   const models = modelSeries(points);
+  const tooFew = rows.hidden ? 'shown days' : 'active days';
+  const xTitle = xTitleOf(rows);
   const namedModels = new Set(models.filter((model) => model !== 'Other'));
   const enough = points.length >= MIN_POINTS;
   const chartData = points.map((point) => ({
@@ -81,16 +88,14 @@ export function ScopedTrendCharts({
       )}
       <Card title="Daily cost" caption="Cost of the sessions that started each day, by model.">
         {!enough ? (
-          <CardEmpty>
-            No cost trend in this period. A trend needs at least two active days.
-          </CardEmpty>
+          <CardEmpty>No cost trend in this period. A trend needs at least two {tooFew}.</CardEmpty>
         ) : (
           <BarChart
             axisFormat={axisMoney}
             data={chartData}
             format={fmtUsd}
             series={models}
-            xTitle={X_TITLE}
+            xTitle={xTitle}
             yTitle="Cost (USD)"
           />
         )}
@@ -98,7 +103,7 @@ export function ScopedTrendCharts({
       <Card title="Daily sessions" caption="Sessions that started each day.">
         {!enough ? (
           <CardEmpty>
-            No session trend in this period. A trend needs at least two active days.
+            No session trend in this period. A trend needs at least two {tooFew}.
           </CardEmpty>
         ) : (
           <BarChart
@@ -109,7 +114,7 @@ export function ScopedTrendCharts({
             series={['Sessions']}
             format={(value) => value.toLocaleString()}
             integer
-            xTitle={X_TITLE}
+            xTitle={xTitle}
             yTitle="Sessions"
           />
         )}
@@ -119,8 +124,11 @@ export function ScopedTrendCharts({
         caption="The exact values behind the charts."
         className="lg:col-span-2"
       >
+        <HiddenNote noun="day" rows={rows} />
         {points.length === 0 ? (
-          <CardEmpty>No activity in this period.</CardEmpty>
+          rows.hidden ? null : (
+            <CardEmpty>No activity in this period.</CardEmpty>
+          )
         ) : (
           <details className="text-sm text-text-2">
             <summary className="cursor-pointer text-text-3">View daily data</summary>
@@ -142,27 +150,37 @@ export function ScopedTrendCharts({
           </details>
         )}
       </Card>
-      <ActivityCalendar period={period} points={points} />
+      <ActivityCalendar period={period} points={rows} />
       <ActivityHeatmap cells={heatmap} timezone={timezone} />
-      <WeeklyDigestTable className="lg:col-span-2" points={points} />
+      <WeeklyDigestTable className="lg:col-span-2" points={rows} />
       {drilldownHref && !scatter && (
         <ButtonLink href={drilldownHref} size="sm" variant="secondary">
           Explore sessions in this period
         </ButtonLink>
       )}
-      {concurrency.length > 0 && <ConcurrencyCharts points={concurrency} />}
+      {parallel.length > 0 ? (
+        <ConcurrencyCharts rows={concurrency} />
+      ) : (
+        concurrency.hidden && (
+          <Card title="Parallel sessions">
+            <HiddenNote noun="day" rows={concurrency} />
+          </Card>
+        )
+      )}
     </div>
   );
 }
 
-function ConcurrencyCharts({ points }: { points: ConcurrencyPoint[] }) {
-  const active = points.filter((point) => point.sessionCount > 0);
+function ConcurrencyCharts({ rows }: { rows: Held<ConcurrencyPoint> }) {
+  const xTitle = xTitleOf(rows);
+  const empty = (text: string) => (rows.hidden ? null : <CardEmpty>{text}</CardEmpty>);
+  const active = shownRows(rows).filter((point) => point.sessionCount > 0);
   const peak = Math.max(...active.map((point) => point.peakConcurrent), 0);
   return (
     <div className="grid grid-cols-1 gap-6 lg:col-span-2 lg:grid-cols-2">
       <Card title="Parallel sessions" caption="The most sessions open at the same moment, per day.">
         {active.length === 0 ? (
-          <CardEmpty>No parallel activity in this period.</CardEmpty>
+          empty('No parallel activity in this period.')
         ) : (
           <BarChart
             data={active.map((point) => ({
@@ -172,11 +190,12 @@ function ConcurrencyCharts({ points }: { points: ConcurrencyPoint[] }) {
             series={['Peak parallel sessions']}
             format={(value) => value.toLocaleString()}
             integer
-            xTitle={X_TITLE}
+            xTitle={xTitle}
             yTitle="Sessions at once"
           />
         )}
         <p className="mt-3 text-xs text-text-3">
+          {rows.hidden && 'Without the hidden days: '}
           {peak > 1
             ? `The highest overlap was ${peak.toLocaleString()} sessions.`
             : 'No overlapping sessions were recorded.'}
@@ -187,7 +206,7 @@ function ConcurrencyCharts({ points }: { points: ConcurrencyPoint[] }) {
         caption="Share of each day's sessions that overlapped another session."
       >
         {active.length === 0 ? (
-          <CardEmpty>No session overlap in this period.</CardEmpty>
+          empty('No session overlap in this period.')
         ) : (
           <BarChart
             data={active.map((point) => ({
@@ -197,7 +216,7 @@ function ConcurrencyCharts({ points }: { points: ConcurrencyPoint[] }) {
             series={['Sessions with overlap']}
             axisFormat={axisPercent}
             format={(value) => `${value.toFixed(0)}%`}
-            xTitle={X_TITLE}
+            xTitle={xTitle}
             yTitle="Share of sessions (%)"
           />
         )}
@@ -207,8 +226,9 @@ function ConcurrencyCharts({ points }: { points: ConcurrencyPoint[] }) {
         caption="The exact values behind the charts."
         className="lg:col-span-2"
       >
+        <HiddenNote noun="day" rows={rows} />
         {active.length === 0 ? (
-          <CardEmpty>No parallel activity in this period.</CardEmpty>
+          empty('No parallel activity in this period.')
         ) : (
           <details className="text-sm text-text-2">
             <summary className="cursor-pointer text-text-3">View daily data</summary>

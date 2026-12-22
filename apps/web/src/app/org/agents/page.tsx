@@ -1,9 +1,8 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { AgentComparisonTable } from '@/components/team-org/AgentComparisonTable';
 import { AgentsTable } from '@/components/team-org/AgentsTable';
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldStat, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { EmptyState, Stat } from '@/components/ui';
 import { getAttributionCoverage, sumAttributed } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
 import {
@@ -39,13 +38,6 @@ export default async function OrgAgentsPage({
     getAttributionCoverage(visibleIds, since),
   ]);
 
-  const totalSpawns = agents.reduce((s, a) => s + a.spawnCount, 0);
-  const distinctTypes = agents.filter((a) => a.subagentType !== null).length;
-  // Nullable on purpose: a window with no turn linkage has no attributed cost,
-  // which is a different claim from $0.00 and must not be rendered as one.
-  const attributed = sumAttributed(agents.map((a) => a.attributedCostUsd));
-  const downstream = sumAttributed(agents.map((a) => a.downstreamCostUsd));
-
   return (
     <div className="space-y-8">
       <PageHeader
@@ -56,37 +48,44 @@ export default async function OrgAgentsPage({
       />
 
       <AgentComparisonTable rows={agentComparison} />
-      <HiddenNote noun="agent" rows={agentComparison} />
 
       <h2 className="pt-2 text-sm font-semibold text-text-2">Subagent usage</h2>
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label="Subagent starts" value={totalSpawns.toLocaleString()} />
-        <Stat label="Agent types" value={distinctTypes.toString()} />
+        <HeldStat
+          label="Subagent starts"
+          noun="type"
+          rows={agents}
+          value={(shown) => shown.reduce((s, a) => s + a.spawnCount, 0).toLocaleString()}
+        />
+        <HeldStat
+          label="Agent types"
+          noun="type"
+          rows={agents}
+          value={(shown) => shown.filter((a) => a.subagentType !== null).length.toString()}
+        />
         {/* P14-004. Two lenses on the same dollars, never a total — hence two
-            tiles with distinct labels rather than one "cost" figure. */}
-        <Stat
+            tiles with distinct labels rather than one "cost" figure. A period with
+            no turn linkage has no such cost, and shows a dash rather than $0.00. */}
+        <HeldStat
+          noun="type"
+          rows={agents}
           label="Turn-share cost"
           sub="Issuing turn's cost, split across its tool calls"
-          value={fmtUsdOrDash(attributed)}
+          value={(shown) => fmtUsdOrDash(sumAttributed(shown.map((a) => a.attributedCostUsd)))}
         />
-        <Stat
+        <HeldStat
+          noun="type"
+          rows={agents}
           label="Downstream cost"
           sub="Input-side cost their output added to the next turn"
-          value={fmtUsdOrDash(downstream)}
+          value={(shown) => fmtUsdOrDash(sumAttributed(shown.map((a) => a.downstreamCostUsd)))}
         />
       </div>
 
       <CostAttributionNote coverage={coverage} />
 
-      <HiddenNote noun="subagent type" rows={agents} />
-      {agents.length === 0 ? (
-        agents.hidden ? null : (
-          <EmptyState>No subagent activity recorded in the last {range} days.</EmptyState>
-        )
-      ) : (
-        <AgentsTable agents={agents} totalSpawns={totalSpawns} />
-      )}
+      <AgentsTable agents={agents} />
     </div>
   );
 }

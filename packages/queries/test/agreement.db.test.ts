@@ -18,6 +18,7 @@ import { getOrgReport, getOrgReportAnalytics } from '../src/reporting-queries';
 import { getOrgCostDuration } from '../src/scatter-queries';
 import * as security from '../src/security-queries';
 import * as sessions from '../src/sessions-queries';
+import { type Held, shownRows } from '../src/small-groups';
 import * as quality from '../src/subject-quality-queries';
 import * as team from '../src/team-queries';
 import * as trends from '../src/trend-queries';
@@ -214,18 +215,18 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
     expect(current.sessionCount).toBe(all.sessionCount);
     expect(current.totalCostUsd).toBeCloseTo(all.totalCostUsd, 6);
 
-    const models = await org.getCostByModel(since, true);
+    const models = shownRows(await org.getCostByModel(since, true));
     expect(sum(models, (m) => m.costUsd)).toBeCloseTo(all.totalCostUsd, 4);
-    const detail = await org.getOrgModelDetail(since, true);
+    const detail = shownRows(await org.getOrgModelDetail(since, true));
     expect(sum(detail, (m) => m.totalCostUsd)).toBeCloseTo(all.totalCostUsd, 4);
     expect(detail.find((m) => m.model === `small-${tag}`)?.totalCostUsd).toBe(4);
 
-    const days = await trends.getOrgTrends(since, true);
+    const days = shownRows(await trends.getOrgTrends(since, true));
     expect(sum(days, (d) => d.sessionCount)).toBe(all.sessionCount);
     expect(sum(days, (d) => d.costUsd)).toBeCloseTo(all.totalCostUsd, 4);
 
-    const top = await org.getOrgTopTools(since, true, 10_000);
-    const stats = await org.getToolStats(since, true, 10_000);
+    const top = shownRows(await org.getOrgTopTools(since, true, 10_000));
+    const stats = shownRows(await org.getToolStats(since, true, 10_000));
     for (const name of ['Bash', 'Grep']) {
       expect(top.find((t) => t.toolName === name)?.callCount).toBe(
         stats.find((t) => t.toolName === name)?.callCount,
@@ -236,13 +237,13 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
   });
 
   it('org: the headline of a model is the same for a team, a repo and the org', async () => {
-    const teams = await org.getCostByTeam(since, true);
+    const teams = shownRows(await org.getCostByTeam(since, true));
     expect(teams.find((t) => t.teamSlug === `big-${tag}`)).toMatchObject({
       costUsd: 9,
       sessionCount: 3,
       userCount: 3,
     });
-    const repos = await org.getCostByRepo(since, true);
+    const repos = shownRows(await org.getCostByRepo(since, true));
     expect(repos.find((r) => r.repoName === `solo-${tag}`)).toMatchObject({ costUsd: 3 });
   });
 
@@ -254,17 +255,18 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
         org.getTeamSpendForecast(since, canView),
       ]);
     const solo = `solo-${tag}`;
-    expect((await view(true)).map((rows) => rows.some((r) => r.teamSlug === solo))).toEqual([
+    const slugs = (rows: Held<{ teamSlug: string }>) => shownRows(rows).map((r) => r.teamSlug);
+    expect((await view(true)).map((rows) => slugs(rows).includes(solo))).toEqual([
       true,
       true,
       true,
     ]);
     for (const rows of await view(false)) {
-      expect(rows.some((r) => r.teamSlug === solo)).toBe(false);
+      expect(slugs(rows)).not.toContain(solo);
       expect(rows.hidden?.count).toBeGreaterThanOrEqual(1);
     }
     const repos = await org.getCostByRepo(since, false);
-    expect(repos.some((r) => r.repoName === solo)).toBe(false);
+    expect(shownRows(repos).map((r) => r.repoName)).not.toContain(solo);
     // One hidden repo next to the total is that total minus the others.
     expect(repos.hidden?.count).toBeGreaterThanOrEqual(2);
 
@@ -279,7 +281,15 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
     const past = { until: new Date(Date.UTC(2001, 0, 3)) };
     expect(await org.orgViewIsHidden(new Date(Date.UTC(2001, 0, 1)), false, past)).toBe(true);
     const day = await trends.getOrgTrends(new Date(Date.UTC(2001, 0, 1)), false, past);
-    expect(sum(day, (d) => d.sessionCount)).toBe(0);
+    expect(sum(shownRows(day), (d) => d.sessionCount)).toBe(0);
+    // Named, so that a chart can tell a hidden day or hour from one without sessions.
+    expect(day.hidden?.names).toEqual(['2001-01-02']);
+    const hours = await trends.getOrgActivityHeatmap(
+      new Date(Date.UTC(2001, 0, 1)),
+      false,
+      past.until,
+    );
+    expect(hours.hidden?.names).toEqual(['Tue 00:00']);
     await prisma.$executeRaw`DELETE FROM events WHERE session_id = ${old}::uuid`;
     await prisma.session.delete({ where: { sessionId: old } });
   });
@@ -334,9 +344,9 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
 
   it('friction bands of merged PRs name nobody and hide a one-developer band', async () => {
     // The PR's scored contributors are Ann (and Out, who does not share).
-    const open = await getOutcomesByFrictionBand(since, true);
+    const open = shownRows(await getOutcomesByFrictionBand(since, true));
     expect(open.find((b) => b.band === 'low')?.mergedPrs).toBeGreaterThanOrEqual(1);
-    const held = await getOutcomesByFrictionBand(since, false);
+    const held = shownRows(await getOutcomesByFrictionBand(since, false));
     expect(held.some((b) => b.band === 'low' && b.mergedPrs === 1)).toBe(false);
   });
 
@@ -350,7 +360,7 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
   });
 
   it('weekly merged PRs include the weeks without one', async () => {
-    const weeks = await org.getPRWeeklyTrend(6);
+    const weeks = await org.getPRWeeklyTrend(6, true);
     expect(weeks.length).toBeGreaterThanOrEqual(6);
     const gaps = weeks.slice(1).map((w, i) => w.week.getTime() - (weeks[i]?.week.getTime() ?? 0));
     expect(new Set(gaps)).toEqual(new Set([7 * 86_400_000]));

@@ -8,10 +8,13 @@ import { getPromptIntents } from './prompt-queries';
 import {
   groupIsShown,
   groupItems,
+  held,
+  heldTotal,
   hiddenNote,
   hideNested,
   holdBack,
   MIN_GROUP_USERS,
+  shownRows,
 } from './small-groups';
 
 const mockPrisma = vi.hoisted(() => ({ $queryRaw: vi.fn() }));
@@ -40,7 +43,7 @@ describe('holdBack', () => {
       row('mid', 'a', 'b', 'f'),
       row('solo', 'z'),
     ]);
-    expect([...out]).toEqual(['big']);
+    expect(shownRows(out)).toEqual(['big']);
     expect(out.hidden).toEqual({ count: 2, names: ['mid', 'solo'] });
     expect(hiddenNote(out.hidden)).toBe(
       'Hidden to protect individuals (fewer than 3 developers): mid, solo.',
@@ -49,12 +52,49 @@ describe('holdBack', () => {
 
   it('hides no more once the hidden rows are together about 3 developers', () => {
     const out = names([row('big', 'a', 'b', 'c'), row('x', 'x'), row('y', 'y'), row('z', 'z')]);
-    expect([...out]).toEqual(['big']);
+    expect(shownRows(out)).toEqual(['big']);
   });
 
   it('keeps a row about nobody, and everything for a reader who may see individuals', () => {
-    expect([...names([row('empty'), row('big', 'a', 'b', 'c')])]).toEqual(['empty', 'big']);
-    expect([...names([row('solo', 'z')], true)]).toEqual(['solo']);
+    expect(shownRows(names([row('empty'), row('big', 'a', 'b', 'c')]))).toEqual(['empty', 'big']);
+    expect(shownRows(names([row('solo', 'z')], true))).toEqual(['solo']);
+  });
+
+  it('counts the unnamed remainder, and never lists it', () => {
+    const rows = [
+      row('big', 'a', 'b', 'c', 'd'),
+      row('mid', 'a', 'b', 'c'),
+      { name: '', user_ids: ['z'] },
+    ];
+    const opts = {
+      isRest: (r: { name: string }) => r.name === '',
+      name: (r: { name: string }) => r.name,
+    };
+    const viewer = holdBack(rows, false, (r) => r.name, opts);
+    expect(shownRows(viewer)).toEqual(['big']);
+    expect(viewer.hidden).toEqual({ count: 1, names: ['mid'] });
+    expect(shownRows(holdBack(rows, true, (r) => r.name, opts))).toEqual(['big', 'mid']);
+  });
+
+  it('teams: somebody in two of them is the sum minus the total', () => {
+    const rows = [row('t1', 'a', 'b', 'c', 'm'), row('t2', 'd', 'e', 'f', 'm')];
+    const viewer = holdBack(rows, false, (r) => r.name, { name: (r) => r.name, wholePeople: true });
+    expect(shownRows(viewer)).toEqual(['t2']);
+    expect(shownRows(names(rows))).toEqual(['t1', 't2']);
+  });
+
+  it('hides the same row whatever the order, so two pages do not differ', () => {
+    const rows = [row('b', 'a', 'b', 'c'), row('a', 'd', 'e', 'f'), row('solo', 'z')];
+    expect(shownRows(names(rows))).toEqual(['b']);
+    expect(shownRows(names([...rows].reverse()))).toEqual(['b']);
+  });
+
+  it('a sum over partly hidden rows says so, and is unknown when all are hidden', () => {
+    const hidden = { count: 1, names: [] };
+    expect(heldTotal(held([1, 2]), (n) => n)).toEqual({ partial: false, value: 3 });
+    expect(heldTotal(held([1, 2], hidden), (n) => n)).toEqual({ partial: true, value: 3 });
+    expect(heldTotal(held<number>([], hidden), (n) => n)).toEqual({ partial: true, value: null });
+    expect(heldTotal(held<number>([]), (n) => n)).toEqual({ partial: false, value: 0 });
   });
 
   it('applies the same threshold to one number', () => {

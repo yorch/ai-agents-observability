@@ -1,3 +1,4 @@
+import { HeldRows } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { BarChart, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtDayShort, fmtHoursShort, fmtUsd } from '@/lib/fmt';
@@ -8,8 +9,8 @@ import {
   getPRWeeklyTrend,
   getTopReposByPR,
 } from '@/lib/org-queries';
-import { requireOrgViewer } from '@/lib/roles';
-import { PR_COST_NOTE } from '@/lib/small-groups';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { MIN_GROUP_USERS, PR_COST_NOTE } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const metadata = { title: 'Delivery · Org' };
@@ -20,7 +21,8 @@ export default async function OrgDeliveryPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
+  const canView = canViewIndividuals(orgRole);
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
@@ -29,11 +31,14 @@ export default async function OrgDeliveryPage({
 
   const [stats, weeklyTrend, topRepos, reviews, checkHealth] = await Promise.all([
     getOrgPRDeliveryStats(since),
-    getPRWeeklyTrend(trendWeeks),
-    getTopReposByPR(since),
+    getPRWeeklyTrend(trendWeeks, canView),
+    getTopReposByPR(since, canView),
     getOrgReviewHealth(since),
     getOrgCheckHealth(since),
   ]);
+
+  const anyWeekHidden = weeklyTrend.some((w) => w.totalCostUsd === null);
+  const weekCost = (usd: number | null) => (usd === null ? 'Hidden' : fmtUsd(usd));
 
   return (
     <div className="space-y-6">
@@ -95,7 +100,7 @@ export default async function OrgDeliveryPage({
           <BarChart
             data={weeklyTrend.map((w) => ({
               label: fmtDayShort(new Date(w.week)),
-              tip: `${w.mergedPRs.toLocaleString()} ${w.mergedPRs === 1 ? 'PR' : 'PRs'} · ${fmtUsd(w.totalCostUsd)}`,
+              tip: `${w.mergedPRs.toLocaleString()} ${w.mergedPRs === 1 ? 'PR' : 'PRs'} · ${w.totalCostUsd === null ? 'cost hidden' : fmtUsd(w.totalCostUsd)}`,
               values: [w.mergedPRs],
             }))}
             format={(v) => v.toLocaleString()}
@@ -117,11 +122,17 @@ export default async function OrgDeliveryPage({
                 <Row key={w.week.toISOString()}>
                   <Cell>{fmtDayShort(new Date(w.week))}</Cell>
                   <Cell num>{w.mergedPRs.toLocaleString()}</Cell>
-                  <Cell num>{fmtUsd(w.totalCostUsd)}</Cell>
+                  <Cell num>{weekCost(w.totalCostUsd)}</Cell>
                 </Row>
               ))}
             </Table>
           </details>
+          {anyWeekHidden && (
+            <p className="mt-3 text-xs text-text-3">
+              A week without a cost is hidden to protect individuals: fewer than {MIN_GROUP_USERS}{' '}
+              developers worked on its pull requests.
+            </p>
+          )}
         </Card>
       )}
 
@@ -201,33 +212,37 @@ export default async function OrgDeliveryPage({
       {/* Top repos by PR activity */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">Top repos by merged PRs</h2>
-        {topRepos.length === 0 ? (
-          <CardEmpty>No merged PRs in this period.</CardEmpty>
-        ) : (
-          <Table
-            columns={[
-              { label: 'Repo' },
-              { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Median time to merge' },
-              { align: 'right', label: 'Avg cost / PR' },
-            ]}
-          >
-            {topRepos.map((r) => (
-              <Row key={`${r.repoOwner}/${r.repoName}`}>
-                <Cell className="text-xs text-text">
-                  {r.repoOwner}/{r.repoName}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.mergedPRs}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {fmtHoursShort(r.medianTimeToMergeHours)}
-                </Cell>
-                <Cell num>{r.avgCostUsd > 0 ? fmtUsd(r.avgCostUsd) : '—'}</Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No merged PRs in this period.</CardEmpty>}
+          noun="repo"
+          rows={topRepos}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Repo' },
+                { align: 'right', label: 'Merged PRs' },
+                { align: 'right', label: 'Median time to merge' },
+                { align: 'right', label: 'Avg cost / PR' },
+              ]}
+            >
+              {shown.map((r) => (
+                <Row key={`${r.repoOwner}/${r.repoName}`}>
+                  <Cell className="text-xs text-text">
+                    {r.repoOwner}/{r.repoName}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {r.mergedPRs}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {fmtHoursShort(r.medianTimeToMergeHours)}
+                  </Cell>
+                  <Cell num>{r.avgCostUsd > 0 ? fmtUsd(r.avgCostUsd) : '—'}</Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       <p className="text-xs text-text-3 text-center pt-2">{PR_COST_NOTE}</p>

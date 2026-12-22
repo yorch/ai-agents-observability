@@ -1,4 +1,4 @@
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { BarChart, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtDate, fmtDayShort, fmtUsd } from '@/lib/fmt';
@@ -39,6 +39,8 @@ export default async function OrgAdoptionPage({
     getSessionFrequencyDistribution(since, canView),
   ]);
 
+  // A bucket without a count is hidden, so the others do not add up to everybody.
+  const anyBucketHidden = frequencyDist.some((b) => b.userCount === null);
   const maxFreq = Math.max(...frequencyDist.map((b) => b.userCount ?? 0), 1);
   const totalUsersInDist = frequencyDist.reduce((s, b) => s + (b.userCount ?? 0), 0);
 
@@ -100,13 +102,13 @@ export default async function OrgAdoptionPage({
           <p className="text-xs text-text-3">
             How many developers use their agents often, sometimes or not at all.
           </p>
-          {totalUsersInDist === 0 ? (
+          {totalUsersInDist === 0 && !anyBucketHidden ? (
             <CardEmpty>No sessions in this period.</CardEmpty>
           ) : (
             <div className="space-y-2 pt-1">
               {frequencyDist.map((b) => {
                 const users = b.userCount;
-                const pct = totalUsersInDist > 0 ? ((users ?? 0) / totalUsersInDist) * 100 : 0;
+                const pct = ((users ?? 0) / totalUsersInDist) * 100;
                 const barWidth = ((users ?? 0) / maxFreq) * 100;
                 return (
                   <div key={b.bucket} className="space-y-1">
@@ -115,7 +117,7 @@ export default async function OrgAdoptionPage({
                       <span className="text-text-2">
                         {users === null
                           ? 'hidden to protect individuals'
-                          : `${users} ${users === 1 ? 'developer' : 'developers'} · ${pct.toFixed(0)}%`}
+                          : `${users} ${users === 1 ? 'developer' : 'developers'}${anyBucketHidden ? '' : ` · ${pct.toFixed(0)}%`}`}
                       </span>
                     </div>
                     <div className="h-2 rounded-full bg-surface-2">
@@ -137,44 +139,45 @@ export default async function OrgAdoptionPage({
           <p className="text-xs text-text-3">
             Share of each team's members with at least one session in this period.
           </p>
-          <HiddenNote noun="team" rows={adoptionByTeam} />
-          {adoptionByTeam.length === 0 ? (
-            adoptionByTeam.hidden ? null : (
-              <CardEmpty>No team activity in this period.</CardEmpty>
-            )
-          ) : (
-            <Table
-              columns={[
-                { label: 'Team' },
-                { align: 'right', label: 'Active' },
-                { align: 'right', label: 'Total' },
-                { align: 'right', label: 'Rate' },
-              ]}
-            >
-              {adoptionByTeam.map((t) => (
-                <Row key={t.teamSlug}>
-                  <Cell>
-                    {isAdmin ? (
-                      <a href={teamHref(t.teamSlug)} className="text-accent hover:underline">
-                        {t.teamName}
-                      </a>
-                    ) : (
-                      t.teamName
-                    )}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {t.activeUsers}
-                  </Cell>
-                  <Cell num className="text-text-2">
-                    {t.totalMembers}
-                  </Cell>
-                  <Cell num>
-                    <AdoptionBadge rate={t.adoptionRate} />
-                  </Cell>
-                </Row>
-              ))}
-            </Table>
-          )}
+          <HeldRows
+            empty={<CardEmpty>No team activity in this period.</CardEmpty>}
+            noun="team"
+            rows={adoptionByTeam}
+          >
+            {(shown) => (
+              <Table
+                columns={[
+                  { label: 'Team' },
+                  { align: 'right', label: 'Active' },
+                  { align: 'right', label: 'Total' },
+                  { align: 'right', label: 'Rate' },
+                ]}
+              >
+                {shown.map((t) => (
+                  <Row key={t.teamSlug}>
+                    <Cell>
+                      {isAdmin ? (
+                        <a href={teamHref(t.teamSlug)} className="text-accent hover:underline">
+                          {t.teamName}
+                        </a>
+                      ) : (
+                        t.teamName
+                      )}
+                    </Cell>
+                    <Cell num className="text-text-2">
+                      {t.activeUsers}
+                    </Cell>
+                    <Cell num className="text-text-2">
+                      {t.totalMembers}
+                    </Cell>
+                    <Cell num>
+                      <AdoptionBadge rate={t.adoptionRate} />
+                    </Cell>
+                  </Row>
+                ))}
+              </Table>
+            )}
+          </HeldRows>
         </Card>
       </div>
 

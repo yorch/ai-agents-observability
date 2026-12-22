@@ -30,12 +30,20 @@ the seed.
   `MIN_GROUP_USERS` (3) developers is one person's data, so a reader who may not see
   individuals does not get it. An org aggregate takes `canViewIndividuals`, selects the
   distinct `user_ids` behind each row and returns `holdBack(...)`, which also hides a second
-  row when the total would give the first away; callers show `hiddenNote(rows.hidden)`. A
+  row when the total would give the first away. The query returns the unnamed remainder too
+  (people without a team, sessions without a repo) and marks it with `isRest`; a list of
+  teams also needs `wholePeople`, for people in two of them. The result is a `Held` list. It
+  is not typed as an array, because "none" and "in total" are both wrong once a row is
+  hidden: read it with `HeldRows` / `HeldStat` (web), `heldTotal`, or `shownRows` together
+  with `hiddenNote(rows.hidden)`. A number that is withheld is `null`, never 0. A
   page, export or MCP tool with totals first asks `orgViewIsHidden`. Never do this only in a
   component: `apps/mcp` returns the same rows to a client. When the same items are added up in
-  several tables at once (tickets by project, epic, type: `getJiraSpend`) use `hideNested`, or
-  one table gives away what another hides. Exempt on purpose: headcounts, and
-  the cost of a PR, which is always its full cost (say so with `PR_COST_NOTE`).
+  several tables at once (tickets by project, epic, type: `getJiraSpend`; calls by tool,
+  category and server, uses by skill and team: `src/shared-totals.ts`) use `hideNested` or a
+  plan from that file, or one table gives away what another hides. Exempt on purpose:
+  headcounts, counts of PRs, and the total cost of PRs, which is always their full cost (say
+  so with `PR_COST_NOTE`). A part of that cost (a repo, a week, a CI outcome, reverted work)
+  is held back by who worked on the PRs (`src/pr-people.ts`).
 - **Cost per model** (`src/model-usage.ts`): always `modelUsageSql` / `getModelUsage`, never
   `GROUP BY primary_model`, which credits a subagent's model to the main one.
 - **`SUM(bigint)` is `numeric`** and arrives as a Decimal, whatever the row type says. Cast it

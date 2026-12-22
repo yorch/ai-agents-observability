@@ -7,25 +7,69 @@ export const MIN_GROUP_USERS = 3;
 
 export type HiddenGroups = { count: number; names: string[] };
 
-/** Rows, plus what was left out of them. `hidden` is absent when nothing was. */
-export type Held<T> = T[] & { hidden?: HiddenGroups };
+declare const ROWS: unique symbol;
+
+/**
+ * Rows, plus what was left out of them. `hidden` is absent when nothing was.
+ *
+ * At run time this is an array with a `hidden` property. The type does not say so: an array
+ * invites `rows.length === 0` ("none in this period") and `rows.reduce(...)` ("in total"),
+ * and both are false once a row was left out. So a caller cannot treat it as an array, and
+ * has to pick one of the ways that know about the hidden rows: `HeldRows` and `HeldStat` in
+ * web, `heldTotal`, or `shownRows`, which says in its name what the list is.
+ */
+export type Held<T> = { hidden?: HiddenGroups; readonly [ROWS]: T };
+
+/** The rows that may be shown. Not "all rows", so never the base of a total or of "none". */
+export function shownRows<T>(rows: Held<T>): T[] {
+  return [...(rows as unknown as T[])];
+}
+
+/** Rows this reader may see, marked with what was left out of them. */
+export function held<T>(rows: T[], hidden?: HiddenGroups): Held<T> {
+  return (hidden ? Object.assign(rows, { hidden }) : rows) as unknown as Held<T>;
+}
 
 type Row = { user_ids?: string[] | null };
 
 type HoldOptions<R> = {
+  /** Rows to hide whatever their size, because another table would give them away. */
+  alsoHide?: (row: R) => boolean;
+  /**
+   * Rows that are part of the total but never listed: sessions without a repo, people
+   * without a team. The query has to return them, or the reader works them out as the total
+   * minus the list.
+   */
+  isRest?: (row: R) => boolean;
   /** Applied after hiding, so a hidden row does not silently use up a place. */
   limit?: number;
   /** What to call a hidden row. Leave out for rows without a name (days). */
   name?: (row: R) => string;
+  /**
+   * The rows are groups of people (teams), and a row adds up everything its people did.
+   * Someone in two teams then counts twice, so the teams minus the total is that person.
+   */
+  wholePeople?: boolean;
 };
+
+/** Everybody behind these rows. */
+export function peopleIn(rows: Iterable<{ user_ids?: string[] | null }>): Set<string> {
+  return new Set([...rows].flatMap((r) => r.user_ids ?? []));
+}
+
+/** Not enough people to show. Nobody at all gives nothing away. */
+function isSmall(people: number): boolean {
+  return people > 0 && people < MIN_GROUP_USERS;
+}
 
 /**
  * Drops the rows that are about fewer than `MIN_GROUP_USERS` developers, unless the reader
  * may see individuals. `user_ids` is the distinct developers behind a row.
  *
  * Pages show the total next to its parts, so one hidden row is the total minus the rest.
- * While the hidden rows together are still about too few developers, the smallest visible
- * row is hidden as well.
+ * While what is left over is still about too few developers, the smallest visible row is
+ * hidden as well. Equal sizes go by name, so that two pages over the same people hide the
+ * same rows.
  */
 export function holdBack<R extends Row, T>(
   rows: R[],
@@ -33,39 +77,47 @@ export function holdBack<R extends Row, T>(
   map: (row: R) => T,
   opts: HoldOptions<R> = {},
 ): Held<T> {
+  const { alsoHide = () => false, isRest = () => false, limit, name } = opts;
+  const listed = rows.filter((r) => !isRest(r));
   if (canViewIndividuals) {
-    return rows.slice(0, opts.limit).map(map);
+    return held(listed.slice(0, limit).map(map));
   }
-  // A row about nobody (a team without activity) gives nothing away.
-  const sizeOf = (r: R) => new Set(r.user_ids ?? []).size;
-  const hidden = new Set(rows.filter((r) => sizeOf(r) > 0 && sizeOf(r) < MIN_GROUP_USERS));
-  if (hidden.size > 0) {
-    const people = new Set([...hidden].flatMap((r) => r.user_ids ?? []));
-    const bySize = rows
-      .filter((r) => !hidden.has(r) && sizeOf(r) > 0)
-      .sort((a, b) => sizeOf(a) - sizeOf(b));
-    for (const row of bySize) {
-      if (people.size >= MIN_GROUP_USERS) {
-        break;
-      }
-      hidden.add(row);
-      for (const id of row.user_ids ?? []) {
-        people.add(id);
+  const sizeOf = (r: R) => peopleIn([r]).size;
+  const hidden = new Set(listed.filter((r) => isSmall(sizeOf(r)) || alsoHide(r)));
+  const leftOver = () => {
+    if (!opts.wholePeople) {
+      return peopleIn(rows.filter((r) => isRest(r) || hidden.has(r))).size;
+    }
+    const rowsWith = new Map<string, number>();
+    for (const row of listed.filter((r) => !hidden.has(r))) {
+      for (const person of peopleIn([row])) {
+        rowsWith.set(person, (rowsWith.get(person) ?? 0) + 1);
       }
     }
+    return [...peopleIn(rows)].filter((person) => rowsWith.get(person) !== 1).length;
+  };
+  const bySize = listed
+    .filter((r) => !hidden.has(r) && sizeOf(r) > 0)
+    .sort((a, b) => sizeOf(a) - sizeOf(b) || (name?.(a) ?? '').localeCompare(name?.(b) ?? ''));
+  while (isSmall(leftOver())) {
+    const next = bySize.shift();
+    if (!next) {
+      break;
+    }
+    hidden.add(next);
   }
-  const out: Held<T> = rows
-    .filter((r) => !hidden.has(r))
-    .slice(0, opts.limit)
-    .map(map);
-  if (hidden.size > 0) {
-    const { name } = opts;
-    out.hidden = {
-      count: hidden.size,
-      names: name ? rows.filter((r) => hidden.has(r)).map(name) : [],
-    };
-  }
-  return out;
+  return held(
+    listed
+      .filter((r) => !hidden.has(r))
+      .slice(0, limit)
+      .map(map),
+    hidden.size > 0
+      ? {
+          count: hidden.size,
+          names: name ? listed.filter((r) => hidden.has(r)).map(name) : [],
+        }
+      : undefined,
+  );
 }
 
 /** The items of each group, in order. An item whose group is null is in none. */
@@ -103,12 +155,11 @@ export function hideNested<T extends { user_ids: string[] }>(
   tables: ((item: T) => string | null)[],
   itemIsSmall: (item: T) => boolean = () => false,
 ): { groups: Set<string>[]; items: Set<T> } {
-  const peopleIn = (list: Iterable<T>) => new Set([...list].flatMap((i) => i.user_ids)).size;
-  const isSmall = (people: number) => people > 0 && people < MIN_GROUP_USERS;
+  const sizeOf = (list: Iterable<T>) => peopleIn(list).size;
   const members = tables.map((groupOf) => groupItems(items, groupOf));
   const hiddenItems = new Set(items.filter((i) => isSmall(i.user_ids.length) || itemIsSmall(i)));
   const hiddenGroups = members.map(
-    (groups) => new Set([...groups].filter(([, list]) => isSmall(peopleIn(list))).map(([g]) => g)),
+    (groups) => new Set([...groups].filter(([, list]) => isSmall(sizeOf(list))).map(([g]) => g)),
   );
 
   /** Hides one more thing inside `parent` if its remainder is about too few. */
@@ -127,7 +178,7 @@ export function hideNested<T extends { user_ids: string[] }>(
       const group = groupOf(item);
       return group === null || !inside.has(group);
     });
-    if (!isSmall(peopleIn(rest.filter((i) => hiddenItems.has(i))))) {
+    if (!isSmall(sizeOf(rest.filter((i) => hiddenItems.has(i))))) {
       return false;
     }
     const nextItem = rest
@@ -138,8 +189,8 @@ export function hideNested<T extends { user_ids: string[] }>(
       return true;
     }
     const nextGroup = [...inside]
-      .filter(([, list]) => peopleIn(list) > 0)
-      .sort((a, b) => peopleIn(a[1]) - peopleIn(b[1]))[0];
+      .filter(([, list]) => sizeOf(list) > 0)
+      .sort((a, b) => sizeOf(a[1]) - sizeOf(b[1]))[0];
     if (nextGroup) {
       hiddenGroups[table]?.add(nextGroup[0]);
       return true;
@@ -170,12 +221,39 @@ export function groupIsShown(userCount: number, canViewIndividuals: boolean): bo
   return canViewIndividuals || userCount === 0 || userCount >= MIN_GROUP_USERS;
 }
 
+/**
+ * What the rows add up to. `partial`: rows were left out, so it is not the total and has to
+ * be labelled; null when every row was.
+ */
+export function heldTotal<T>(
+  rows: Held<T>,
+  pick: (row: T) => number,
+): { partial: boolean; value: number | null } {
+  const shown = shownRows(rows);
+  return {
+    partial: rows.hidden !== undefined,
+    value: rows.hidden && shown.length === 0 ? null : shown.reduce((n, r) => n + pick(r), 0),
+  };
+}
+
 /** In place of a whole view whose totals are about too few developers. */
 export const VIEW_HIDDEN = `Hidden to protect individuals: fewer than ${MIN_GROUP_USERS} developers were active in this period. Choose a longer period.`;
+
+/** In place of a number that a longer period may not bring back. `who` finishes the sentence. */
+export const hiddenBecause = (who: string) =>
+  `Hidden to protect individuals: fewer than ${MIN_GROUP_USERS} developers ${who}.`;
 
 /** Said wherever a PR cost or an average of it is shown: it is the PR's full cost. */
 export const PR_COST_NOTE =
   'A PR cost includes every linked session, also from people in other teams or who do not share their sessions.';
+
+/** "days", "classes", "categories": the nouns the notes are about. */
+export function pluralOf(noun: string): string {
+  if (/[^aeiou]y$/.test(noun)) {
+    return `${noun.slice(0, -1)}ies`;
+  }
+  return /s$/.test(noun) ? `${noun}es` : `${noun}s`;
+}
 
 /** One line for pages, exports and MCP. Null when nothing was hidden. */
 export function hiddenNote(hidden: HiddenGroups | undefined, noun = 'row'): string | null {
@@ -185,6 +263,6 @@ export function hiddenNote(hidden: HiddenGroups | undefined, noun = 'row'): stri
   const what =
     hidden.names.length > 0 && hidden.names.length <= 5
       ? hidden.names.join(', ')
-      : `${hidden.count} ${noun}${hidden.count === 1 ? '' : 's'}`;
+      : `${hidden.count} ${hidden.count === 1 ? noun : pluralOf(noun)}`;
   return `Hidden to protect individuals (fewer than ${MIN_GROUP_USERS} developers): ${what}.`;
 }

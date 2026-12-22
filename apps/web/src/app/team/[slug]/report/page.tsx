@@ -6,6 +6,7 @@ import { getTeamReport } from '@/lib/reporting-queries';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import { getTeamCostDuration } from '@/lib/scatter-queries';
+import { held } from '@/lib/small-groups';
 import { teamApiHref, teamHref } from '@/lib/team-path';
 import { resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
@@ -73,10 +74,10 @@ export default async function TeamReportPage({
         trendPeriod={{ end: until, start: since }}
         apiHref={`${teamApiHref(slug, 'report')}?range=${range}`}
         report={report}
-        trends={trends}
+        trends={held(trends)}
         scatter={scatter}
-        concurrency={concurrency}
-        heatmap={heatmap}
+        concurrency={held(concurrency)}
+        heatmap={held(heatmap)}
         drilldownHref={`${teamHref(slug, 'sessions')}?from=${since.toISOString()}&to=${until.toISOString()}`}
         aggregateScatter
       />

@@ -485,7 +485,7 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 
 **org**, scope `org:read`, role `viewer`, read-only, `exp` class.
 
-Rows, days, hours and whole periods about fewer than 3 developers are left out, and the panel hint says so, unless the caller is an ORG_ADMIN whose token holds `org:sessions` (`packages/queries/src/small-groups.ts`; same rule on the web pages and downloads). The same holds for spend per ticket, epic and project, which only the web page `/org/roi` shows. Exception by decision: a pull request's cost always includes every linked session, also from people who opted out or are in another team, and every tool that returns one says so.
+Rows, days, hours and whole periods about fewer than 3 developers are left out, and the panel hint says so, unless the caller is an ORG_ADMIN whose token holds `org:sessions` (`packages/queries/src/small-groups.ts`; same rule on the web pages and downloads). The same holds for spend per ticket, epic and project, which only the web page `/org/roi` shows. The cost of PRs per CI outcome or of reverted PRs follows the rule too, by who worked on them, and is null when it is hidden. Exception by decision: the total number and cost of pull requests is always shown, and always includes every linked session, also from people who opted out or are in another team, and every tool that returns one says so.
 
 | Tool | Input | Notes |
 |---|---|---|

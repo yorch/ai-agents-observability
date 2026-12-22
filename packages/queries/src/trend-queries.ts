@@ -1,7 +1,7 @@
 import { Prisma } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
 import { modelUsageSql, ORG_SESSIONS } from './model-usage';
-import { type Held, holdBack } from './small-groups';
+import { type Held, holdBack, shownRows } from './small-groups';
 
 export type TrendModelPoint = { costUsd: number; model: string; sessionCount: number };
 export type ScopedTrendPoint = {
@@ -245,6 +245,19 @@ export async function getTeamConcurrency(
   return getConcurrency(Prisma.sql`user_id IN (${ids})`, since, options);
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/**
+ * What a day and a weekly hour are called when they are hidden. The charts look a missing
+ * day up under this name: hidden is not the same as no sessions.
+ */
+export const trendDayName = (day: Date) => day.toISOString().slice(0, 10);
+export const weeklyHourName = (dayOfWeek: number, hour: number) =>
+  `${WEEKDAYS[dayOfWeek]} ${String(hour).padStart(2, '0')}:00`;
+
+/** The model name that stands for the models of a day that are hidden. */
+export const HIDDEN_MODELS = 'Hidden models';
+
 /** Daily org trend, applying the org metadata-sharing policy at the scan. */
 export async function getOrgTrends(
   since: Date,
@@ -255,14 +268,25 @@ export async function getOrgTrends(
   const days = mapRows(rows).map((point) => {
     const ofDay = rows.filter((r) => new Date(r.day).getTime() === point.day.getTime());
     // Within a shown day, a model one person used would still be that person's day.
-    const shown = holdBack(ofDay, canViewIndividuals, (r) => r.model);
+    const shown = shownRows(holdBack(ofDay, canViewIndividuals, (r) => r.model ?? 'unknown'));
+    const models = point.models.filter((m) => shown.includes(m.model));
+    if (models.length < point.models.length) {
+      // As one entry, so that the models still add up to the day.
+      models.push({
+        costUsd: point.costUsd - models.reduce((sum, m) => sum + m.costUsd, 0),
+        model: HIDDEN_MODELS,
+        sessionCount: point.sessionCount - models.reduce((sum, m) => sum + m.sessionCount, 0),
+      });
+    }
     return {
       ...point,
-      models: point.models.filter((m) => shown.includes(m.model)),
+      models,
       user_ids: ofDay.flatMap((r) => r.user_ids ?? []),
     };
   });
-  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point);
+  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point, {
+    name: (r) => trendDayName(r.day),
+  });
 }
 
 export async function getOrgConcurrency(
@@ -288,7 +312,9 @@ export async function getOrgConcurrency(
       .map((s) => s.userId ?? '');
     return { ...point, user_ids };
   });
-  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point);
+  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point, {
+    name: (r) => trendDayName(r.day),
+  });
 }
 
 export type ActivityHeatmapCell = {
@@ -374,5 +400,7 @@ export async function getOrgActivityHeatmap(
       AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', repo)}
     GROUP BY 1, 2 ORDER BY 1, 2
   `);
-  return holdBack(rows, canViewIndividuals, mapHeatmapRow);
+  return holdBack(rows, canViewIndividuals, mapHeatmapRow, {
+    name: (r) => weeklyHourName(Number(r.day_of_week), Number(r.hour)),
+  });
 }

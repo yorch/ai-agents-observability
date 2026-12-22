@@ -1,6 +1,6 @@
 import { getSecurityAuditCounts } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName } from '@ai-agents-observability/schemas';
-import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
+import { HeldRows, HeldStat, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Badge, type BadgeTone, Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { fmtBytes, fmtDayShort } from '@/lib/fmt';
@@ -16,6 +16,7 @@ import {
   getRedactionExposure,
   getRepoExposure,
 } from '@/lib/security-queries';
+import { held, shownRows } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 import { TOOL_CATEGORY_META } from '@/lib/tool-category-labels';
 
@@ -83,10 +84,14 @@ export default async function OrgSecurityPage({
     ]);
   const { exports, sessionViews, transcriptViews } = auditCounts;
 
-  const highRiskCalls = categories
-    .filter((c) => CATEGORY_META[c.category]?.risk === 'high')
-    .reduce((s, c) => s + c.totalCalls, 0);
-  const totalEgressCalls = egress.reduce((s, e) => s + e.totalCalls, 0);
+  const isHighRisk = (category: string) => CATEGORY_META[category]?.risk === 'high';
+  // Which categories are hidden is known, so the figure is only marked for one of its own.
+  const highRisk = held(
+    shownRows(categories).filter((c) => isHighRisk(c.category)),
+    categories.hidden?.names.some(isHighRisk) ? categories.hidden : undefined,
+  );
+  const highRiskCalls = shownRows(highRisk).reduce((s, c) => s + c.totalCalls, 0);
+  const totalEgressCalls = shownRows(egress).reduce((s, e) => s + e.totalCalls, 0);
 
   return (
     <div className="space-y-6">
@@ -98,15 +103,19 @@ export default async function OrgSecurityPage({
       />
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat
+        <HeldStat
           label="High-risk tool calls"
-          value={highRiskCalls.toLocaleString()}
+          noun="category"
+          rows={highRisk}
+          value={() => highRiskCalls.toLocaleString()}
           sub="code execution + network"
-          accent={highRiskCalls > 0 ? 'warn' : undefined}
+          accent={() => (highRiskCalls > 0 ? 'warn' : undefined)}
         />
-        <Stat
+        <HeldStat
           label="External services (MCP)"
-          value={egress.length.toString()}
+          noun="server"
+          rows={egress}
+          value={(shown) => shown.length.toString()}
           sub={`${totalEgressCalls.toLocaleString()} calls`}
         />
         <Stat
@@ -123,14 +132,13 @@ export default async function OrgSecurityPage({
         caption="What kinds of access agents used, and how widely. Includes calls that start a subagent; leaves out calls with no category."
         contentClassName="space-y-3"
       >
-        <HiddenNote noun="category" rows={categories} />
-        {categories.length === 0 ? (
-          categories.hidden ? null : (
-            <CardEmpty>No tool activity in this period.</CardEmpty>
-          )
-        ) : (
-          <CategoryTable rows={categories} />
-        )}
+        <HeldRows
+          empty={<CardEmpty>No tool activity in this period.</CardEmpty>}
+          noun="category"
+          rows={categories}
+        >
+          {(shown) => <CategoryTable rows={shown} />}
+        </HeldRows>
       </Card>
 
       {/* Per-repo exposure */}
@@ -139,36 +147,37 @@ export default async function OrgSecurityPage({
         caption="Repos with the most code execution and network calls. Start a review of data exposure here."
         contentClassName="space-y-3"
       >
-        <HiddenNote noun="repo" rows={repoExposure} />
-        {repoExposure.length === 0 ? (
-          repoExposure.hidden ? null : (
-            <CardEmpty>No exec/web/write activity in this period.</CardEmpty>
-          )
-        ) : (
-          <Table
-            columns={[
-              { label: 'Repo' },
-              { align: 'right', label: 'Exec' },
-              { align: 'right', label: 'Network' },
-              { align: 'right', label: 'Writes' },
-            ]}
-          >
-            {repoExposure.map((r) => (
-              <Row key={r.repoName}>
-                <Cell className="text-xs text-text">{r.repoName}</Cell>
-                <Cell num className="text-text">
-                  {r.execCalls.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text">
-                  {r.webCalls.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {r.writeCalls.toLocaleString()}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No exec/web/write activity in this period.</CardEmpty>}
+          noun="repo"
+          rows={repoExposure}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Repo' },
+                { align: 'right', label: 'Exec' },
+                { align: 'right', label: 'Network' },
+                { align: 'right', label: 'Writes' },
+              ]}
+            >
+              {shown.map((r) => (
+                <Row key={r.repoName}>
+                  <Cell className="text-xs text-text">{r.repoName}</Cell>
+                  <Cell num className="text-text">
+                    {r.execCalls.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text">
+                    {r.webCalls.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {r.writeCalls.toLocaleString()}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       {/* External egress */}
@@ -177,40 +186,41 @@ export default async function OrgSecurityPage({
         caption="Every MCP server is a service outside the agent that data can go to."
         contentClassName="space-y-3"
       >
-        <HiddenNote noun="server" rows={egress} />
-        {egress.length === 0 ? (
-          egress.hidden ? null : (
-            <CardEmpty>No MCP calls in this period.</CardEmpty>
-          )
-        ) : (
-          <Table
-            columns={[
-              { label: 'Server' },
-              { align: 'right', label: 'Calls' },
-              { align: 'right', label: 'Developers' },
-              { align: 'right', label: 'Repos' },
-              { align: 'right', label: 'Data out' },
-            ]}
-          >
-            {egress.map((e) => (
-              <Row key={e.server}>
-                <Cell className="text-xs text-text">{e.server}</Cell>
-                <Cell num className="text-text-2">
-                  {e.totalCalls.toLocaleString()}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {e.distinctUsers}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {e.distinctRepos}
-                </Cell>
-                <Cell num className="text-text-2">
-                  {fmtBytes(e.totalOutputBytes)}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+        <HeldRows
+          empty={<CardEmpty>No MCP calls in this period.</CardEmpty>}
+          noun="server"
+          rows={egress}
+        >
+          {(shown) => (
+            <Table
+              columns={[
+                { label: 'Server' },
+                { align: 'right', label: 'Calls' },
+                { align: 'right', label: 'Developers' },
+                { align: 'right', label: 'Repos' },
+                { align: 'right', label: 'Data out' },
+              ]}
+            >
+              {shown.map((e) => (
+                <Row key={e.server}>
+                  <Cell className="text-xs text-text">{e.server}</Cell>
+                  <Cell num className="text-text-2">
+                    {e.totalCalls.toLocaleString()}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {e.distinctUsers}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {e.distinctRepos}
+                  </Cell>
+                  <Cell num className="text-text-2">
+                    {fmtBytes(e.totalOutputBytes)}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       {/* Secret exposure by class */}
@@ -226,28 +236,31 @@ export default async function OrgSecurityPage({
           of <span className="font-mono text-text">{redaction.totalSessionsWithTranscript}</span>{' '}
           transcripts in this window matched a redaction class.
         </p>
-        <HiddenNote noun="class" rows={redaction.classes} />
-        {redaction.classes.length === 0 ? (
-          redaction.classes.hidden ? null : (
+        <HeldRows
+          empty={
             <CardEmpty>
               No secrets were redacted in this period. Sessions from before an upgrade may be
               missing: ask your operator to run the backfill-redaction job.
             </CardEmpty>
-          )
-        ) : (
-          <Table columns={[{ label: 'Class' }, { align: 'right', label: 'Sessions' }]}>
-            {redaction.classes.map((c) => (
-              <Row key={c.redactionClass}>
-                <Cell className="text-text">
-                  {REDACTION_CLASS_LABELS[c.redactionClass] ?? c.redactionClass}
-                </Cell>
-                <Cell num className="text-text">
-                  {c.sessionCount.toLocaleString()}
-                </Cell>
-              </Row>
-            ))}
-          </Table>
-        )}
+          }
+          noun="class"
+          rows={redaction.classes}
+        >
+          {(shown) => (
+            <Table columns={[{ label: 'Class' }, { align: 'right', label: 'Sessions' }]}>
+              {shown.map((c) => (
+                <Row key={c.redactionClass}>
+                  <Cell className="text-text">
+                    {REDACTION_CLASS_LABELS[c.redactionClass] ?? c.redactionClass}
+                  </Cell>
+                  <Cell num className="text-text">
+                    {c.sessionCount.toLocaleString()}
+                  </Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </HeldRows>
       </Card>
 
       {/* One row is one session, so only for a reader who may see individuals. */}

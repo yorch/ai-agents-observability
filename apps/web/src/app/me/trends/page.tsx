@@ -6,6 +6,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { parseReportRange } from '@/lib/reporting-range';
 import { textParam } from '@/lib/route-params';
 import { getUserCostDuration } from '@/lib/scatter-queries';
+import { held } from '@/lib/small-groups';
 import {
   getUserActivityHeatmap,
   getUserConcurrency,
@@ -67,10 +68,10 @@ export default async function MeTrendsPage({
         </EmptyState>
       ) : (
         <ScopedTrendCharts
-          concurrency={concurrency}
-          heatmap={heatmap}
+          concurrency={held(concurrency)}
+          heatmap={held(heatmap)}
           period={window}
-          points={points}
+          points={held(points)}
           scatter={scatter}
           timezone={window.timezone}
         />

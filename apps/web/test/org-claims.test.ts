@@ -111,7 +111,9 @@ describe('forecasts of the org pages', () => {
     expect(outcomeIsShown(claim, { developers: 0 }, false)).toBe(false);
     expect(outcomeIsShown({ metadata: { developers: 1 } }, { developers: 4 }, false)).toBe(false);
     expect(outcomeIsShown({ metadata: { developers: 1 } }, { developers: 1 }, true)).toBe(true);
-    // From before the count was recorded.
-    expect(outcomeIsShown({}, { developers: 4 }, false)).toBe(true);
+    // From before the count was recorded: it may be one person's.
+    expect(claimIsShown({}, false)).toBe(false);
+    expect(claimIsShown({}, true)).toBe(true);
+    expect(outcomeIsShown({}, { developers: 4 }, false)).toBe(false);
   });
 });

@@ -8,6 +8,7 @@ import { fmtUsdOrDash } from '@/lib/fmt';
 import { teamTitle } from '@/lib/page-title';
 import { requireTeamLead } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
+import { shownRows } from '@/lib/small-groups';
 import { getMcpQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import type { McpTeamDetailRow } from '@/lib/team-queries';
 import { getTeamMcpDetails, resolveTeamVisibility } from '@/lib/team-queries';
@@ -105,7 +106,7 @@ export default async function TeamMcpPage({
 
   // The stored series behind the error-rate column (P13-013). Keyed the same
   // way `scores.subject_id` is, so the panel needs no id-shaping of its own.
-  const qualitySeries = await getSubjectScoreSeries('MCP_SERVER', quality);
+  const qualitySeries = await getSubjectScoreSeries('MCP_SERVER', shownRows(quality));
 
   return (
     <div className="space-y-6">

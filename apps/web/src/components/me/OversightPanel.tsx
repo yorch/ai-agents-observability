@@ -1,6 +1,8 @@
+import { HiddenNote } from '@/components/team-org/HiddenGroups';
 import { Card, SectionHeader, ShareBar, Stat } from '@/components/ui';
 import { fmtDurationOrDash, fmtPct } from '@/lib/fmt';
 import type { OversightSummary } from '@/lib/oversight-queries';
+import { shownRows } from '@/lib/small-groups';
 
 // Oversight & Autonomy panel (R4) + over-trust callout (R5). Pure presentational
 // server component: renders the autonomy-mode mix, approval friction, and human
@@ -42,9 +44,15 @@ export function OversightPanel({
 
   // Agents without permission modes report none. Left out, they are a blank
   // stretch of bar and counts that do not add up to the total.
-  const reported = data.modeMix.reduce((sum, m) => sum + m.count, 0);
+  // Modes hidden to protect individuals are in that stretch too, and cannot be told apart.
+  const shown = shownRows(data.modeMix);
+  const reported = shown.reduce((sum, m) => sum + m.count, 0);
+  const labelOf = (mode: string) =>
+    mode === 'unreported' && data.modeMix.hidden
+      ? 'hidden or not reported'
+      : (MODE_LABEL[mode] ?? mode);
   const mix = [
-    ...data.modeMix,
+    ...shown,
     ...(reported < data.totalSessions
       ? [{ count: data.totalSessions - reported, mode: 'unreported' }]
       : []),
@@ -68,7 +76,7 @@ export function OversightPanel({
       {/* Autonomy mode mix */}
       <Card
         title="Autonomy mix"
-        caption={`How much the agent could do without asking. ${fmtPct(data.lowOversightShare)} of ${data.totalSessions.toLocaleString()} ${data.totalSessions === 1 ? 'session' : 'sessions'} ran without a check before each action.`}
+        caption={`How much the agent could do without asking. ${data.lowOversightShare === null ? 'The share of sessions that' : `${fmtPct(data.lowOversightShare)} of ${data.totalSessions.toLocaleString()} ${data.totalSessions === 1 ? 'session' : 'sessions'}`} ran without a check before each action${data.lowOversightShare === null ? ' is hidden to protect individuals' : ''}.`}
       >
         <div>
           <ShareBar
@@ -76,7 +84,7 @@ export function OversightPanel({
             segments={mix.map((m) => ({
               className: MODE_COLOR[m.mode] ?? 'bg-series-none',
               key: m.mode,
-              label: `${MODE_LABEL[m.mode] ?? m.mode}: ${m.count}`,
+              label: `${labelOf(m.mode)}: ${m.count}`,
               value: m.count,
             }))}
           />
@@ -85,10 +93,11 @@ export function OversightPanel({
           {mix.map((m) => (
             <span key={m.mode} className="flex items-center gap-1.5 text-xs text-text-2">
               <span className={`h-2 w-2 rounded-full ${MODE_COLOR[m.mode] ?? 'bg-series-none'}`} />
-              {MODE_LABEL[m.mode] ?? m.mode} ({m.count})
+              {labelOf(m.mode)} ({m.count})
             </span>
           ))}
         </div>
+        <HiddenNote noun="mode" rows={data.modeMix} />
       </Card>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

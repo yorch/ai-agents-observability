@@ -53,11 +53,14 @@ function healthProps(errorRate: number | null): { dotCls: string; label: string;
 }
 
 export function McpServerCard({
+  anyToolHidden = false,
   avgDurationMs,
   data,
   errorRate,
   server,
 }: {
+  /** Some tools of this server are left out, so its figures are not its totals. */
+  anyToolHidden?: boolean | undefined;
   avgDurationMs: number | null;
   data: ServerData;
   errorRate: number | null;
@@ -78,6 +81,7 @@ export function McpServerCard({
         <div className="flex items-center gap-4 text-xs text-text-3">
           <span>
             {data.totalCalls.toLocaleString()} {data.totalCalls === 1 ? 'call' : 'calls'}
+            {anyToolHidden && ', without hidden tools'}
           </span>
           <span>
             {data.distinctUsers} {data.distinctUsers === 1 ? 'developer' : 'developers'}
