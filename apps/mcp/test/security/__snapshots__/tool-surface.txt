@@ -38,7 +38,7 @@ org_get_report | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] |
 org_list_teams | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
 org_simulate_model_routing | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
 org_search_sessions | read | tier=1 | access=viewer | scopes=[org:read] | bypass=[] | audit=none:- | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
-org_search_transcripts | read | tier=2 | access=viewer | scopes=[org:read org:sessions] | bypass=[] | audit=before_read:VIEW_TRANSCRIPT | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
+org_search_transcripts | read | tier=2 | access=admin | scopes=[org:read org:sessions] | bypass=[] | audit=before_read:VIEW_TRANSCRIPT | rate=expensive/102400 | hints=readOnlyHint,idempotentHint
 org_get_session | read | tier=2 | access=org_session | scopes=[org:sessions] | bypass=[] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
 org_compare_sessions | read | tier=2 | access=org_session | scopes=[org:sessions] | bypass=[] | audit=before_read:VIEW_SESSION | rate=cheap/102400 | hints=readOnlyHint,idempotentHint
 org_get_session_transcript | read | tier=2 | access=org_session | scopes=[org:sessions] | bypass=[] | audit=before_read:VIEW_TRANSCRIPT | rate=transcript/65536 | hints=readOnlyHint,idempotentHint

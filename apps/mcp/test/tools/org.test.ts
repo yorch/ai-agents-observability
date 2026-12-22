@@ -237,6 +237,15 @@ describe('org_search_sessions', () => {
     expect(O.searchSessions).not.toHaveBeenCalled();
   });
 
+  it('refuses a filter it does not know instead of answering without it', async () => {
+    const res = await callAs(h, IDS.adminUser, 'org:read org:sessions', 'org_search_sessions', {
+      agent: 'CODEX',
+    });
+    expect(code(res)).toBe('invalid_input');
+    expect(res.raw).toContain('Did you mean agent_type?');
+    expect(O.searchSessions).not.toHaveBeenCalled();
+  });
+
   it('gives an admin individual rows with the owner', async () => {
     world.sessions.push(sessionRow());
     O.searchSessions.mockResolvedValue({
@@ -298,10 +307,11 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
   });
   const SCOPES = 'org:read org:sessions';
 
-  it('refuses non-admins with not_found and runs no search', async () => {
+  it('refuses non-admins with the reason, hides the tool from them, and runs no search', async () => {
     for (const user of [IDS.viewer, IDS.investigator]) {
       const res = await callAs(h, user, SCOPES, 'org_search_transcripts', { query: 'secret' });
-      expect(code(res)).toBe('not_found');
+      expect(code(res)).toBe('forbidden');
+      expect(res.errorBody?.error.message).toContain('Only an org admin');
     }
     expect(O.searchTranscripts).not.toHaveBeenCalled();
   });

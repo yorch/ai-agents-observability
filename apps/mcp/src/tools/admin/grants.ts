@@ -11,7 +11,17 @@ import {
   toolErrorFromAction,
   unwrapAction,
 } from '../registry';
-import { applied, entry, iso, isUuid, lockRows, notFound, text, uuidOrNotFound } from './shared';
+import {
+  applied,
+  entry,
+  iso,
+  isUuid,
+  lockRows,
+  notFound,
+  personForApproval,
+  text,
+  uuidOrNotFound,
+} from './shared';
 
 type GrantRow = {
   id: string;
@@ -44,9 +54,7 @@ type Person = {
 };
 const PERSON_SELECT = { displayName: true, email: true, githubLogin: true, id: true } as const;
 const personText = (id: string, u: Person | undefined): string =>
-  u
-    ? `${JSON.stringify(u.githubLogin ?? u.email ?? u.displayName ?? 'unnamed')} (user ${id})`
-    : `user ${id}, who no longer exists`;
+  u ? `${JSON.stringify(personForApproval(u))} (user ${id})` : `user ${id}, who no longer exists`;
 
 const SESSION_REASON = 'owner of the one session named by a grant request, for an ORG_ADMIN';
 
@@ -181,7 +189,10 @@ const approve = defineTool(
         throw new McpToolError('forbidden', SELF_REFUSAL);
       }
       if (grants.some((g) => g.grantedAt !== null || g.revokedAt !== null)) {
-        throw new McpToolError('conflict', 'A grant is no longer pending; refresh and try again.');
+        throw new McpToolError(
+          'conflict',
+          'A grant is no longer pending. Read the grants section of admin_get_settings and send only pending ids.',
+        );
       }
       const expires = new Date(ctx.now().getTime() + input.hours * 3_600_000).toISOString();
       return {
@@ -212,7 +223,7 @@ const revoke = defineTool(
     async preview(ctx, input) {
       const grant = (await loadGrants(ctx, [input.grant_id]))[0] as GrantRow;
       if (grant.revokedAt !== null) {
-        throw new McpToolError('conflict', 'The grant is already revoked.');
+        throw new McpToolError('conflict', 'The grant is already revoked. Nothing more to do.');
       }
       return {
         beforeHash: await hashBeforeImage(grantState(grant)),

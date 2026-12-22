@@ -6,7 +6,6 @@ import {
   decideOrgSessionAccess,
   decideOrgTranscriptContent,
   deny,
-  resolveOrgAccess,
 } from '@ai-agents-observability/access';
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { countDistinctToolCalls } from '@ai-agents-observability/queries/audit-queries';
@@ -32,7 +31,7 @@ import {
 
 import { defineTool, McpToolError, type ToolCtx } from '../registry';
 import { type Include, loadSessionDetail, type OwnerInfo } from './session-detail';
-import { hydrateSummaries, isUuid, pageBy, toPanel } from './shared';
+import { hydrateSummaries, isUuid, pageBy, personRef, toPanel } from './shared';
 import { transcriptPage } from './transcripts';
 
 type SessionAccess = 'admin' | 'grant';
@@ -176,7 +175,10 @@ export const orgCompareSessionsTool = defineTool(
     async resolveAccess(ctx, input): Promise<Decision<CompareAccess>> {
       const ids = input.session_ids;
       if (new Set(ids).size !== ids.length) {
-        throw new McpToolError('invalid_input', 'Compare distinct sessions.');
+        throw new McpToolError(
+          'invalid_input',
+          'session_ids has a duplicate. Send two to four different session ids.',
+        );
       }
       const checked: { id: string; owner: OwnerInfo }[] = [];
       const audit: AuditIntent[] = [];
@@ -231,7 +233,7 @@ export const orgGetSessionTranscriptTool = defineTool(
       if (!content.ok) {
         throw new McpToolError(
           'forbidden',
-          'This transcript is not shared with the organisation. Retry with a justification of 10 to 1000 characters.',
+          'This transcript is not shared with the organisation. Ask the user why they need it, then call again with justification (10 to 1000 characters). The owner can read it.',
         );
       }
       if (!context.transcriptS3Key) {
@@ -272,7 +274,7 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
       throw new McpToolError(
         'invalid_input',
         admin
-          ? 'Filters apply to individual sessions, which need the org:sessions permission. Call without filters for org totals.'
+          ? 'Filters apply to individual sessions, which need the org:sessions permission. Reconnect and tick it, or call without filters for org totals.'
           : 'Filters apply to individual sessions, which only an org admin can list. Call without filters for org totals.',
       );
     }
@@ -328,7 +330,10 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
     }
     const d = parseDayBound(v, bound);
     if (!d) {
-      throw new McpToolError('invalid_input', 'from and to must be ISO dates.');
+      throw new McpToolError(
+        'invalid_input',
+        'from and to must be ISO dates, such as 2026-01-31 or 2026-01-31T09:00:00Z.',
+      );
     }
     return d;
   };
@@ -403,78 +408,65 @@ export async function enforceTranscriptSearchCap(
     toolName: orgSearchTranscripts.name,
   });
   if (used >= cap) {
-    throw new McpToolError('rate_limited', 'Daily transcript search limit reached.', {
-      retry_after_s: 3600,
-    });
+    throw new McpToolError(
+      'rate_limited',
+      'Daily transcript search limit reached (200 in 24 hours). Try again later, or open known sessions with org_get_session_transcript.',
+      {
+        retry_after_s: 3600,
+      },
+    );
   }
 }
+
+type OwnerRow = { user: Parameters<typeof personRef>[1]; userId: string };
 
 /** Test seam kept for callers that reset between cases; the cap itself holds no process state. */
 export function resetTranscriptSearchCaps(): void {}
 
-export const orgSearchTranscriptsTool = defineTool(
-  orgSearchTranscripts,
-  async (ctx, input) => {
-    // Reserve the call (lock, count, call-start audit row) BEFORE the expensive search.
-    await ctx.reserveAuditRead({ action: 'VIEW_TRANSCRIPT' }, (tx) =>
-      enforceTranscriptSearchCap(tx, ctx.principal.userId, ctx.now()),
-    );
-    const results = await searchTranscripts(input.query, true, input.limit);
-    const ids = [...new Set(results.map((r) => r.sessionId))];
-    const owners = new Map<string, string>();
-    if (ids.length > 0) {
-      // run-kind-exempt: ownership lookup for sessions a guarded search already returned.
-      const rows = await ctx
-        .allRunsDb('owners of already-selected search results')
-        .session.findMany({
-          select: { sessionId: true, userId: true },
-          where: { sessionId: { in: ids } },
-        });
-      for (const r of rows) {
-        owners.set(r.sessionId, r.userId);
-      }
+export const orgSearchTranscriptsTool = defineTool(orgSearchTranscripts, async (ctx, input) => {
+  // Reserve the call (lock, count, call-start audit row) BEFORE the expensive search.
+  await ctx.reserveAuditRead({ action: 'VIEW_TRANSCRIPT' }, (tx) =>
+    enforceTranscriptSearchCap(tx, ctx.principal.userId, ctx.now()),
+  );
+  const results = await searchTranscripts(input.query, true, input.limit);
+  const ids = [...new Set(results.map((r) => r.sessionId))];
+  const owners = new Map<string, OwnerRow>();
+  if (ids.length > 0) {
+    // run-kind-exempt: ownership lookup for sessions a guarded search already returned.
+    const rows = await ctx.allRunsDb('owners of already-selected search results').session.findMany({
+      select: {
+        sessionId: true,
+        user: { select: { displayName: true, email: true, githubLogin: true } },
+        userId: true,
+      },
+      where: { sessionId: { in: ids } },
+    });
+    for (const r of rows) {
+      owners.set(r.sessionId, r);
     }
-    // One audit row per distinct session returned, written BEFORE the excerpts are
-    // returned (the call-start row above already records a search that found nothing).
-    for (const id of ids) {
-      await ctx.auditRead({
-        action: 'VIEW_TRANSCRIPT',
-        targetSessionId: id,
-        ...(owners.has(id) ? { targetUserId: owners.get(id) as string } : {}),
-      });
-    }
-    const n = results.length;
-    return {
-      items: results.map((r, i) => {
-        const ownerId = owners.get(r.sessionId);
-        return {
-          excerpt: asUntrusted(r.excerpt),
-          ...(ownerId
-            ? {
-                owner: {
-                  display_name: null,
-                  login: asUntrusted(r.githubLogin ?? ''),
-                  user_id: ownerId,
-                },
-              }
-            : {}),
-          // The search exposes no relevance number; the score is the result's rank (1 = best).
-          score: n > 0 ? (n - i) / n : 0,
-          session_id: r.sessionId,
-          turn_index: r.messageIdx,
-        };
-      }),
-      truncated: n >= input.limit,
-    };
-  },
-  {
-    async resolveAccess(ctx) {
-      // Org admin only (the catalogue's `viewer` role rule is wider than this tool).
-      const d = resolveOrgAccess(ctx.principal, 'admin');
-      if (!d.ok) {
-        return deny('not_found');
-      }
-      return allow({}, 'self');
-    },
-  },
-);
+  }
+  // One audit row per distinct session returned, written BEFORE the excerpts are
+  // returned (the call-start row above already records a search that found nothing).
+  for (const id of ids) {
+    await ctx.auditRead({
+      action: 'VIEW_TRANSCRIPT',
+      targetSessionId: id,
+      ...(owners.has(id) ? { targetUserId: owners.get(id)?.userId } : {}),
+    });
+  }
+  const n = results.length;
+  return {
+    items: results.map((r, i) => {
+      const owner = owners.get(r.sessionId);
+      return {
+        excerpt: asUntrusted(r.excerpt),
+        ...(owner ? { owner: personRef(owner.userId, owner.user) } : {}),
+        // The search exposes no relevance number; the score is the result's rank (1 = best).
+        score: n > 0 ? (n - i) / n : 0,
+        session_id: r.sessionId,
+        turn_index: r.messageIdx,
+      };
+    }),
+    truncated: n >= input.limit,
+  };
+});

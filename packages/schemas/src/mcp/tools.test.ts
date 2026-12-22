@@ -63,7 +63,7 @@ const EXPECTED: Record<string, string> = {
   org_get_session_transcript: 'org_session|org:sessions|2|VIEW_TRANSCRIPT',
   org_list_teams: 'viewer|org:read|1|-',
   org_search_sessions: 'viewer|org:read|1|-',
-  org_search_transcripts: 'viewer|org:read,org:sessions|2|VIEW_TRANSCRIPT',
+  org_search_transcripts: 'admin|org:read,org:sessions|2|VIEW_TRANSCRIPT',
   org_simulate_model_routing: 'viewer|org:read|1|-',
   team_get_member: 'lead|team:read|1|VIEW_SESSION',
   team_get_member_session_transcript: 'lead_strict|team:transcripts|2|VIEW_TRANSCRIPT',
@@ -96,6 +96,7 @@ const IND_TEAM_TOOLS = [
 ];
 
 type JsonSchema = {
+  additionalProperties?: unknown;
   anyOf?: JsonSchema[];
   oneOf?: JsonSchema[];
   properties?: Record<string, JsonSchema>;
@@ -273,6 +274,32 @@ describe('tool catalogue', () => {
       expect(props, tool.name).not.toContain('visibleIds');
       expect(props, tool.name).not.toContain('url');
     }
+  });
+
+  it('refuses arguments it does not know, at every level of every input', () => {
+    // A dropped argument is a wrong answer: a misspelled filter would return unfiltered data.
+    const open: string[] = [];
+    const walk = (node: JsonSchema | undefined, at: string): void => {
+      if (!node) {
+        return;
+      }
+      if (node.properties || node.type === 'object') {
+        if (node.additionalProperties !== false) {
+          open.push(at);
+        }
+      }
+      for (const [k, v] of Object.entries(node.properties ?? {})) {
+        walk(v, `${at}.${k}`);
+      }
+      for (const b of [...(node.anyOf ?? []), ...(node.oneOf ?? [])]) {
+        walk(b, at);
+      }
+      walk(node.items, `${at}[]`);
+    };
+    for (const tool of ALL_TOOLS) {
+      walk(inputJson(tool.input), tool.name);
+    }
+    expect(open).toEqual([]);
   });
 
   it('bounds every input string and array', () => {

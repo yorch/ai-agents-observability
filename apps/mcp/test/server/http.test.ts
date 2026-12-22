@@ -38,7 +38,8 @@ describe('bearer authentication', () => {
     const challenge = res.headers.get('www-authenticate') ?? '';
     expect(challenge).toContain('Bearer ');
     expect(challenge).toContain(`resource_metadata="${PRM}"`);
-    expect(challenge).toContain('scope="me:read"');
+    // No scope: a client asks for `scopes_supported`, and the person picks on the consent page.
+    expect(challenge).not.toContain('scope=');
     // No token presented: not an invalid_token error (RFC 6750 section 3.1).
     expect(challenge).not.toContain('invalid_token');
   });

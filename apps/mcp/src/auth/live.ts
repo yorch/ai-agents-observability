@@ -52,7 +52,10 @@ export async function assertLiveInTx(
   // `me_*` or alert write no longer stalls every other admin (REVIEW-final N7).
   const lockAdminSet = opts.lockAdminSet ?? true;
   const forbidden = () =>
-    new McpToolError('forbidden', 'Your access changed; the call was refused.');
+    new McpToolError(
+      'forbidden',
+      'Your access changed, so nothing was done. Reconnect, or ask an org admin about your role.',
+    );
 
   // Unlocked probe: only decides WHICH lock order to take. The authoritative read is
   // the locked one below, so a role change between the two is still caught.

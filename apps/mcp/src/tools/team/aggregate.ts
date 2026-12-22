@@ -126,7 +126,7 @@ export const teamGetMetricsTool = defineTool(
         if (!input.kind || !input.name) {
           throw new McpToolError(
             'invalid_input',
-            "skill_detail needs kind 'skill' or 'slash' and a name.",
+            "skill_detail needs kind ('skill' or 'slash') and name. Take the name from the skills view.",
           );
         }
         return toPanel(

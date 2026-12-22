@@ -157,7 +157,7 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
       if (!input.kind || !input.name) {
         throw new McpToolError(
           'invalid_input',
-          "skill_detail needs kind 'skill' or 'slash' and a name.",
+          "skill_detail needs kind ('skill' or 'slash') and name. Take the name from the skills view.",
         );
       }
       const { kind, name } = input;
@@ -215,15 +215,15 @@ export const orgSimulateModelRoutingTool = defineTool(
   orgSimulateModelRouting,
   async (_ctx, input) => {
     const { agent_type: agentType, from, to } = input;
-    if (!agentType || !from || !to) {
-      throw new McpToolError('invalid_input', 'agent_type, from and to are required.');
-    }
     const days = rangeDays(input.range);
     const since = rangeSince(input.range);
     const routing = await getOrgModelRoutingBreakdown(since);
     const policy = (await getModelPolicies([agentType])).get(agentType);
     if (!policy) {
-      throw new McpToolError('not_found', 'No price table for this agent.');
+      throw new McpToolError(
+        'not_found',
+        'No price table exists for this agent, so savings cannot be estimated. Try another agent_type.',
+      );
     }
     const { callCount, spendUsd } = sumRoutingSpend(
       routing,

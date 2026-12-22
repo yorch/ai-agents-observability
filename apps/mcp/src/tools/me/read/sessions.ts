@@ -91,7 +91,10 @@ export async function summariesFor(
 function parseDay(value: string, field: 'from' | 'to'): Date {
   const parsed = parseDayBound(value, field === 'to' ? 'end' : 'start');
   if (!parsed) {
-    throw new McpToolError('invalid_input', `${field} is not a valid date.`);
+    throw new McpToolError(
+      'invalid_input',
+      `${field} must be an ISO date, such as 2026-01-31 or 2026-01-31T09:00:00Z.`,
+    );
   }
   return parsed;
 }
@@ -138,7 +141,10 @@ export const meGetSessionTool = defineTool(meGetSession, async (ctx, input) => {
   const detail = await getSession(userId, input.session_id);
   if (!detail) {
     // Not the caller's session, or no such session: the same answer for both.
-    throw new McpToolError('not_found', 'Not found.');
+    throw new McpToolError(
+      'not_found',
+      'Session not found. Use a session_id from me_list_sessions.',
+    );
   }
   const want = new Set(input.include ?? []);
   const out: SessionDetailOut = { session: summaryOf(detail) };

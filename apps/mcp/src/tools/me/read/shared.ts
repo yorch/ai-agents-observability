@@ -10,7 +10,7 @@ import type { Panel as PanelSchema } from '@ai-agents-observability/schemas';
 import { asUntrusted, type Untrusted } from '@ai-agents-observability/schemas';
 import type { z } from 'zod';
 
-import { McpToolError, type ToolCtx } from '../../registry';
+import { invalidCursor, type ToolCtx } from '../../registry';
 
 export type PanelT = z.infer<typeof PanelSchema>;
 export type PanelUnit = PanelT['columns'][number]['unit'];
@@ -85,7 +85,7 @@ export async function offsetOf(ctx: ToolCtx, cursor: string | undefined): Promis
   const decoded = await ctx.cursor.decode<{ offset?: unknown }>(cursor);
   const offset = decoded.offset;
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
-    throw new McpToolError('invalid_input', 'The cursor is not valid for this request.');
+    throw invalidCursor();
   }
   return offset;
 }

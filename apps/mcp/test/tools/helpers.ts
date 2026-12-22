@@ -115,7 +115,16 @@ export async function ready(
 export type Ready = Awaited<ReturnType<typeof ready>>;
 
 export function seedSession(h: McpHarness, sessionId: string, userId: string, repoId?: string) {
-  h.db.rows('session').push({ repoId: repoId ?? null, sessionId, userId });
+  h.db.rows('session').push({
+    agentType: 'CLAUDE_CODE',
+    gitBranch: 'main',
+    repo: null,
+    repoId: repoId ?? null,
+    sessionId,
+    startedAt: new Date('2025-12-30T09:15:00Z'),
+    userId,
+    userMessageCount: 3,
+  });
 }
 
 export const callTool = (r: Ready, tool: string, args: Record<string, unknown>) =>

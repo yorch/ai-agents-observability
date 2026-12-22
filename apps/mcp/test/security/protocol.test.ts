@@ -652,11 +652,11 @@ describe('credentials from other systems are not accepted as MCP bearers', () =>
 });
 
 describe('401 / 403 / 404 / 429 header shapes', () => {
-  it('401 without a token: Bearer + resource_metadata + minimal scope, no error code, no echo', async () => {
+  it('401 without a token: Bearer + resource_metadata, no scope, no error code, no echo', async () => {
     const res = await h.post(rpc(1, 'tools/list'), { ip: '198.51.100.50' });
     expect(res.status).toBe(401);
     const c = challenge(res);
-    expect(c).toEqual({ resource_metadata: PRM, scope: 'me:read' });
+    expect(c).toEqual({ resource_metadata: PRM });
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await res.json()).toEqual({ error: 'unauthorized' });

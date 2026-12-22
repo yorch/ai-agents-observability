@@ -17,6 +17,7 @@ import {
 } from '@ai-agents-observability/actions';
 import type { AuditAction, OrgRole, PrismaClient } from '@ai-agents-observability/db';
 import {
+  type AccessRuleId,
   holdsScopes,
   MAX_RESULT_BYTES,
   missingScopes,
@@ -36,7 +37,8 @@ import type { McpLogger } from '../lib/logger';
 import { safeError } from '../lib/logger';
 import type { RateRule } from '../lib/rate-limit';
 import type { ResolvedMcpDeps } from './deps';
-import { McpToolError } from './errors';
+import { INTERNAL_ERROR_TEXT, McpToolError } from './errors';
+import { describeInputIssues } from './input-issues';
 import { type FinalizedOutput, finalizeOutput } from './output';
 import type { RegisteredTool, ToolAuditIntent, ToolCtx } from './types';
 
@@ -218,9 +220,13 @@ export function rateRules(config: ResolvedMcpDeps['config']): Rules {
 }
 
 function limitedError(retryAfterS: number): McpToolError {
-  return new McpToolError('rate_limited', 'Rate limit reached; retry later.', {
-    retry_after_s: retryAfterS,
-  });
+  return new McpToolError(
+    'rate_limited',
+    'Rate limit reached. Wait retry_after_s seconds, then call again.',
+    {
+      retry_after_s: retryAfterS,
+    },
+  );
 }
 
 // ── ctx construction ─────────────────────────────────────────────────────────
@@ -358,7 +364,7 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
         }
         throw new McpToolError(
           'audit_unavailable',
-          'The audit log is unavailable; no data returned.',
+          'The audit log is unavailable, so no data was returned. Try again in a minute.',
         );
       }
       p.audit.audited = true;
@@ -382,7 +388,7 @@ async function writeStrict(
     if (err instanceof AuditUnavailableError) {
       throw new McpToolError(
         'audit_unavailable',
-        'The audit log is unavailable; no data returned.',
+        'The audit log is unavailable, so no data was returned. Try again in a minute.',
       );
     }
     throw err;
@@ -519,9 +525,7 @@ export async function prepareToolCall(args: PrepareArgs): Promise<PrepareResult>
   const parsed = meta.input.safeParse(args.rawArgs ?? {});
   if (!parsed.success) {
     return ready({
-      inputIssues: parsed.error.issues
-        .slice(0, 10)
-        .map((i) => `${i.path.join('.') || '$'}: ${i.code}`),
+      inputIssues: describeInputIssues(meta.input, parsed.error.issues),
     });
   }
   const input = parsed.data as unknown;
@@ -555,7 +559,7 @@ export async function prepareToolCall(args: PrepareArgs): Promise<PrepareResult>
     const orgPredicate = orgRolePredicate(meta.access);
     if (orgPredicate && !orgPredicate(principal.orgRole)) {
       return ready({
-        denied: new McpToolError('forbidden', 'Your role does not allow this tool.'),
+        denied: deniedError('forbidden', meta.access),
         facts,
         input,
         tier,
@@ -565,7 +569,7 @@ export async function prepareToolCall(args: PrepareArgs): Promise<PrepareResult>
     if (tool.options.resolveAccess) {
       const d = await tool.options.resolveAccess(await makeCtx(parts(undefined, null)), input);
       if (!d.ok) {
-        return ready({ denied: deniedError(d.reason), facts, input, tier });
+        return ready({ denied: deniedError(d.reason, meta.access), facts, input, tier });
       }
       decision = d;
       // 6. Admin-bypass scopes: access that came only from the ORG_ADMIN rule needs more.
@@ -584,16 +588,41 @@ export async function prepareToolCall(args: PrepareArgs): Promise<PrepareResult>
   } catch (err) {
     args.logger.error({ err: safeError(err), tool: meta.name }, 'mcp.prepare_failed');
     return ready({
-      early: err instanceof McpToolError ? err : new McpToolError('internal', 'Internal error.'),
+      early: err instanceof McpToolError ? err : new McpToolError('internal', INTERNAL_ERROR_TEXT),
       input,
     });
   }
 }
 
-function deniedError(reason: string): McpToolError {
+/**
+ * What each access rule needs, for a refusal. A missing target and a hidden one get the same
+ * text (chosen from the rule alone), so an error never says whether a target exists.
+ */
+const NOT_FOUND_TEXT: Partial<Record<AccessRuleId, string>> = {
+  lead: 'Not found, or not yours to see. Take the team from team_list and people or sessions from its other tools. Members who do not share with the team are not shown.',
+  lead_strict:
+    'Not found, or not yours to see. You must lead the team, and the member must share transcripts with it. Take names from team_list and team_get_roster.',
+  org_session:
+    'Not found, or not yours to see. This needs the org admin role or an active access grant for the session. An investigator can ask for one with grants_request.',
+  owner: 'Not found among your own data. Take the id from the matching me_list tool.',
+};
+const ROLE_NEEDED: Partial<Record<AccessRuleId, string>> = {
+  admin: 'Only an org admin can use this tool.',
+  lead: 'Only a team lead or an org admin can use this tool.',
+  requester: 'Only an org admin or an investigator can use this tool.',
+  viewer: 'Only an org admin, an investigator or an org viewer can use this tool.',
+};
+
+function deniedError(reason: string, rule: AccessRuleId): McpToolError {
   return reason === 'not_found'
-    ? new McpToolError('not_found', 'Not found.')
-    : new McpToolError('forbidden', 'Your role does not allow this tool.');
+    ? new McpToolError(
+        'not_found',
+        NOT_FOUND_TEXT[rule] ?? 'Not found. List the items again and use an id from that list.',
+      )
+    : new McpToolError(
+        'forbidden',
+        `${ROLE_NEEDED[rule] ?? 'Your role does not allow this.'} Do not retry; an org admin can change roles.`,
+      );
 }
 
 // ── execute (inside the SDK handler) ──────────────────────────────────────────
@@ -664,9 +693,13 @@ export async function executeCall(
   }
   const reserved = checkClassLimit(env, principal.userId, meta.limits.rate, meta.limits.maxBytes);
   if (prepared.inputIssues) {
-    throw new McpToolError('invalid_input', 'The arguments are invalid.', {
-      issues: prepared.inputIssues,
-    });
+    throw new McpToolError(
+      'invalid_input',
+      'Some arguments are not valid. Correct what data.issues lists, then call again.',
+      {
+        issues: prepared.inputIssues,
+      },
+    );
   }
 
   const maxBytes = Math.min(meta.limits.maxBytes, MAX_RESULT_BYTES);
@@ -734,7 +767,10 @@ async function executeRead(
 
   if (meta.audit === 'before_read' && !parts.audit.audited) {
     prepared.logger.error({ tool: meta.name }, 'mcp.read_not_audited');
-    throw new McpToolError('audit_unavailable', 'The audit log is unavailable; no data returned.');
+    throw new McpToolError(
+      'audit_unavailable',
+      'The audit log is unavailable, so no data was returned. Try again in a minute.',
+    );
   }
   return finalizeOutput(meta.output, raw, maxBytes, onInvalid);
 }
@@ -831,7 +867,7 @@ async function executeWrite(
       if (tool.options.resolveAccess) {
         const decision = await tool.options.resolveAccess(ctx, prepared.input);
         if (!decision.ok) {
-          throw deniedError(decision.reason);
+          throw deniedError(decision.reason, meta.access);
         }
         if (
           decision.path === 'admin_bypass' &&
@@ -843,7 +879,10 @@ async function executeWrite(
             }),
           )
         ) {
-          throw new McpToolError('forbidden', 'Your access changed; the call was refused.');
+          throw new McpToolError(
+            'forbidden',
+            'Your access changed, so nothing was done. Reconnect, or ask an org admin about your role.',
+          );
         }
         accessValue = decision.value;
         accessPath = decision.path;
@@ -882,7 +921,7 @@ async function executeWrite(
         prepared.logger.error({ tool: meta.name }, 'mcp.write_not_audited');
         throw new McpToolError(
           'audit_unavailable',
-          'The write was not audited and was rolled back.',
+          'The change could not be recorded in the audit log, so it was undone. Tell the user and stop.',
         );
       }
       return finalizeOutput(meta.output, raw, maxBytes, onInvalid);

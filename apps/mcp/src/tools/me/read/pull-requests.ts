@@ -74,11 +74,14 @@ export const meListPullRequestsTool = defineTool(meListPullRequests, async (ctx,
 export const meGetPullRequestTool = defineTool(meGetPullRequest, async (ctx, input) => {
   const [owner, name, extra] = input.repo.split('/');
   if (!owner || !name || extra !== undefined) {
-    throw new McpToolError('invalid_input', 'repo must be "owner/name".');
+    throw new McpToolError('invalid_input', 'repo must be owner/name, such as acme/api.');
   }
   const pr = await getPRDetail(ctx.db, ctx.principal.userId, owner, name, input.number);
   if (!pr) {
-    throw new McpToolError('not_found', 'Not found.');
+    throw new McpToolError(
+      'not_found',
+      'Pull request not found among those linked to your sessions. me_list_pull_requests lists them.',
+    );
   }
   const ids = pr.contributingSessionIds.slice(0, PR_SESSION_CAP);
   const sessions = await summariesFor(ctx, ids);

@@ -13,7 +13,12 @@ import { z } from 'zod';
 
 import type { McpPrincipal } from '../auth/verify';
 import { type McpLogger, safeError } from '../lib/logger';
-import { isMcpToolError, MAX_ERROR_MESSAGE_CHARS, McpToolError } from './errors';
+import {
+  INTERNAL_ERROR_TEXT,
+  isMcpToolError,
+  MAX_ERROR_MESSAGE_CHARS,
+  McpToolError,
+} from './errors';
 import { type CallEnv, executeCall, orgRolePredicate, type PreparedCall } from './pipeline';
 import type { RegisteredTool } from './types';
 
@@ -142,10 +147,13 @@ export function toToolError(err: unknown, logger: McpLogger, tool: string): McpT
   }
   const code = (err as { code?: unknown } | null)?.code;
   if (code === 'P2034') {
-    return new McpToolError('conflict', 'The change conflicted with a concurrent one; retry.');
+    return new McpToolError(
+      'conflict',
+      'Another change happened at the same time. Preview the change again.',
+    );
   }
   logger.error({ err: safeError(err), tool }, 'mcp.tool_failed');
-  return new McpToolError('internal', 'Internal error.');
+  return new McpToolError('internal', INTERNAL_ERROR_TEXT);
 }
 
 export function createSdkServer(env: CallEnv, opts: { onError: (err: Error) => void }): Server {
@@ -166,7 +174,10 @@ export function createSdkServer(env: CallEnv, opts: { onError: (err: Error) => v
     async (request, extra): Promise<CallToolResult> => {
       const state = stateOf(extra);
       if (state.unknownTool !== null) {
-        throw new McpError(ErrorCode.InvalidParams, 'Unknown tool');
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          'Unknown tool. Call tools/list for the tools this connection has.',
+        );
       }
       const prepared = state.prepared;
       if (!prepared || prepared.tool.meta.name !== request.params.name) {

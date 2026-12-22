@@ -24,9 +24,16 @@ async function currentName(ctx: ToolCtx): Promise<string | null> {
 }
 
 const limited = () =>
-  new McpToolError('rate_limited', 'You can change your display name at most 5 times per day.');
+  new McpToolError(
+    'rate_limited',
+    'You can change your display name at most 5 times per day. Try again tomorrow, or use the web app.',
+  );
 
-const unchanged = () => new McpToolError('conflict', 'Your display name would not change.');
+const unchanged = () =>
+  new McpToolError(
+    'conflict',
+    'Your display name would not change: it already has this value. Nothing to do.',
+  );
 
 export const updateProfileTool = defineTool(
   meUpdateProfile,

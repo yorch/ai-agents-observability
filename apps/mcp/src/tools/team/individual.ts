@@ -11,7 +11,6 @@ import {
   getSessionOrgContext,
 } from '@ai-agents-observability/queries/sessions-queries';
 import {
-  getMemberForTeam,
   getMemberForTeamByUserId,
   getTeamRoster,
   listActiveTeamSessions,
@@ -20,7 +19,6 @@ import {
 } from '@ai-agents-observability/queries/team-queries';
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
-  asUntrusted,
   parseDayBound,
   teamGetMember,
   teamGetRoster,
@@ -38,8 +36,8 @@ import {
   sessionSummaryOf,
   toPanel,
 } from '../org/shared';
-import { defineTool, McpToolError, type ToolCtx } from '../registry';
-import { teamAccessFor } from './access';
+import { defineTool, invalidCursor, McpToolError, type ToolCtx } from '../registry';
+import { findTeamMember, teamAccessFor } from './access';
 
 const lead = teamAccessFor('lead');
 const ROSTER_WINDOW_DAYS = 30;
@@ -54,6 +52,22 @@ function withAudit<T>(d: Decision<T>, intents: readonly AuditIntent[]): Decision
 
 type RosterCursor = { skip: number };
 
+/** A member with neither a login nor a name is known to their lead by email. */
+async function emailsOfUnnamed(
+  ctx: ToolCtx,
+  members: readonly { displayName: string | null; githubLogin: string | null; userId: string }[],
+): Promise<Map<string, string | null>> {
+  const ids = members.filter((m) => !m.githubLogin && !m.displayName).map((m) => m.userId);
+  if (ids.length === 0) {
+    return new Map();
+  }
+  const users = await ctx.db.user.findMany({
+    select: { email: true, id: true },
+    where: { id: { in: ids } },
+  });
+  return new Map(users.map((u) => [u.id, u.email]));
+}
+
 export const teamGetRosterTool = defineTool(
   teamGetRoster,
   async (ctx, input) => {
@@ -67,24 +81,23 @@ export const teamGetRosterTool = defineTool(
       try {
         skip = (await ctx.cursor.decode<RosterCursor>(input.cursor)).skip;
       } catch {
-        throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+        throw invalidCursor();
       }
       if (!Number.isSafeInteger(skip) || skip < 0) {
-        throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+        throw invalidCursor();
       }
     }
     const page = visible.slice(skip, skip + input.limit);
     const end = skip + page.length;
+    const emails = await emailsOfUnnamed(ctx, page);
     return {
       hint: `Totals cover the last ${ROSTER_WINDOW_DAYS} days. Members who do not share metadata with the team are omitted.`,
       items: page.map((m) => ({
         cost_usd: String(m.totalCostUsd ?? 0),
-        display_name: m.displayName ? asUntrusted(m.displayName) : null,
+        ...personRef(m.userId, { ...m, email: emails.get(m.userId) ?? null }),
         joined_at: null,
-        login: asUntrusted(m.githubLogin ?? ''),
         role: m.role as 'MEMBER' | 'LEAD' | 'MAINTAINER',
         sessions: m.sessionCount ?? 0,
-        user_id: m.userId,
       })),
       next_cursor: end < visible.length ? await ctx.cursor.encode({ skip: end }) : null,
       truncated: false,
@@ -130,7 +143,10 @@ function parseDate(value: string | undefined, bound: 'start' | 'end'): Date | un
   }
   const d = parseDayBound(value, bound);
   if (!d) {
-    throw new McpToolError('invalid_input', 'from and to must be ISO dates.');
+    throw new McpToolError(
+      'invalid_input',
+      'from and to must be ISO dates, such as 2026-01-31 or 2026-01-31T09:00:00Z.',
+    );
   }
   return d;
 }
@@ -187,11 +203,11 @@ async function listSessionsFor(
     try {
       c = await ctx.cursor.decode<KeysetCursor>(cursor);
     } catch {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     const t = new Date(c.t);
     if (Number.isNaN(t.getTime()) || typeof c.id !== 'string') {
-      throw new McpToolError('invalid_input', 'The cursor is invalid or expired.');
+      throw invalidCursor();
     }
     and.push({ OR: [{ startedAt: { lt: t } }, { sessionId: { lt: c.id }, startedAt: t }] });
   }
@@ -245,8 +261,8 @@ export const teamGetMemberTool = defineTool(
     });
     return {
       member: personRef(member.userId, {
-        displayName: member.displayName,
-        githubLogin: member.githubLogin,
+        ...member,
+        email: (await emailsOfUnnamed(ctx, [member])).get(member.userId) ?? null,
       }),
       sessions,
       totals: toPanel(
@@ -267,7 +283,7 @@ export const teamGetMemberTool = defineTool(
       if (!d.ok) {
         return d;
       }
-      const member = await getMemberForTeam(d.value.teamId, input.login);
+      const member = await findTeamMember(d.value.teamId, input.login);
       // `canViewStats` is the member's own `shareMetadataWithTeam`; absent or hidden is 404.
       if (!member?.canViewStats) {
         return deny('not_found');
@@ -360,9 +376,13 @@ export const teamListActiveSessionsTool = defineTool(
       const now = ctx.now().getTime();
       const prev = lastPoll.get(key);
       if (prev !== undefined && now - prev < ACTIVE_POLL_MS) {
-        throw new McpToolError('rate_limited', 'Poll this team at most once every 10 seconds.', {
-          retry_after_s: Math.ceil((ACTIVE_POLL_MS - (now - prev)) / 1000),
-        });
+        throw new McpToolError(
+          'rate_limited',
+          'Poll this team at most once every 10 seconds. Wait retry_after_s seconds, then call again.',
+          {
+            retry_after_s: Math.ceil((ACTIVE_POLL_MS - (now - prev)) / 1000),
+          },
+        );
       }
       lastPoll.set(key, now);
       if (lastPoll.size > 5000) {

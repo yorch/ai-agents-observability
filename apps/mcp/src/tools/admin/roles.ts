@@ -14,13 +14,14 @@ import {
   type ToolCtx,
   unwrapAction,
 } from '../registry';
-import { applied, entry, notFound, text, uuidOrNotFound } from './shared';
+import { applied, entry, notFound, personForApproval, text, uuidOrNotFound } from './shared';
 
 async function loadUser(ctx: ToolCtx, userId: string) {
   const user = await ctx.db.user.findUnique({
     select: {
       deactivatedAt: true,
       displayName: true,
+      email: true,
       githubLogin: true,
       id: true,
       orgRole: true,
@@ -48,7 +49,7 @@ const ORG_DENIAL_MESSAGE = {
   admin_promotion_not_allowed:
     'Granting the org admin role is not allowed over MCP; use the web UI.',
   admin_target_not_allowed: "Changing an org admin's role is not allowed over MCP; use the web UI.",
-  invalid_role: 'Choose a valid role.',
+  invalid_role: 'That role cannot be set here. Use one listed in the input schema.',
   self_role_change: 'You cannot change your own role; ask another admin.',
 } as const;
 
@@ -86,7 +87,7 @@ const orgRole = defineTool(
       return {
         beforeHash: await hashBeforeImage({ id: user.id, orgRole: user.orgRole }),
         diff: [
-          entry('user', text(user.githubLogin), text(user.githubLogin)),
+          entry('user', text(personForApproval(user)), text(personForApproval(user))),
           entry('org_role', text(user.orgRole), text(input.role)),
         ],
         targets: [user.id],
@@ -132,7 +133,7 @@ const teamRole = defineTool(
         beforeHash: await hashBeforeImage({ role: member.roleInTeam, userId: input.user_id }),
         diff: [
           entry('team', text(team.githubSlug), text(team.githubSlug)),
-          entry('user', text(user.githubLogin), text(user.githubLogin)),
+          entry('user', text(personForApproval(user)), text(personForApproval(user))),
           entry('team_role', text(member.roleInTeam), text(input.role)),
         ],
         targets: [team.id, user.id],
@@ -177,7 +178,10 @@ const retention = defineTool(
         input.retention_days !== null &&
         input.retention_days < ctx.actionCtx().policy.minRetentionDays
       ) {
-        throw new McpToolError('invalid_input', 'Retention is below the minimum allowed over MCP.');
+        throw new McpToolError(
+          'invalid_input',
+          'Retention is below the minimum allowed over MCP. Send 30 days or more.',
+        );
       }
       return {
         beforeHash: await hashBeforeImage({ id: team.id, retentionDays: team.retentionDays }),

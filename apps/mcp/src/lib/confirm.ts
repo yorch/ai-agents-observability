@@ -116,6 +116,7 @@ export type ConsumeParams = ConfirmBinding & {
 
 /**
  * Consume the confirmation INSIDE the write transaction (`tx`). Throws:
+ *  - `declined` for a tier-2 token the user denied on the approval page;
  *  - `confirmation_required` for a missing, unknown, foreign, replayed, expired or
  *    argument-mismatched token (never a silent pass);
  *  - `approval_required` for a tier-2 token whose web approval has not happened;
@@ -157,7 +158,7 @@ export async function consumeInTx(
   ) {
     throw new McpToolError(
       'approval_required',
-      'This change needs approval in the web app. Open the approval_url from the preview, approve it there, then repeat the call.',
+      'This change needs approval in the web app. Ask the user to open the approval_url from the preview and approve it, then repeat this call.',
     );
   }
 
@@ -172,7 +173,7 @@ export async function consumeInTx(
   ) {
     throw new McpToolError(
       'approval_required',
-      'This change now needs approval in the web app; it was not approved at this level. Preview the change again.',
+      'This change now needs approval in the web app; it was not approved at this level. Preview it again to get an approval_url.',
     );
   }
 
@@ -187,15 +188,34 @@ export async function consumeInTx(
     userId: params.userId,
   });
   if (!consumed) {
+    const spent = row?.userId === params.userId && row.tool === params.tool ? row : null;
+    if (spent?.consumedAt && spent.tier === 2 && !spent.approvedAt) {
+      throw new McpToolError(
+        'declined',
+        'The user denied this change in the web app. Do not try it again unless the user asks for it.',
+      );
+    }
+    if (spent?.consumedAt) {
+      throw new McpToolError(
+        'confirmation_required',
+        'This confirm_token was already used, so the change was probably applied. Read the current state before you preview again.',
+      );
+    }
+    if (spent && spent.expiresAt.getTime() <= now.getTime()) {
+      throw new McpToolError(
+        'confirmation_required',
+        'This confirm_token expired and nothing was changed. If the user still wants the change, preview it again with confirm:false.',
+      );
+    }
     throw new McpToolError(
       'confirmation_required',
-      'The confirmation is missing, expired, already used, or does not match these arguments. Preview the change again.',
+      'This confirm_token does not belong to these arguments, or to this connection. Send the same arguments as the preview, or preview again with confirm:false.',
     );
   }
   if (!beforeImageMatches(consumed.beforeHash, params.recomputedBeforeHash)) {
     throw new McpToolError(
       'conflict',
-      'The target changed since the preview. Preview the change again.',
+      'The target changed since the preview, so nothing was done. Preview again and show the user the new preview.',
     );
   }
   // The consume above only matches a tier-2 row that has `approved_at`, so a consumed row
