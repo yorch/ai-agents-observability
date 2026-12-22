@@ -1,23 +1,19 @@
 import { JiraLink } from '@/components/JiraLink';
+import { HiddenNote } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { Card, CardEmpty, Cell, Row, Stat, Table } from '@/components/ui';
 import { getConfig, getJiraBase } from '@/lib/config';
 import { fmtPct, fmtUsd } from '@/lib/fmt';
 import {
   BUG_ISSUE_TYPES,
-  getBusinessValueEconomics,
   getCiCostCorrelation,
   getCommitProvenance,
+  getJiraSpend,
   getOrgRoiSummary,
   getRoiByRepo,
-  getSpendByEpic,
-  getSpendByIssueType,
-  getSpendByJiraKey,
-  getSpendByProject,
-  getStoryPointEconomics,
 } from '@/lib/roi-queries';
-import { requireOrgViewer } from '@/lib/roles';
-import { PR_COST_NOTE } from '@/lib/small-groups';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { PR_COST_NOTE, VIEW_HIDDEN } from '@/lib/small-groups';
 import { daysAgo } from '@/lib/time';
 
 export const dynamic = 'force-dynamic';
@@ -32,35 +28,22 @@ export default async function OrgRoiPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
 
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 90) as 7 | 30 | 90;
   const since = daysAgo(range);
 
-  const [
-    summary,
-    ci,
-    jiraSpend,
-    projectSpend,
-    epicSpend,
-    issueTypes,
-    commits,
-    repoRoi,
-    storyPoints,
-    bizValue,
-  ] = await Promise.all([
+  const [summary, ci, jira, commits, repoRoi] = await Promise.all([
     getOrgRoiSummary(since),
     getCiCostCorrelation(since),
-    getSpendByJiraKey(since),
-    getSpendByProject(since),
-    getSpendByEpic(since),
-    getSpendByIssueType(since),
+    getJiraSpend(since, canViewIndividuals(orgRole)),
     getCommitProvenance(since),
     getRoiByRepo(since),
-    getStoryPointEconomics(since),
-    getBusinessValueEconomics(since),
   ]);
+  const { epics: epicSpend, issueTypes, projects: projectSpend, tickets: jiraSpend } = jira;
+  // Null: about too few developers for this reader. The cards then say so.
+  const { businessValue: bizValue, storyPoints } = jira;
 
   const jiraBase = getJiraBase();
 
@@ -68,13 +51,13 @@ export default async function OrgRoiPage({
   // per-point rate, compared against agent spend on the same estimated tickets.
   // The whole section is hidden when VALUE_PER_STORY_POINT is unset.
   const valuePerPoint = getConfig().valuePerStoryPoint;
-  const businessValue = (valuePerPoint ?? 0) * storyPoints.totalStoryPoints;
+  const businessValue = (valuePerPoint ?? 0) * (storyPoints?.totalStoryPoints ?? 0);
 
   // FU2: prefer the real per-issue value synced from Jira (a true external join)
   // over the flat story-point proxy above, whenever the sync has populated it.
-  const hasRealValue = bizValue.totalValueUsd > 0;
+  const hasRealValue = bizValue !== null && bizValue.totalValueUsd > 0;
   const valueDeliveredUsd = hasRealValue ? bizValue.totalValueUsd : businessValue;
-  const valueSpendUsd = hasRealValue ? bizValue.sessionCostUsd : storyPoints.sessionCostUsd;
+  const valueSpendUsd = hasRealValue ? bizValue.sessionCostUsd : (storyPoints?.sessionCostUsd ?? 0);
   const valueReturnMultiple = valueSpendUsd > 0 ? valueDeliveredUsd / valueSpendUsd : 0;
 
   // Bug-work share: spend on Bug/Defect-type tickets over all *classified*
@@ -89,6 +72,10 @@ export default async function OrgRoiPage({
   // Multiplier of how much more a CI-failed merge cost vs a clean one.
   const ciCostMultiplier =
     ci.cleanAvgCost > 0 && ci.failedAvgCost > 0 ? ci.failedAvgCost / ci.cleanAvgCost : null;
+
+  // The proxy is built from the estimates, so it goes with them.
+  const valueIsHidden =
+    bizValue === null || (!hasRealValue && (valuePerPoint ?? 0) > 0 && storyPoints === null);
 
   return (
     <div className="space-y-6">
@@ -165,7 +152,8 @@ export default async function OrgRoiPage({
         <h2 className="font-display text-sm font-semibold text-text">
           Spend by Jira ticket ({range}d)
         </h2>
-        {jiraSpend.length === 0 ? (
+        <HiddenNote noun="ticket" rows={jiraSpend} />
+        {jiraSpend.length === 0 && jiraSpend.hidden ? null : jiraSpend.length === 0 ? (
           <CardEmpty>
             No PRs or sessions with a Jira key in this period. Jira keys are extracted from branch
             names, PR titles, and PR bodies.
@@ -225,7 +213,8 @@ export default async function OrgRoiPage({
         <h2 className="font-display text-sm font-semibold text-text">
           Spend by Jira project ({range}d)
         </h2>
-        {projectSpend.length === 0 ? (
+        <HiddenNote noun="project" rows={projectSpend} />
+        {projectSpend.length === 0 && projectSpend.hidden ? null : projectSpend.length === 0 ? (
           <CardEmpty>
             No tickets with a Jira key in this period. Project spend groups tickets by their key
             prefix (PLAT-123 → PLAT).
@@ -267,7 +256,8 @@ export default async function OrgRoiPage({
       {/* Spend by epic */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">Spend by epic ({range}d)</h2>
-        {epicSpend.length === 0 ? (
+        <HiddenNote noun="epic" rows={epicSpend} />
+        {epicSpend.length === 0 && epicSpend.hidden ? null : epicSpend.length === 0 ? (
           <CardEmpty>
             No epic-level data recorded yet. Epics require the Jira sync job (JIRA_BASE_URL +
             JIRA_API_TOKEN) to have resolved ticket metadata.
@@ -311,7 +301,9 @@ export default async function OrgRoiPage({
         <h2 className="font-display text-sm font-semibold text-text">
           Cost per story point ({range}d)
         </h2>
-        {storyPoints.totalStoryPoints === 0 ? (
+        {storyPoints === null ? (
+          <CardEmpty>{VIEW_HIDDEN}</CardEmpty>
+        ) : storyPoints.totalStoryPoints === 0 ? (
           <p className="text-sm text-text-3">
             No estimated tickets with agent spend in this window. Story points come from the Jira
             sync (JIRA_BASE_URL + JIRA_API_TOKEN); tickets without an estimate are excluded.
@@ -348,7 +340,12 @@ export default async function OrgRoiPage({
           available, else the flat story-point proxy (VALUE_PER_STORY_POINT).
           businessValue > 0 iff the proxy is configured (rate > 0) and points were
           delivered, so it stands in for the full proxy-availability check. */}
-      {(hasRealValue || businessValue > 0) && (
+      {valueIsHidden && (
+        <Card title={`Business value delivered (${range}d)`}>
+          <CardEmpty>{VIEW_HIDDEN}</CardEmpty>
+        </Card>
+      )}
+      {!valueIsHidden && (hasRealValue || businessValue > 0) && (
         <Card contentClassName="space-y-3">
           <h2 className="font-display text-sm font-semibold text-text">
             Business value delivered ({range}d)
@@ -360,7 +357,7 @@ export default async function OrgRoiPage({
               sub={
                 hasRealValue
                   ? `${bizValue.ticketCount} tickets · Jira value field`
-                  : `${storyPoints.totalStoryPoints.toLocaleString()} pts × ${fmtUsd(valuePerPoint ?? 0)}`
+                  : `${(storyPoints?.totalStoryPoints ?? 0).toLocaleString()} pts × ${fmtUsd(valuePerPoint ?? 0)}`
               }
             />
             <Stat
@@ -402,26 +399,30 @@ export default async function OrgRoiPage({
 
       {/* Bug vs feature spend */}
       <Card title={`Bug vs feature spend (${range}d)`} contentClassName="space-y-3">
-        {classified.length === 0 ? (
+        <HiddenNote noun="issue type" rows={issueTypes} />
+        {classified.length === 0 && issueTypes.hidden ? null : classified.length === 0 ? (
           <p className="text-sm text-text-3">
             No classified tickets in this window. Issue types come from the Jira sync (JIRA_BASE_URL
             + JIRA_API_TOKEN).
           </p>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-4">
-              <Stat
-                label="Bug-work spend"
-                value={fmtUsd(bugSpend)}
-                sub="sessions on Bug/Defect-type tickets"
-                accent={bugShare !== null && bugShare > 0.3 ? 'warn' : undefined}
-              />
-              <Stat
-                label="Bug-work share"
-                value={bugShare !== null ? fmtPct(bugShare) : '—'}
-                sub="of classified ticket spend"
-              />
-            </div>
+            {/* A sum without the hidden types would be wrong, and with them would show them. */}
+            {!issueTypes.hidden && (
+              <div className="grid grid-cols-2 gap-4">
+                <Stat
+                  label="Bug-work spend"
+                  value={fmtUsd(bugSpend)}
+                  sub="sessions on Bug/Defect-type tickets"
+                  accent={bugShare !== null && bugShare > 0.3 ? 'warn' : undefined}
+                />
+                <Stat
+                  label="Bug-work share"
+                  value={bugShare !== null ? fmtPct(bugShare) : '—'}
+                  sub="of classified ticket spend"
+                />
+              </div>
+            )}
             <Table
               columns={[
                 { label: 'Issue type' },

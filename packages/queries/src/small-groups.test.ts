@@ -5,7 +5,14 @@ import { getTeamEffectivenessDistribution } from './effectiveness-queries';
 import { getKnowledgeTopics } from './knowledge-queries';
 import { getOrgEffectiveness } from './org-queries';
 import { getPromptIntents } from './prompt-queries';
-import { groupIsShown, hiddenNote, holdBack } from './small-groups';
+import {
+  groupIsShown,
+  groupItems,
+  hiddenNote,
+  hideNested,
+  holdBack,
+  MIN_GROUP_USERS,
+} from './small-groups';
 
 const mockPrisma = vi.hoisted(() => ({ $queryRaw: vi.fn() }));
 
@@ -108,5 +115,73 @@ describe('aggregates hold back groups small enough to describe one person', () =
     expect(await load()).toMatchObject({ friction: null, scoredSessions: 4 });
     mockPrisma.$queryRaw.mockResolvedValueOnce(pct(5n)).mockResolvedValueOnce([]);
     expect(await load()).toMatchObject({ friction: { p25: 0.1, p50: 0.2, p75: 0.3 } });
+  });
+});
+
+describe('hideNested', () => {
+  type Item = { epic: string | null; key: string; project: string; user_ids: string[] };
+  const item = (key: string, users: string, project: string, epic: string | null = null) =>
+    ({ epic, key, project, user_ids: [...users] }) satisfies Item;
+  const tables = [(i: Item) => i.project, (i: Item) => i.epic];
+  const keys = (set: Set<Item>) => [...set].map((i) => i.key).sort();
+
+  it('hides a second ticket, so the epic does not give away the first', () => {
+    const items = [
+      item('A-1', 'abc', 'A', 'E'),
+      item('A-2', 'x', 'A', 'E'),
+      item('A-3', 'abcd', 'A', 'E'),
+    ];
+    const hidden = hideNested(items, tables);
+    expect(keys(hidden.items)).toEqual(['A-1', 'A-2']);
+    expect(hidden.groups.map((g) => g.size)).toEqual([0, 0]);
+  });
+
+  it('hides an epic when the project minus the epic is one person', () => {
+    // A-2 is in the project and in no epic.
+    const items = [item('A-1', 'abcd', 'A', 'E'), item('A-2', 'x', 'A')];
+    const hidden = hideNested(items, tables);
+    expect(keys(hidden.items)).toEqual(['A-1', 'A-2']);
+    expect([...(hidden.groups[1] ?? [])]).toEqual(['E']);
+  });
+
+  it('shows everything when no group is small, and a ticket about nobody', () => {
+    const items = [item('A-1', 'abc', 'A'), item('B-1', 'bcd', 'B'), item('B-2', '', 'B')];
+    const hidden = hideNested(items, tables);
+    expect(hidden.items.size + (hidden.groups[0]?.size ?? 0)).toBe(0);
+  });
+
+  it('leaves no remainder about one or two people, whatever the data', () => {
+    let seed = 7;
+    const rnd = (n: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    const people = (list: Item[]) => new Set(list.flatMap((i) => i.user_ids)).size;
+    for (let round = 0; round < 300; round++) {
+      const items = Array.from({ length: 1 + rnd(12) }, (_, n) =>
+        item(
+          String(n),
+          [...'abcdefg'].filter(() => rnd(3) === 0).join(''),
+          `P${rnd(3)}`,
+          rnd(3) === 0 ? null : `E${rnd(4)}`,
+        ),
+      );
+      const hidden = hideNested(items, tables);
+      const shown = tables.map((groupOf, t) =>
+        [...groupItems(items, groupOf)].filter(([g]) => !hidden.groups[t]?.has(g)),
+      );
+      for (const parent of [items, ...shown.flat().map(([, list]) => list)]) {
+        for (const groups of [...shown, []]) {
+          const inside = groups
+            .map(([, l]) => l)
+            .filter((l) => l.length < parent.length && l.every((i) => parent.includes(i)));
+          const rest = parent.filter((i) => hidden.items.has(i) && !inside.flat().includes(i));
+          // Everything may be about too few people in all; then nothing is on show.
+          if (people(items) >= MIN_GROUP_USERS) {
+            expect([1, 2]).not.toContain(people(rest));
+          }
+        }
+      }
+    }
   });
 });

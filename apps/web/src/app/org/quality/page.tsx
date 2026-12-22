@@ -41,7 +41,7 @@ export default async function OrgQualityPage({
 
   const [bands, defects] = await Promise.all([
     getOutcomesByFrictionBand(since, canView),
-    getDefectAttributions(since),
+    getDefectAttributions(since, canView),
   ]);
   const jiraBase = getJiraBase();
 
@@ -148,7 +148,8 @@ export default async function OrgQualityPage({
         <h2 className="font-display text-sm font-semibold text-text">
           Bugs linked to tracked work ({range}d)
         </h2>
-        {defects.length === 0 ? (
+        <HiddenNote noun="ticket" rows={defects} />
+        {defects.length === 0 && defects.hidden ? null : defects.length === 0 ? (
           <p className="text-sm text-text-3">
             No Bug-type issues linked to tracked tickets. Attribution needs the Jira sync
             (JIRA_BASE_URL + JIRA_API_TOKEN) and Jira issue links between bugs and the work that

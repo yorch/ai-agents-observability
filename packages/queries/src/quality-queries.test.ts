@@ -91,7 +91,7 @@ describe('getDefectAttributions', () => {
     ]);
 
     const { getDefectAttributions } = await import('./quality-queries');
-    const rows = await getDefectAttributions(new Date('2026-01-01'));
+    const rows = await getDefectAttributions(new Date('2026-01-01'), true);
 
     expect(rows).toEqual([
       {

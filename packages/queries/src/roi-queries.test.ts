@@ -101,7 +101,7 @@ describe('getCiCostCorrelation', () => {
   });
 });
 
-describe('getSpendByJiraKey', () => {
+describe('getJiraSpend', () => {
   it('maps dual-grain (PR + session) Jira-key spend rows with issue metadata', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([
       {
@@ -128,8 +128,8 @@ describe('getSpendByJiraKey', () => {
       },
     ]);
 
-    const { getSpendByJiraKey } = await import('./roi-queries');
-    const rows = await getSpendByJiraKey(new Date('2026-01-01'));
+    const { getJiraSpend } = await import('./roi-queries');
+    const { tickets: rows } = await getJiraSpend(new Date('2026-01-01'), true);
 
     expect(rows).toHaveLength(2);
     expect(rows[0]).toEqual({

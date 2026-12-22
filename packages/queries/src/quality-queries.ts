@@ -137,8 +137,9 @@ export type DefectAttributionRow = {
 // row, and letting it bypass the window would pin it into every range.
 export async function getDefectAttributions(
   since: Date,
+  canViewIndividuals: boolean,
   limit = 20,
-): Promise<DefectAttributionRow[]> {
+): Promise<Held<DefectAttributionRow>> {
   const rows = await getPrisma().$queryRaw<
     {
       bug_created_at: Date | null;
@@ -149,6 +150,7 @@ export async function getDefectAttributions(
       origin_key: string;
       origin_merged: bigint;
       origin_spend: number | null;
+      user_ids: string[] | null;
     }[]
   >(Prisma.sql`
     WITH bug_origin AS (
@@ -177,7 +179,13 @@ export async function getDefectAttributions(
       bo.link_phrase                                          AS link_phrase,
       bo.origin_key                                           AS origin_key,
       COUNT(pr.github_id) FILTER (WHERE pr.state = 'MERGED')  AS origin_merged,
-      COALESCE(SUM(prr.total_cost_usd), 0)                    AS origin_spend
+      COALESCE(SUM(prr.total_cost_usd), 0)                    AS origin_spend,
+      -- Whoever the origin ticket's PR spend is about: the small-group rule reads it.
+      (SELECT ARRAY_AGG(DISTINCT c.user_id)
+       FROM pull_requests p2
+       JOIN pr_rollups r2 ON r2.repo_id = p2.repo_id AND r2.pr_number = p2.pr_number
+       CROSS JOIN LATERAL unnest(r2.contributing_user_ids) AS c(user_id)
+       WHERE p2.jira_key = bo.origin_key)                     AS user_ids
     FROM bug_origin bo
     JOIN pull_requests pr ON pr.jira_key = bo.origin_key
     LEFT JOIN pr_rollups prr ON prr.repo_id = pr.repo_id AND prr.pr_number = pr.pr_number
@@ -186,10 +194,9 @@ export async function getDefectAttributions(
     GROUP BY bo.bug_key, bo.bug_summary, bo.bug_status, bo.bug_created_at,
              bo.link_phrase, bo.origin_key
     ORDER BY bo.bug_created_at DESC
-    LIMIT ${limit}
   `);
 
-  return rows.map((r) => ({
+  const toRow = (r: (typeof rows)[number]): DefectAttributionRow => ({
     bugCreatedAt: r.bug_created_at,
     bugKey: r.bug_key,
     bugStatus: r.bug_status,
@@ -198,5 +205,6 @@ export async function getDefectAttributions(
     originKey: r.origin_key,
     originMergedPrs: Number(r.origin_merged),
     originSpendUsd: Number(r.origin_spend ?? 0),
-  }));
+  });
+  return holdBack(rows, canViewIndividuals, toRow, { limit });
 }

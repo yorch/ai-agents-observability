@@ -6,7 +6,7 @@ import * as insights from '../src/insights-queries';
 import * as me from '../src/me-queries';
 import * as org from '../src/org-queries';
 import { getGuardMetrics } from '../src/projection-queries';
-import { getSpendByJiraKey } from '../src/roi-queries';
+import { getJiraSpend } from '../src/roi-queries';
 import * as security from '../src/security-queries';
 import { getSessionOutcome } from '../src/session-compare-queries';
 import * as sessions from '../src/sessions-queries';
@@ -292,8 +292,8 @@ describe.skipIf(!RUN_DB_TESTS)('one tool call counts once (real Postgres)', () =
   });
 
   it('ticket spend leaves out a developer who opted out of org sharing', async () => {
-    const rows = await getSpendByJiraKey(since, 10_000);
-    expect(rows.find((r) => r.jiraKey === JIRA)).toMatchObject({
+    const { tickets } = await getJiraSpend(since, true, { ticketLimit: 10_000 });
+    expect(tickets.find((r) => r.jiraKey === JIRA)).toMatchObject({
       sessionCostUsd: 2,
       sessionCount: 2,
     });

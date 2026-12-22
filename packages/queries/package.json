@@ -12,7 +12,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "test:db": "RUN_DB_TESTS=1 vitest run --no-file-parallelism test/agreement.db.test.ts test/tool-calls.db.test.ts test/tool-calls-equivalence.db.test.ts src/access-grants.db.test.ts"
+    "test:db": "RUN_DB_TESTS=1 vitest run --no-file-parallelism test/agreement.db.test.ts test/jira-spend.db.test.ts test/tool-calls.db.test.ts test/tool-calls-equivalence.db.test.ts src/access-grants.db.test.ts"
   },
   "dependencies": {
     "@ai-agents-observability/db": "workspace:*",
