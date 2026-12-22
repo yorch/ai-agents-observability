@@ -10,6 +10,7 @@ import {
   limitInput,
   maxBytesInput,
   Panel,
+  PanelWithExtras,
   pageOf,
   RangeSchema,
   ReportFormatSchema,
@@ -19,9 +20,11 @@ import {
   SessionDetail,
   SessionSummary,
   sessionFilterFields,
+  sessionIdInput,
   sessionIncludeInput,
+  skillKindInput,
+  skillNameInput,
   TranscriptPage,
-  uuidInput,
 } from '../common';
 import { idString, numericString, untrusted } from '../untrusted';
 
@@ -60,21 +63,21 @@ export const orgGetOverview = read({
 export const orgGetMetrics = read({
   access: 'viewer',
   description:
-    'One org metrics panel. `benchmarks` shows per-team detail only to an org admin. `skill_detail` requires `kind` and `name`.',
+    'One org metrics panel. `benchmarks` shows per-team detail only to an org admin. `skill_detail` requires `kind` and `name`. `extra_panels` carries the totals and lists that go with the main table.',
   input: z
     .object({
       agent_type: AgentTypeInput.optional(),
-      kind: z.string().min(1).max(64).optional(),
-      name: z.string().min(1).max(200).optional(),
+      kind: skillKindInput.optional(),
+      name: skillNameInput.optional(),
       range: RangeSchema,
       repo: repoInput.optional(),
-      view: z.enum(ORG_METRIC_VIEWS),
+      view: z.enum(ORG_METRIC_VIEWS).describe('Which panel.'),
     })
     .refine((v) => v.view !== 'skill_detail' || (v.kind !== undefined && v.name !== undefined), {
       message: 'skill_detail requires kind and name',
     }),
   name: 'org_get_metrics',
-  output: Panel,
+  output: PanelWithExtras,
   rate: 'expensive',
   scopes: ['org:read'],
   title: 'Get org metrics',
@@ -109,10 +112,10 @@ export const orgSimulateModelRouting = read({
     'Estimate savings from moving a share of work between models. A pure estimate; changes nothing.',
   input: z.object({
     agent_type: AgentTypeInput.optional(),
-    from: z.string().min(1).max(200).optional(),
+    from: z.string().min(1).max(200).optional().describe('Model the work runs on now.'),
     range: RangeSchema,
-    share: z.number().min(0).max(1),
-    to: z.string().min(1).max(200).optional(),
+    share: z.number().min(0).max(1).describe('Share of the work to move, from 0 to 1.'),
+    to: z.string().min(1).max(200).optional().describe('Model to move the work to.'),
   }),
   name: 'org_simulate_model_routing',
   output: z.object({
@@ -126,15 +129,23 @@ export const orgSimulateModelRouting = read({
   title: 'Simulate model routing',
 });
 
+const { mode: _mode, status: _status, ...searchFilterFields } = sessionFilterFields;
+
 export const orgSearchSessions = read({
   access: 'viewer',
   description:
-    'Search sessions across the org. Individual rows only for an org admin; other roles receive aggregates.',
-  input: z.object({
-    ...sessionFilterFields,
+    'Search sessions across the org. Individual rows need the org admin role and the org:sessions scope, and only they can be filtered; without both the result is unfiltered org totals.',
+  // Strict: a filter this search cannot apply is refused, never silently dropped.
+  input: z.strictObject({
+    ...searchFilterFields,
     cursor: cursorInput,
     limit: limitInput(50),
-    query: z.string().min(1).max(200).optional(),
+    query: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe('A ticket key such as PROJ-123. For text use org_search_transcripts.'),
   }),
   name: 'org_search_sessions',
   output: z.object({
@@ -152,7 +163,10 @@ export const orgSearchTranscripts = read({
   audit: { action: 'VIEW_TRANSCRIPT' },
   description:
     "Search other users' transcripts (org admin only). Audited per distinct session returned; limited to 200 calls per user per day.",
-  input: z.object({ limit: limitInput(20, 10), query: z.string().min(1).max(200) }),
+  input: z.object({
+    limit: limitInput(20, 10),
+    query: z.string().min(1).max(200).describe('Words to search for.'),
+  }),
   name: 'org_search_transcripts',
   output: z.object({ items: z.array(SearchExcerpt), truncated: z.boolean() }),
   rate: 'expensive',
@@ -168,7 +182,7 @@ export const orgGetSession = read({
   audit: { action: 'VIEW_SESSION' },
   description:
     "Another user's session detail, for an org admin or the holder of an active access grant.",
-  input: z.object({ include: sessionIncludeInput, session_id: uuidInput }),
+  input: z.object({ include: sessionIncludeInput, session_id: sessionIdInput }),
   name: 'org_get_session',
   output: SessionDetail,
   scopes: ['org:sessions'],
@@ -180,7 +194,9 @@ export const orgCompareSessions = read({
   access: 'org_session',
   audit: { action: 'VIEW_SESSION' },
   description: 'Compare two to four sessions. Each session is checked and audited individually.',
-  input: z.object({ session_ids: z.array(uuidInput).min(2).max(4) }),
+  input: z.object({
+    session_ids: z.array(sessionIdInput).min(2).max(4).describe('Two to four different sessions.'),
+  }),
   name: 'org_compare_sessions',
   output: z.object({
     deltas: Panel,
@@ -199,9 +215,16 @@ export const orgGetSessionTranscript = read({
     "A page of another user's transcript. The admin path needs the owner's org transcript opt-in or a justification; the grant path needs neither.",
   input: z.object({
     cursor: cursorInput,
-    justification: z.string().min(10).max(1000).optional(),
+    justification: z
+      .string()
+      .min(10)
+      .max(1000)
+      .optional()
+      .describe(
+        'Why you need this transcript. Recorded in the audit log, where the owner can read it.',
+      ),
     max_bytes: maxBytesInput,
-    session_id: uuidInput,
+    session_id: sessionIdInput,
   }),
   name: 'org_get_session_transcript',
   output: TranscriptPage,

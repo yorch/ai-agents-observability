@@ -37,7 +37,14 @@ import {
   teamGetTrends,
   teamList,
 } from '@ai-agents-observability/schemas';
-import { rangeDays, rangeSince, reportOutput, toPanel, toPanels } from '../org/shared';
+import {
+  rangeDays,
+  rangeSince,
+  reportOutput,
+  toPanel,
+  toPanels,
+  toSeriesPanel,
+} from '../org/shared';
 import { defineTool, McpToolError } from '../registry';
 import { type LeadTeam, resolveLeadTeams, teamAccessFor } from './access';
 
@@ -100,8 +107,6 @@ function prefixed(prefix: string, obj: Record<string, unknown>): Record<string, 
   return Object.fromEntries(Object.entries(obj).map(([k, v]) => [`${prefix}${k}`, v]));
 }
 
-const SKILL_KINDS = new Set(['skill', 'slash']);
-
 export const teamGetMetricsTool = defineTool(
   teamGetMetrics,
   async (ctx, input) => {
@@ -118,7 +123,7 @@ export const teamGetMetricsTool = defineTool(
       case 'skills':
         return toPanel('skills', await getTeamSkillUsage(visibleIds, since));
       case 'skill_detail': {
-        if (!input.kind || !input.name || !SKILL_KINDS.has(input.kind)) {
+        if (!input.kind || !input.name) {
           throw new McpToolError(
             'invalid_input',
             "skill_detail needs kind 'skill' or 'slash' and a name.",
@@ -126,12 +131,7 @@ export const teamGetMetricsTool = defineTool(
         }
         return toPanel(
           'skill_detail',
-          await getTeamSkillCostComparison(
-            visibleIds,
-            input.name,
-            input.kind as 'skill' | 'slash',
-            since,
-          ),
+          await getTeamSkillCostComparison(visibleIds, input.name, input.kind, since),
         );
       }
       case 'mcp':
@@ -161,16 +161,16 @@ export const teamGetTrendsTool = defineTool(
     const opts = { ...(input.repo ? { repo: input.repo } : {}), until };
     switch (input.view) {
       case 'trends':
-        return toPanel('trends', await getTeamTrends(visibleIds, since, opts));
+        return toSeriesPanel('trends', await getTeamTrends(visibleIds, since, opts));
       case 'heatmap':
-        return toPanel(
+        return toSeriesPanel(
           'heatmap',
           await getTeamActivityHeatmap(visibleIds, since, until, 'UTC', input.repo),
         );
       case 'concurrency':
-        return toPanel('concurrency', await getTeamConcurrency(visibleIds, since, opts));
+        return toSeriesPanel('concurrency', await getTeamConcurrency(visibleIds, since, opts));
       case 'cost_duration':
-        return toPanel('cost_duration', await getTeamCostDuration(visibleIds, since, opts));
+        return toSeriesPanel('cost_duration', await getTeamCostDuration(visibleIds, since, opts));
     }
   },
   { resolveAccess: lead },

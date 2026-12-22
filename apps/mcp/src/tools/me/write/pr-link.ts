@@ -6,7 +6,7 @@ import {
 
 import type { ToolCtx } from '../../registry';
 import { defineTool, hashBeforeImage, McpToolError, unwrapAction } from '../../registry';
-import { OWN_SESSION_REASON, ownSession } from './shared';
+import { OWN_SESSION_REASON, ownSession, ut } from './shared';
 
 type Input = { session_id: string; repo: string; number: number };
 
@@ -56,7 +56,14 @@ export const linkPullRequestTool = defineTool(
       const link = await currentLink(ctx, input);
       return {
         beforeHash: await image(link),
-        diff: [{ after: true, before: link.linkSource !== null, field: 'pull_request_linked' }],
+        diff: [
+          {
+            after: ut(`${input.repo.trim()}#${input.number}`),
+            before: ut(`${input.repo.trim()}#${input.number}`),
+            field: 'pull_request',
+          },
+          { after: true, before: link.linkSource !== null, field: 'pull_request_linked' },
+        ],
         targets: [input.session_id],
         will_change:
           'Link this session to the pull request. Cost attribution for that pull request is recomputed.',
@@ -92,7 +99,14 @@ export const unlinkPullRequestTool = defineTool(
       }
       return {
         beforeHash: await image(link),
-        diff: [{ after: false, before: true, field: 'pull_request_linked' }],
+        diff: [
+          {
+            after: ut(`${input.repo.trim()}#${input.number}`),
+            before: ut(`${input.repo.trim()}#${input.number}`),
+            field: 'pull_request',
+          },
+          { after: false, before: true, field: 'pull_request_linked' },
+        ],
         targets: [input.session_id],
         will_change:
           'Remove the manual link between this session and the pull request. Cost attribution is recomputed.',

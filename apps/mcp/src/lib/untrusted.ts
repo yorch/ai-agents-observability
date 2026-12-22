@@ -41,8 +41,16 @@ export function isUntrustedWrapper(v: unknown): v is { untrusted: true; value: s
 // biome-ignore lint/suspicious/noControlCharactersInRegex: this is the point of the pattern
 const CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
+/**
+ * Characters a person reviewing the text cannot see but a model still reads: the Unicode tag
+ * block (which can spell out hidden ASCII), bidi overrides and isolates, zero-width space,
+ * word joiner and invisible operators, and the byte-order mark. They are removed. ZWJ, ZWNJ
+ * and the LRM/RLM marks stay: emoji and several scripts need them.
+ */
+const INVISIBLE_RE = /[\u200B\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
+
 export function cleanUntrustedText(value: string): string {
-  return value.replace(CONTROL_RE, '�').toWellFormed();
+  return value.replace(CONTROL_RE, '�').replace(INVISIBLE_RE, '').toWellFormed();
 }
 
 /** Cut `value` to at most `max` UTF-16 units including the marker, without splitting a pair. */

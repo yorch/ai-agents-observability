@@ -1,6 +1,10 @@
 import { isOrgAdmin } from '@ai-agents-observability/access';
 import { getOrgCohortFriction } from '@ai-agents-observability/queries/cohort-queries';
-import { getKnowledgeTopics } from '@ai-agents-observability/queries/knowledge-queries';
+import {
+  getKnowledgeTopics,
+  MIN_CLUSTER_SESSIONS,
+  MIN_CLUSTER_USERS,
+} from '@ai-agents-observability/queries/knowledge-queries';
 import { getModelPolicies } from '@ai-agents-observability/queries/model-policy';
 import {
   getActiveUsersTrend,
@@ -48,7 +52,15 @@ import {
 } from '@ai-agents-observability/schemas';
 
 import { defineTool, McpToolError } from '../registry';
-import { rangeDays, rangeSince, reportOutput, toPanel, toPanels } from './shared';
+import {
+  rangeDays,
+  rangeSince,
+  reportOutput,
+  toPanel,
+  toPanels,
+  toPanelWithExtras,
+  toSeriesPanel,
+} from './shared';
 
 /**
  * Org aggregates. The role gate (`viewer`: ORG_ADMIN, VIEWER_AGGREGATE, INVESTIGATOR) is
@@ -93,7 +105,7 @@ export const orgGetOverviewTool = defineTool(orgGetOverview, async (ctx, input) 
   return { panels, range: input.range };
 });
 
-const SKILL_KINDS = new Set(['skill', 'slash']);
+const SMALL_GROUPS = `Rows under ${MIN_CLUSTER_SESSIONS} sessions or ${MIN_CLUSTER_USERS} developers are left out (suppressed).`;
 const REPO_VIEWS = new Set(['trends', 'cost_duration']);
 
 export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) => {
@@ -104,8 +116,10 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
     input.agent_type || (input.repo && !REPO_VIEWS.has(input.view))
       ? 'Some filters do not apply to this view and were ignored.'
       : undefined;
-  const panel = async (view: string, load: () => Promise<unknown>) =>
-    toPanel(view, await load(), ignored);
+  const panel = async (view: string, load: () => Promise<unknown>, note?: string) =>
+    toPanelWithExtras(view, await load(), [note, ignored].filter(Boolean).join(' ') || undefined);
+  const series = async (view: string, load: () => Promise<unknown[]>) =>
+    toSeriesPanel(view, await load(), ignored);
 
   switch (input.view) {
     case 'adoption':
@@ -124,13 +138,13 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
     case 'governance':
       return panel('governance', () => getOrgOversight(since));
     case 'knowledge':
-      return panel('knowledge', () => getKnowledgeTopics(since));
+      return panel('knowledge', () => getKnowledgeTopics(since), SMALL_GROUPS);
     case 'mcp':
       return panel('mcp', () => getMcpServerDetails(since));
     case 'models':
       return panel('models', () => getOrgModelDetail(since));
     case 'prompts':
-      return panel('prompts', () => getPromptIntents(since));
+      return panel('prompts', () => getPromptIntents(since), SMALL_GROUPS);
     case 'quality':
       return panel('quality', () => getOutcomesByFrictionBand(since));
     case 'roi':
@@ -140,25 +154,23 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
     case 'skills':
       return panel('skills', () => getSkillUsage(since));
     case 'skill_detail': {
-      if (!input.kind || !input.name || !SKILL_KINDS.has(input.kind)) {
+      if (!input.kind || !input.name) {
         throw new McpToolError(
           'invalid_input',
           "skill_detail needs kind 'skill' or 'slash' and a name.",
         );
       }
       const { kind, name } = input;
-      return panel('skill_detail', () =>
-        getOrgSkillCostComparison(name, kind as 'skill' | 'slash', since),
-      );
+      return panel('skill_detail', () => getOrgSkillCostComparison(name, kind, since));
     }
     case 'tools':
       return panel('tools', () => getToolStats(since));
     case 'trends':
-      return panel('trends', () =>
+      return series('trends', () =>
         getOrgTrends(since, { ...(input.repo ? { repo: input.repo } : {}), until }),
       );
     case 'cost_duration':
-      return panel('cost_duration', () =>
+      return series('cost_duration', () =>
         getOrgCostDuration(since, { ...(input.repo ? { repo: input.repo } : {}), until }),
       );
   }

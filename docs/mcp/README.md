@@ -50,8 +50,9 @@ authorize again.
 
 Approval is per user and per client. If the client redirects to a loopback address
 (`127.0.0.1` or `[::1]`) or to a custom app scheme, the screen is shown every time,
-because a local app can claim the same scheme. For `https` clients you approved before,
-the screen pre-ticks the scopes you granted, but you always click Approve: nothing is
+because a local app can claim the same scheme. Nothing is ticked for a
+new client: tick what you want it to do. For a client you approved before at the same
+address, the screen pre-ticks the scopes you granted. You always click Approve: nothing is
 approved by simply visiting a link. A remembered approval expires after 90 days.
 
 ### Redirect addresses
@@ -80,7 +81,7 @@ role is checked on every call.
 | `admin:write` | 1 | Reversible, non-security admin configuration |
 | `admin:privilege` | 2 | Roles, grant approval and revocation, retention, alert channels, security-control alert rules |
 
-**Tier 1** scopes are ordinary: the screen pre-ticks what you approved before (you still click Approve).
+**Tier 1** scopes are ordinary: the screen pre-ticks only what you approved before (you still click Approve).
 
 **Tier 2** scopes are step-up: never remembered, so every new authorization asks again.
 Their tokens expire faster, and their refresh families are capped at **8 hours**
@@ -103,9 +104,9 @@ client, or the assistant driving it, asks. For these:
 1. The client previews the change. The server responds with the preview and an
    **approval link** on your web app.
 2. Open the link in the browser where you are signed in to the web app as the same user.
-   The page shows a fixed summary: the tool, the target identifiers, and the before and
-   after values in quotes (truncated). Free text such as names is shown as data and is
-   never written as instructions.
+   The page shows the tool, what it will do, every changed field with its value before and
+   after, and the identifiers it touches. Nothing is shortened: a change too large to show
+   in full can only be denied. Names and other free text are quoted as data.
 3. Click **Approve** (or **Deny**). Approval lasts **10 minutes**.
 4. Return to the client and ask it to confirm. The write happens only then, and only once.
 

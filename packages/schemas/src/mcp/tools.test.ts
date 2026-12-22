@@ -78,6 +78,8 @@ const EXPECTED: Record<string, string> = {
   team_list_sessions: 'lead|team:read|1|-',
 };
 
+const RULE_ID = '00000000-0000-4000-8000-000000000001';
+
 // Writes that have no audit row today because web has none either (design section 10, F22).
 const DEFERRED_AUDIT = [
   'me_link_session_pull_request',
@@ -336,14 +338,14 @@ const confirm = { confirm: false };
 const BRANCHES: Branch[] = [
   [
     'admin_set_alert_rule_enabled',
-    { ...confirm, enabled: false, rule_id: 'r' },
+    { ...confirm, enabled: false, rule_id: RULE_ID },
     { securityRule: false },
     1,
     ['admin:write'],
   ],
   [
     'admin_set_alert_rule_enabled',
-    { ...confirm, enabled: false, rule_id: 'r' },
+    { ...confirm, enabled: false, rule_id: RULE_ID },
     { securityRule: true },
     2,
     ['admin:privilege', 'admin:write'],
@@ -351,54 +353,60 @@ const BRANCHES: Branch[] = [
   // Fail closed: a pipeline that did not resolve the fact gets tier 2.
   [
     'admin_set_alert_rule_enabled',
-    { ...confirm, enabled: false, rule_id: 'r' },
+    { ...confirm, enabled: false, rule_id: RULE_ID },
     undefined,
     2,
     ['admin:privilege', 'admin:write'],
   ],
   [
     'admin_silence_alert_rule',
-    { ...confirm, hours: 1, rule_id: 'r' },
+    { ...confirm, hours: 1, rule_id: RULE_ID },
     { securityRule: false },
     1,
     ['admin:write'],
   ],
   [
     'admin_silence_alert_rule',
-    { ...confirm, hours: 72, rule_id: 'r' },
+    { ...confirm, hours: 72, rule_id: RULE_ID },
     { securityRule: true },
     2,
     ['admin:privilege', 'admin:write'],
   ],
   [
     'admin_update_budget_threshold',
-    { ...confirm, params: { budgetUsd: 10 }, rule_id: 'r' },
+    { ...confirm, params: { budgetUsd: 10 }, rule_id: RULE_ID },
     { raisesThreshold: false, securityRule: false },
     1,
     ['admin:write'],
   ],
   [
     'admin_update_budget_threshold',
-    { ...confirm, params: { budgetUsd: 10 }, rule_id: 'r' },
+    { ...confirm, params: { budgetUsd: 10 }, rule_id: RULE_ID },
     { raisesThreshold: true, securityRule: false },
     2,
     ['admin:privilege', 'admin:write'],
   ],
   [
     'admin_update_budget_threshold',
-    { ...confirm, params: { budgetUsd: 10 }, rule_id: 'r' },
+    { ...confirm, params: { budgetUsd: 10 }, rule_id: RULE_ID },
     { raisesThreshold: false, securityRule: true },
     2,
     ['admin:privilege', 'admin:write'],
   ],
   [
     'admin_update_budget_threshold',
-    { ...confirm, params: { budgetUsd: 10 }, rule_id: 'r' },
+    { ...confirm, params: { budgetUsd: 10 }, rule_id: RULE_ID },
     undefined,
     2,
     ['admin:privilege', 'admin:write'],
   ],
-  ['admin_update_job_config', { ...confirm, job: 'sync-something' }, undefined, 1, ['admin:write']],
+  [
+    'admin_update_job_config',
+    { ...confirm, job: 'index-transcripts' },
+    undefined,
+    1,
+    ['admin:write'],
+  ],
   [
     'admin_update_job_config',
     { ...confirm, job: 'judge-sessions' },
@@ -510,5 +518,44 @@ describe('capability manifest vs tools', () => {
     for (const tool of ALL_TOOLS) {
       expect(referenced.has(tool.name), `${tool.name} is not in the manifest`).toBe(true);
     }
+  });
+});
+
+describe('tool inputs explain themselves', () => {
+  type Described = JsonSchema & { description?: string; additionalProperties?: unknown };
+
+  it.each(ALL_TOOLS.map((t) => [t.name, t] as const))(
+    '%s: every input property has a description',
+    (_name, tool) => {
+      const missing = branches(inputJson(tool.input)).flatMap((b) =>
+        Object.entries((b.properties ?? {}) as Record<string, Described>)
+          .filter(([, p]) => !p.description)
+          .map(([k]) => k),
+      );
+      expect(missing).toEqual([]);
+    },
+  );
+
+  it('an id must have the format of its column', () => {
+    const session = getToolMeta('me_get_session')?.input as z.ZodType;
+    expect(session.safeParse({ session_id: 'nope' }).success).toBe(false);
+    expect(session.safeParse({ session_id: '00000000-0000-0000-0000-0000000000AB' }).success).toBe(
+      true,
+    );
+    const ack = getToolMeta('admin_acknowledge_alert')?.input as z.ZodType;
+    expect(ack.safeParse({ confirm: false, event_id: '42' }).success).toBe(true);
+    expect(ack.safeParse({ confirm: false, event_id: '9'.repeat(19) }).success).toBe(false);
+  });
+
+  it('org_search_sessions refuses a filter it cannot apply instead of dropping it', () => {
+    const search = getToolMeta('org_search_sessions')?.input as z.ZodType;
+    expect(search.safeParse({ agent_type: 'CODEX', query: 'PROJ-1' }).success).toBe(true);
+    expect(search.safeParse({ status: 'CRASHED' }).success).toBe(false);
+    expect(search.safeParse({ mode: 'plan' }).success).toBe(false);
+  });
+
+  it('admin_add_alert_channel does not advertise a name it would discard', () => {
+    const add = inputJson(getToolMeta('admin_add_alert_channel')?.input as z.ZodType);
+    expect(Object.keys(add.properties ?? {})).not.toContain('name');
   });
 });

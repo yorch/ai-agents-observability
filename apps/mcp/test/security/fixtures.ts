@@ -102,7 +102,7 @@ const RANGE = '30d';
 const SID = IDS.sessionA;
 
 export const ARGS: Readonly<Record<string, Record<string, unknown>>> = {
-  admin_acknowledge_alert: { confirm: false, event_id: UUID_1 },
+  admin_acknowledge_alert: { confirm: false, event_id: '7' },
   admin_add_alert_channel: { confirm: false, target: 'ops@example.com', type: 'email' },
   admin_approve_grants: { confirm: false, grant_ids: [UUID_1], hours: 24 },
   admin_delete_alert_channel: { channel_id: UUID_1, confirm: false },
@@ -120,10 +120,10 @@ export const ARGS: Readonly<Record<string, Record<string, unknown>>> = {
   admin_set_team_retention: { confirm: false, retention_days: 90, team: 'core' },
   admin_set_team_role: { confirm: false, role: 'LEAD', team: 'core', user_id: UUID_1 },
   admin_silence_alert_rule: { confirm: false, hours: 4, rule_id: UUID_1 },
-  admin_trigger_job: { confirm: false, job: 'sync-prices' },
+  admin_trigger_job: { confirm: false, job: 'index-transcripts' },
   admin_unsilence_alert_rule: { confirm: false, rule_id: UUID_1 },
   admin_update_budget_threshold: { confirm: false, params: { budgetUsd: 100 }, rule_id: UUID_1 },
-  admin_update_job_config: { confirm: false, enabled: true, job: 'sync-prices' },
+  admin_update_job_config: { confirm: false, enabled: true, job: 'index-transcripts' },
   grants_list_mine: {},
   grants_request: {
     confirm: false,
