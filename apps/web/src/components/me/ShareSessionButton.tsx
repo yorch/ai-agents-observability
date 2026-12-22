@@ -10,7 +10,13 @@ import { Input, Select } from '@/components/ui/Field';
 import { useActionResult } from '@/lib/use-action-result';
 import { useFocusTrap } from '@/lib/use-focus-trap';
 
-type ActiveShare = { expiresAt: Date; granteeEmail: string | null; id: string };
+type ActiveShare = {
+  expiresAt: Date;
+  grantee: string | null;
+  id: string;
+  /** False for an investigation grant an administrator approved: shown, but not revocable. */
+  ownShare: boolean;
+};
 
 function formatExpiry(expiresAt: Date): string {
   const ms = expiresAt.getTime() - Date.now();
@@ -33,7 +39,10 @@ export function ShareSessionButton({
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastShared, setLastShared] = useState<{ email: string } | null>(null);
+  const [lastShared, setLastShared] = useState<{
+    email: string;
+    recipientLogin: string | null;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const [isPending, startTransition] = useTransition();
   // Revoke submits programmatically so its outcome lands next to the row that
@@ -67,7 +76,7 @@ export function ShareSessionButton({
       if ('error' in result) {
         setError(result.error);
       } else {
-        setLastShared({ email: result.email });
+        setLastShared({ email: result.email, recipientLogin: result.recipientLogin });
       }
     });
   }
@@ -130,25 +139,30 @@ export function ShareSessionButton({
               {activeShares.map((share) => (
                 <div key={share.id} className="flex items-center justify-between gap-2 py-0.5">
                   <div className="min-w-0">
-                    <p className="truncate text-xs text-text">{share.granteeEmail ?? '—'}</p>
-                    <p className="text-[10px] text-text-3">{formatExpiry(share.expiresAt)}</p>
+                    <p className="truncate text-xs text-text">{share.grantee ?? '—'}</p>
+                    <p className="text-[10px] text-text-3">
+                      {formatExpiry(share.expiresAt)}
+                      {!share.ownShare && ' · approved by an administrator'}
+                    </p>
                   </div>
-                  <form action={handleRevoke}>
-                    <input type="hidden" name="grantId" value={share.id} />
-                    <input type="hidden" name="sessionId" value={sessionId} />
-                    <button
-                      type="submit"
-                      disabled={revoke.isPending}
-                      title="Revoke access"
-                      aria-label={`Revoke access for ${share.granteeEmail ?? 'this user'}`}
-                      onClick={confirmSubmit(
-                        `Revoke access for ${share.granteeEmail ?? 'this user'}?`,
-                      )}
-                      className="rounded px-1.5 py-1 text-[10px] text-text-3 transition-colors hover:text-crit disabled:opacity-50"
-                    >
-                      Revoke
-                    </button>
-                  </form>
+                  {share.ownShare && (
+                    <form action={handleRevoke}>
+                      <input type="hidden" name="grantId" value={share.id} />
+                      <input type="hidden" name="sessionId" value={sessionId} />
+                      <button
+                        type="submit"
+                        disabled={revoke.isPending}
+                        title="Revoke access"
+                        aria-label={`Revoke access for ${share.grantee ?? 'this user'}`}
+                        onClick={confirmSubmit(
+                          `Revoke access for ${share.grantee ?? 'this user'}?`,
+                        )}
+                        className="rounded px-1.5 py-1 text-[10px] text-text-3 transition-colors hover:text-crit disabled:opacity-50"
+                      >
+                        Revoke
+                      </button>
+                    </form>
+                  )}
                 </div>
               ))}
               {revoke.error && (
@@ -171,6 +185,7 @@ export function ShareSessionButton({
                   success and the error below were the two that did not. */}
               <p role="status" className="text-xs text-good">
                 Shared with {lastShared.email}
+                {lastShared.recipientLogin && ` (@${lastShared.recipientLogin})`}
               </p>
               {error && (
                 <p role="alert" className="text-xs text-crit">

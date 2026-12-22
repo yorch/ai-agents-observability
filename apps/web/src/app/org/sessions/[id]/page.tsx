@@ -6,6 +6,7 @@ import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { resolveOrgSessionAccess } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
   SessionSkillRow,
@@ -33,7 +34,7 @@ export default async function OrgSessionDetailPage({
   params: Promise<PageParams>;
   searchParams: Promise<SearchParams>;
 }) {
-  const { id } = await params;
+  const { id } = await pageParams(params);
   const user = await currentUser();
   if (!user) {
     return redirectToLogin();

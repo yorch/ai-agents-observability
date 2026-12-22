@@ -75,13 +75,20 @@ type RevokeInput = {
 
 async function resolveShare(ctx: ToolCtx, input: RevokeInput) {
   await ownSession(ctx, input.session_id);
+  // Only shares the owner made: an admin-approved investigation grant is not theirs to end.
+  const grantedByUserId = ctx.principal.userId;
   const grant = await ctx.db.accessGrant.findFirst({
     select: { expiresAt: true, id: true, revokedAt: true },
     where:
       input.grant_id !== undefined
-        ? { id: requireUuid(input.grant_id, 'grant_id'), targetSessionId: input.session_id }
+        ? {
+            grantedByUserId,
+            id: requireUuid(input.grant_id, 'grant_id'),
+            targetSessionId: input.session_id,
+          }
         : {
             grantedAt: { not: null },
+            grantedByUserId,
             granteeUserId: requireUuid(input.grantee_user_id ?? '', 'grantee_user_id'),
             revokedAt: null,
             targetSessionId: input.session_id,

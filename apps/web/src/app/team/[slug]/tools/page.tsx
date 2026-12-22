@@ -4,6 +4,7 @@ import { Card, cx, EmptyState, SectionHeader, Stat, Table } from '@/components/u
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import {
   getTeamSkillUsage,
   getTeamToolCategoryBreakdown,
@@ -23,7 +24,7 @@ export default async function TeamToolsPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug } = await params;
+  const { slug } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 

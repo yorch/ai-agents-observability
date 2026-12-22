@@ -1,16 +1,18 @@
-import type { DevicePollResult } from '@ai-agents-observability/auth';
-import { issueHookToken, pollDeviceFlow } from '@ai-agents-observability/auth';
-import { createGitHubClient } from '@ai-agents-observability/github';
+import type { DevicePollResult, ExternalIdentity } from '@ai-agents-observability/auth';
+import { pollDeviceFlow } from '@ai-agents-observability/auth';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { jsonError, withRouteLogging } from '@/lib/api-logging';
+import { getProvider } from '@/lib/auth-provider';
 import { getConfig } from '@/lib/config';
 import { ensureVisibilityPolicy } from '@/lib/ensure-visibility-policy';
+import { type GitHubSignIn, signInGitHubUser } from '@/lib/github-sign-in';
+import { issueAuditedHookToken } from '@/lib/hook-token';
 import { logger } from '@/lib/logger';
+import { OAUTH_ERROR_MESSAGES } from '@/lib/oauth-errors';
 import { getPrisma } from '@/lib/prisma';
 import { getRequestId } from '@/lib/request-context';
-import { clientIp } from '@/lib/request-meta';
 
 const PollBody = z.object({ device_code: z.string().min(1) });
 
@@ -68,10 +70,10 @@ export const POST = withRouteLogging('auth.device.poll', async (request: Request
     );
   }
 
-  const ghClient = createGitHubClient({ token: pollResult.access_token });
-  let ghUser: Awaited<ReturnType<typeof ghClient.rest.users.getAuthenticated>>['data'];
+  const provider = getProvider();
+  let identity: ExternalIdentity;
   try {
-    ({ data: ghUser } = await ghClient.rest.users.getAuthenticated());
+    identity = await provider.identityFromToken(pollResult.access_token);
   } catch (err) {
     logger.error({ err, reqId: getRequestId() }, 'auth.device.fetch_github_user_failed');
     return jsonError('Failed to fetch GitHub user', 502);
@@ -83,11 +85,9 @@ export const POST = withRouteLogging('auth.device.poll', async (request: Request
   const { githubAllowedOrg: allowedOrg } = getConfig();
   if (allowedOrg) {
     try {
-      const { data: orgs } = await ghClient.rest.orgs.listForAuthenticatedUser({ per_page: 100 });
-      const isMember = orgs.some((o) => o.login.toLowerCase() === allowedOrg.toLowerCase());
-      if (!isMember) {
+      if (!(await provider.isOrgMember(identity, allowedOrg))) {
         logger.warn(
-          { githubLogin: ghUser.login, reqId: getRequestId() },
+          { githubLogin: identity.raw.login, reqId: getRequestId() },
           'auth.device.not_org_member',
         );
         return jsonError('Not a member of the authorized organization', 403);
@@ -98,35 +98,23 @@ export const POST = withRouteLogging('auth.device.poll', async (request: Request
     }
   }
 
+  let user: GitHubSignIn;
   let hookToken: string;
   try {
     const db = getPrisma();
-    const user = await db.user.upsert({
-      create: {
-        displayName: ghUser.name ?? ghUser.login,
-        email: ghUser.email ?? null,
-        githubId: BigInt(ghUser.id),
-        githubLogin: ghUser.login,
-        lastSeenAt: new Date(),
-      },
-      update: { lastSeenAt: new Date() },
-      where: { githubId: BigInt(ghUser.id) },
-    });
+    user = await signInGitHubUser(db, identity);
+    if (!user.ok) {
+      logger.warn({ reqId: getRequestId(), userId: user.userId }, `auth.device.${user.reason}`);
+      return jsonError(OAUTH_ERROR_MESSAGES[user.reason], 403);
+    }
 
-    await ensureVisibilityPolicy(db, user.id);
-    const { hookTokenTtlDays } = getConfig();
-    hookToken = await issueHookToken(db, user.id, hookTokenTtlDays);
-
-    await db.auditLog.create({
-      data: {
-        action: 'HOOK_TOKEN_ISSUED',
-        actorUserId: user.id,
-        ip: clientIp(request.headers),
-        justification: 'Device-code hook token issued',
-        targetUserId: user.id,
-        userAgent: request.headers.get('user-agent'),
-      },
-    });
+    await ensureVisibilityPolicy(db, user.userId);
+    hookToken = await issueAuditedHookToken(
+      db,
+      request,
+      user.userId,
+      'Device-code hook token issued',
+    );
   } catch (err) {
     logger.error({ err, reqId: getRequestId() }, 'auth.device.token_issuance_failed');
     return jsonError('Token issuance failed', 500);
@@ -134,7 +122,7 @@ export const POST = withRouteLogging('auth.device.poll', async (request: Request
 
   pollTimestamps.delete(device_code);
   return NextResponse.json({
-    github_login: ghUser.login,
+    github_login: user.githubLogin,
     hook_token: hookToken,
     status: 'authorized',
   });

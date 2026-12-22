@@ -17,8 +17,13 @@ vi.mock('@ai-agents-observability/db', () => ({
     PRIVACY_POLICY_CHANGED: 'PRIVACY_POLICY_CHANGED',
   },
   computePRRollup: vi.fn(),
+  findUsersByEmail: async (
+    tx: { user: { findMany: (a: unknown) => Promise<unknown[]> } },
+    email: string,
+  ) => tx.user.findMany({ email }),
   GrantScope: { SINGLE_SESSION: 'SINGLE_SESSION' },
   isUniqueViolation: (e: unknown) => (e as { code?: string })?.code === 'P2002',
+  normalizeEmail: (raw: string) => raw.trim().toLowerCase() || null,
 }));
 
 const ME = '00000000-0000-4000-8000-000000000001';
@@ -90,78 +95,54 @@ describe('updatePrivacySettings', () => {
 });
 
 describe('updateProfile', () => {
-  const profileTx = (
-    over: { current?: { displayName: string | null; email: string | null }; count?: number } = {},
-  ) => ({
+  const profileTx = (over: { current?: { displayName: string | null }; count?: number } = {}) => ({
     auditLog: {
       count: vi.fn().mockResolvedValue(over.count ?? 0),
       create: vi.fn(),
     },
     user: {
-      findUnique: vi
-        .fn()
-        .mockResolvedValue(over.current ?? { displayName: 'Old', email: 'old@b.co' }),
+      findUnique: vi.fn().mockResolvedValue(over.current ?? { displayName: 'Old' }),
       update: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
         displayName: 'displayName' in data ? data.displayName : 'Old',
-        email: 'email' in data ? data.email : 'old@b.co',
       })),
     },
   });
 
-  it('rejects a long display name and bad email', async () => {
+  it('rejects a long display name', async () => {
     const tx = profileTx();
     const a = await updateProfile(ctxWith(tx), { displayName: 'x'.repeat(121) });
     expect(!a.ok && a.message).toBe('Display name must be 120 characters or fewer.');
-    const b = await updateProfile(ctxWith(tx), { displayName: 'a', email: 'nope' });
-    expect(!b.ok && b.message).toBe('Enter a valid email address.');
     expect(tx.user.update).not.toHaveBeenCalled();
   });
 
-  it('refuses email on mcp but accepts display name alone', async () => {
-    const tx = profileTx();
-    const refused = await updateProfile(ctxWith(tx, mcp), { displayName: 'A', email: 'a@b.co' });
-    expect(!refused.ok && refused.code).toBe('policy_denied');
-    const ok = await updateProfile(ctxWith(tx, mcp), { displayName: 'A' });
-    expect(ok.ok).toBe(true);
-    expect(tx.user.update.mock.calls[0]?.[0].data).toEqual({ displayName: 'A' });
+  // Owner decision: nobody edits their own address, because nothing checks that they own it.
+  it('never writes an email, on any channel, even when one is smuggled in', async () => {
+    for (const channel of [{ kind: 'web' } as const, mcp]) {
+      const tx = profileTx();
+      const input = { displayName: 'A', email: 'carol@corp.com' };
+      const out = await updateProfile(ctxWith(tx, channel), input);
+      expect(out.ok && out.value.changed).toEqual(['display_name']);
+      expect(tx.user.update.mock.calls[0]?.[0].data).toEqual({ displayName: 'A' });
+    }
   });
 
-  it('maps a unique violation to the existing message', async () => {
+  it('audits the changed field in the same transaction, never the values', async () => {
     const tx = profileTx();
-    tx.user.update.mockRejectedValue({ code: 'P2002' });
-    const out = await updateProfile(ctxWith(tx), { displayName: 'A', email: 'a@b.co' });
-    expect(!out.ok && out.message).toBe('That email is already used by another account.');
-  });
-
-  it('audits the changed fields in the same transaction, never the values', async () => {
-    const tx = profileTx();
-    const out = await updateProfile(ctxWith(tx), {
-      displayName: 'Brand New Name',
-      email: 'new@b.co',
-    });
-    expect(out.ok && out.value.changed).toEqual(['display_name', 'email']);
+    const out = await updateProfile(ctxWith(tx), { displayName: 'Brand New Name' });
+    expect(out.ok && out.value.changed).toEqual(['display_name']);
     expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
     const data = tx.auditLog.create.mock.calls[0]?.[0].data;
     expect(data).toMatchObject({
       action: 'PROFILE_UPDATED',
       actorUserId: ME,
-      justification: 'Changed fields: display_name, email',
+      justification: 'Changed fields: display_name',
       targetUserId: ME,
     });
     const text = JSON.stringify(data);
-    for (const v of ['Brand New Name', 'new@b.co', 'old@b.co', 'Old']) {
+    for (const v of ['Brand New Name', 'Old']) {
       expect(text).not.toContain(v);
     }
     expect(data.context).toBeUndefined();
-  });
-
-  it('writes only the changed field and its audit row on an email-only change', async () => {
-    const tx = profileTx({ current: { displayName: 'Old', email: 'old@b.co' } });
-    const out = await updateProfile(ctxWith(tx), { displayName: 'Old', email: 'new@b.co' });
-    expect(out.ok && out.value.changed).toEqual(['email']);
-    expect(tx.user.update.mock.calls[0]?.[0].data).toEqual({ email: 'new@b.co' });
-    expect(tx.auditLog.create.mock.calls[0]?.[0].data.justification).toBe('Changed fields: email');
-    expect(tx.auditLog.count).not.toHaveBeenCalled();
   });
 
   it('gives the MCP channel its audit context row', async () => {
@@ -171,9 +152,9 @@ describe('updateProfile', () => {
   });
 
   it('writes nothing on a no-op save', async () => {
-    const tx = profileTx({ current: { displayName: 'Same', email: 'a@b.co' } });
-    const out = await updateProfile(ctxWith(tx), { displayName: ' Same ', email: 'a@b.co' });
-    expect(out.ok && out.value).toEqual({ changed: [], displayName: 'Same', email: 'a@b.co' });
+    const tx = profileTx({ current: { displayName: 'Same' } });
+    const out = await updateProfile(ctxWith(tx), { displayName: ' Same ' });
+    expect(out.ok && out.value).toEqual({ changed: [], displayName: 'Same' });
     expect(tx.user.update).not.toHaveBeenCalled();
     expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
@@ -226,10 +207,14 @@ describe('shareSession / revokeShare', () => {
       },
       auditLog: { create: vi.fn() },
       session: { findFirst: vi.fn().mockResolvedValue({ sessionId: sid }) },
-      user: { findFirst: vi.fn().mockResolvedValue({ id: 'other' }) },
+      user: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([{ deactivatedAt: null, githubLogin: 'carol', id: 'other' }]),
+      },
     };
     const out = await shareSession(ctxWith(tx), { days: 30, email: 'A@B.co', sessionId: sid });
-    expect(out.ok && out.value.email).toBe('a@b.co');
+    expect(out.ok && out.value).toMatchObject({ email: 'a@b.co', recipientLogin: 'carol' });
     expect(tx.accessGrant.create.mock.calls[0]?.[0].data.expiresAt).toEqual(
       new Date(NOW.getTime() + 30 * 86_400_000),
     );
@@ -238,8 +223,24 @@ describe('shareSession / revokeShare', () => {
     tx.accessGrant.findFirst.mockResolvedValue({ id: 'x' });
     const dup = await shareSession(ctxWith(tx), { email: 'a@b.co', sessionId: sid });
     expect(!dup.ok && dup.message).toBe('Already shared with a@b.co.');
+    // Only the owner's own shares count as duplicates, not an investigation grant.
+    expect(tx.accessGrant.findFirst.mock.calls.at(-1)?.[0].where.grantedByUserId).toBe(ME);
 
-    tx.user.findFirst.mockResolvedValue({ id: ME });
+    // Addresses that differ in case alone cannot be told apart, so nobody gets the transcript.
+    const row = { deactivatedAt: null, githubLogin: null };
+    tx.user.findMany.mockResolvedValue([
+      { ...row, id: 'x' },
+      { ...row, id: 'y' },
+    ]);
+    const two = await shareSession(ctxWith(tx), { email: 'a@b.co', sessionId: sid });
+    expect(two).toMatchObject({ code: 'conflict', ok: false });
+
+    tx.user.findMany.mockResolvedValue([{ ...row, deactivatedAt: NOW, id: 'x' }]);
+    const off = await shareSession(ctxWith(tx), { email: 'a@b.co', sessionId: sid });
+    expect(off).toMatchObject({ code: 'not_found', ok: false });
+    expect(tx.accessGrant.create).toHaveBeenCalledTimes(1);
+
+    tx.user.findMany.mockResolvedValue([{ ...row, id: ME }]);
     const self = await shareSession(ctxWith(tx), { email: 'a@b.co', sessionId: sid });
     expect(!self.ok && self.message).toBe('You cannot share a session with yourself.');
   });
@@ -253,10 +254,18 @@ describe('shareSession / revokeShare', () => {
     tx.accessGrant.findFirst.mockResolvedValue(null);
     const gone = await revokeShare(ctxWith(tx), { grantId: 'g', sessionId: sid });
     expect(!gone.ok && gone.message).toMatch(/no longer exists/);
-    tx.accessGrant.findFirst.mockResolvedValue({ granteeUserId: 'u', revokedAt: NOW });
+    tx.accessGrant.findFirst.mockResolvedValue({
+      grantedByUserId: ME,
+      granteeUserId: 'u',
+      revokedAt: NOW,
+    });
     const already = await revokeShare(ctxWith(tx), { grantId: 'g', sessionId: sid });
     expect(!already.ok && already.message).toMatch(/already revoked/);
-    tx.accessGrant.findFirst.mockResolvedValue({ granteeUserId: 'u', revokedAt: null });
+    tx.accessGrant.findFirst.mockResolvedValue({
+      grantedByUserId: ME,
+      granteeUserId: 'u',
+      revokedAt: null,
+    });
     tx.accessGrant.updateMany.mockResolvedValue({ count: 0 });
     const race = await revokeShare(ctxWith(tx), { grantId: 'g', sessionId: sid });
     expect(!race.ok && race.code).toBe('conflict');
@@ -265,6 +274,28 @@ describe('shareSession / revokeShare', () => {
     const ok = await revokeShare(ctxWith(tx), { grantId: 'g', sessionId: sid });
     expect(ok.ok).toBe(true);
     expect(tx.auditLog.create.mock.calls[0]?.[0].data.action).toBe('GRANT_REVOKED');
+  });
+});
+
+describe('revokeShare on an investigation grant', () => {
+  // Owner decision: the person investigated sees the grant but cannot end it.
+  it.each(['admin-9', null])('refuses the session owner when granted by %s', async (grantedBy) => {
+    const tx = {
+      accessGrant: {
+        findFirst: vi.fn().mockResolvedValue({
+          grantedByUserId: grantedBy,
+          granteeUserId: 'u',
+          revokedAt: null,
+        }),
+        updateMany: vi.fn(),
+      },
+      auditLog: { create: vi.fn() },
+      session: { findFirst: vi.fn().mockResolvedValue({ sessionId: 's' }) },
+    };
+    const out = await revokeShare(ctxWith(tx), { grantId: 'g', sessionId: 's' });
+    expect(out).toMatchObject({ code: 'policy_denied', ok: false });
+    expect(tx.accessGrant.updateMany).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
 });
 

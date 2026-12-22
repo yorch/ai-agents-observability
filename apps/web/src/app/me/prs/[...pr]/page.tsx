@@ -7,6 +7,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDate, fmtDateTime, fmtDurationSec, fmtUsd, fmtUsdSession } from '@/lib/fmt';
 import { getPRDetail } from '@/lib/pr-queries';
 import { getPrisma } from '@/lib/prisma';
+import { intParam } from '@/lib/route-params';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,8 +62,8 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
     notFound();
   }
 
-  const prNumber = parseInt(prNumStr, 10);
-  if (Number.isNaN(prNumber)) {
+  const prNumber = intParam(prNumStr);
+  if (prNumber === null) {
     notFound();
   }
 

@@ -68,7 +68,12 @@ export class GitHubProvider implements IdentityProvider {
       throw new Error(`GitHub OAuth error: ${tokenBody.error ?? 'no token'}`);
     }
 
-    const client = this.clientFor(tokenBody.access_token);
+    return this.identityFromToken(tokenBody.access_token);
+  }
+
+  /** The GitHub user behind an OAuth token, however it was obtained (web redirect or device flow). */
+  async identityFromToken(accessToken: string): Promise<ExternalIdentity> {
+    const client = this.clientFor(accessToken);
     const { data: ghUser } = await client.rest.users.getAuthenticated();
 
     let email: string | null = ghUser.email ?? null;
@@ -91,7 +96,7 @@ export class GitHubProvider implements IdentityProvider {
     };
     // Stash the token off-band so `fetchTeams` can call GitHub during the same
     // login request without the secret riding along on the storable identity.
-    accessTokenByIdentity.set(identity, tokenBody.access_token);
+    accessTokenByIdentity.set(identity, accessToken);
     return identity;
   }
 

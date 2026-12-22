@@ -4,6 +4,7 @@ import { ShapeBadge } from '@/components/me/shape';
 import { ButtonLink, Cell, EmptyState, Pagination, Row, Table, TONE_TEXT } from '@/components/ui';
 import { computeFrictionScore, frictionBadge } from '@/lib/effectiveness';
 import { fmtDateTime, fmtDurationSec, fmtUsdSession } from '@/lib/fmt';
+import { teamHref } from '@/lib/team-path';
 import { TEAM_PAGE_SIZE, type TeamSessionRow } from '@/lib/team-queries';
 
 export function TeamSessionsTable({
@@ -59,7 +60,7 @@ export function TeamSessionsTable({
       >
         {sessions.map((s) => {
           const login = s.ownerLogin;
-          const sessionPath = `/team/${slug}/sessions/${s.sessionId}`;
+          const sessionPath = teamHref(slug, 'sessions', s.sessionId);
           const friction =
             s.frictionScore ??
             computeFrictionScore({
@@ -77,7 +78,7 @@ export function TeamSessionsTable({
               <Cell className="text-text-2 text-xs">
                 {login ? (
                   <Link
-                    href={`/team/${slug}/member/${login}`}
+                    href={teamHref(slug, 'member', login)}
                     className="hover:text-accent transition-colors"
                   >
                     {s.ownerDisplayName ?? `@${login}`}

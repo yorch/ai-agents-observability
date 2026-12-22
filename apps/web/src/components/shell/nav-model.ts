@@ -25,6 +25,7 @@ import {
   StarIcon,
   TargetIcon,
 } from '@/components/icons';
+import { teamHref } from '@/lib/team-path';
 
 export type Scope = 'me' | 'team' | 'org' | 'admin';
 
@@ -69,7 +70,7 @@ export function meNav(showGrants: boolean): NavGroup[] {
 }
 
 export function teamNav(slug: string): NavGroup[] {
-  const base = `/team/${slug}`;
+  const base = teamHref(slug);
   return [
     {
       items: [
@@ -174,11 +175,6 @@ export function scopeOf(pathname: string): Scope | null {
     return 'me';
   }
   return null;
-}
-
-/** `/team/acme/roster` → `acme`. */
-export function teamSlugOf(pathname: string): string | null {
-  return pathname.split('/')[2] ?? null;
 }
 
 export function isActive(pathname: string, item: NavItem): boolean {

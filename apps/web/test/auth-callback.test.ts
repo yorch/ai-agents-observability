@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   setAuthCookies: vi.fn(),
   syncLoginTeams: vi.fn(),
   userFindUnique: vi.fn(),
-  userUpsert: vi.fn(),
+  userWrite: vi.fn(),
 }));
 
 vi.mock('@ai-agents-observability/auth', () => ({
@@ -61,7 +61,19 @@ vi.mock('@/lib/oauth-origin', () => ({
 }));
 
 vi.mock('@/lib/prisma', () => ({
-  getPrisma: () => ({ user: { findUnique: mocks.userFindUnique, upsert: mocks.userUpsert } }),
+  getPrisma: () => {
+    const db = {
+      $transaction: (fn: (tx: unknown) => unknown) => fn(db),
+      user: {
+        create: mocks.userWrite,
+        findMany: async () => [],
+        findUnique: mocks.userFindUnique,
+        update: mocks.userWrite,
+        updateMany: mocks.userWrite,
+      },
+    };
+    return db;
+  },
 }));
 
 vi.mock('@/lib/request-context', () => ({
@@ -110,7 +122,7 @@ beforeEach(() => {
   mocks.issueRefreshToken.mockResolvedValue('refresh');
   mocks.setAuthCookies.mockResolvedValue(undefined);
   mocks.syncLoginTeams.mockResolvedValue(undefined);
-  mocks.userUpsert.mockResolvedValue({ deactivatedAt: null, id: 'user-id' });
+  mocks.userWrite.mockResolvedValue({ id: 'user-id' });
   mocks.userFindUnique.mockResolvedValue(null);
   mocks.allowedOrg = undefined;
   mocks.isOrgMember.mockResolvedValue(true);
@@ -148,7 +160,7 @@ describe('GitHub OAuth callback errors', () => {
   });
 
   it('redirects an unexpected callback exception instead of returning JSON', async () => {
-    mocks.userUpsert.mockRejectedValue(new Error('database detail'));
+    mocks.userWrite.mockRejectedValue(new Error('database detail'));
     const response = await GET(callbackRequest('?code=code&state=state'));
     const location = errorLocation(response);
 
@@ -182,7 +194,7 @@ describe('GitHub OAuth callback access policy', () => {
     mocks.isOrgMember.mockResolvedValue(false);
     const location = errorLocation(await ok());
     expect(location.searchParams.get('auth_error')).toBe('not_org_member');
-    expect(mocks.userUpsert).not.toHaveBeenCalled();
+    expect(mocks.userWrite).not.toHaveBeenCalled();
     expect(mocks.issueAccessToken).not.toHaveBeenCalled();
     expect(mocks.setAuthCookies).not.toHaveBeenCalled();
     expect(mocks.clearOAuthCookies).toHaveBeenCalledOnce();
@@ -193,16 +205,16 @@ describe('GitHub OAuth callback access policy', () => {
     mocks.isOrgMember.mockRejectedValue(new Error('github down'));
     const location = errorLocation(await ok());
     expect(location.searchParams.get('auth_error')).toBe('provider');
-    expect(mocks.userUpsert).not.toHaveBeenCalled();
+    expect(mocks.userWrite).not.toHaveBeenCalled();
     expect(mocks.setAuthCookies).not.toHaveBeenCalled();
   });
 
   it('rejects a deactivated user without issuing tokens', async () => {
-    // F8: refused BEFORE the upsert, so lastSeenAt is not refreshed.
+    // F8: refused BEFORE any write, so lastSeenAt is not refreshed.
     mocks.userFindUnique.mockResolvedValue({ deactivatedAt: new Date(), id: 'user-id' });
     const location = errorLocation(await ok());
     expect(location.searchParams.get('auth_error')).toBe('account_deactivated');
-    expect(mocks.userUpsert).not.toHaveBeenCalled();
+    expect(mocks.userWrite).not.toHaveBeenCalled();
     expect(mocks.issueAccessToken).not.toHaveBeenCalled();
     expect(mocks.issueRefreshToken).not.toHaveBeenCalled();
     expect(mocks.setAuthCookies).not.toHaveBeenCalled();

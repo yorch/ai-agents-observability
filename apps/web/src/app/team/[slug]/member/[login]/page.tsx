@@ -5,7 +5,9 @@ import { SessionsTable } from '@/components/me/SessionsTable';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { parsePageParam } from '@/lib/pagination';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { listSessions } from '@/lib/sessions-queries';
+import { teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
 
 export const dynamic = 'force-dynamic';
@@ -19,7 +21,7 @@ export default async function TeamMemberSessionsPage({
   params: Promise<{ login: string; slug: string }>;
   searchParams: Promise<SearchParams>;
 }) {
-  const { login, slug } = await params;
+  const { login, slug } = await pageParams(params);
   const { teamId, user } = await requireTeamLead(slug);
 
   const member = await getMemberForTeam(teamId, login);
@@ -39,13 +41,13 @@ export default async function TeamMemberSessionsPage({
   const { sessions, total } = await listSessions(member.userId, { page });
 
   const displayName = member.displayName ?? `@${member.githubLogin}`;
-  const basePath = `/team/${slug}/member/${login}/sessions`;
+  const basePath = teamHref(slug, 'member', login, 'sessions');
 
   return (
     <div className="space-y-6">
       <div>
         <Link
-          href={`/team/${slug}/roster`}
+          href={teamHref(slug, 'roster')}
           className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
         >
           <ArrowLeftIcon /> Roster

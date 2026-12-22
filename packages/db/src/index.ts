@@ -18,6 +18,7 @@ export { findRepoByName, isSameRepoName, pickRepo, repoNameFilter } from './repo
 export { type GuardedOperation, withInteractiveOnly } from './run-kind-client';
 export { type ScoreUpsertRow, scoreUpsertSql } from './score-upsert';
 export { applySqlMigrations } from './sql-migrate';
+export { findUserForLogin, findUsersByEmail, normalizeEmail } from './user-email';
 export { Prisma, PrismaClient };
 
 export function createClient(connectionString: string, opts: ClientOptions = {}): PrismaClient {

@@ -16,6 +16,7 @@ import {
   orgVisibleUserIds,
 } from '@/lib/org-queries';
 import { requireOrgViewer } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { getSkillQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
 
@@ -29,7 +30,7 @@ export default async function OrgSkillDetailPage({
   searchParams: Promise<{ range?: string }>;
 }) {
   await requireOrgViewer();
-  const { kind: rawKind, name: encodedName } = await params;
+  const { kind: rawKind, name } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -37,7 +38,6 @@ export default async function OrgSkillDetailPage({
     notFound();
   }
   const kind = rawKind as 'skill' | 'slash';
-  const name = decodeURIComponent(encodedName);
   const since = daysAgo(range);
 
   const visibleIds = await orgVisibleUserIds(since);

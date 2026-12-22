@@ -90,29 +90,24 @@ export type SessionDetail = {
 
 export const SESSIONS_PAGE_SIZE = 50;
 
-export async function listSessions(
-  userId: string,
-  opts: {
-    agentTypes?: string[];
-    dateFrom?: Date;
-    dateTo?: Date;
-    frictionBand?: FrictionBand;
-    mode?: string;
-    page: number;
-    repo?: string;
-    shapeLabels?: string[];
-    status?: string;
-  },
-): Promise<{ sessions: SessionRow[]; total: number }> {
-  const prisma = getPrisma();
+export type SessionFilters = {
+  agentTypes?: string[];
+  dateFrom?: Date;
+  dateTo?: Date;
+  frictionBand?: FrictionBand;
+  mode?: string;
+  repo?: string;
+  shapeLabels?: string[];
+  status?: string;
+};
 
-  const safePage = Math.min(Math.max(1, opts.page), MAX_PAGE);
+function ownSessionsWhere(userId: string, opts: SessionFilters): Prisma.SessionWhereInput {
   const validatedStatus =
     opts.status && VALID_STATUSES.has(opts.status)
       ? (opts.status as $Enums.SessionStatus)
       : undefined;
 
-  const where: Prisma.SessionWhereInput = {
+  return {
     // The session LIST is a human surface — "sessions I had" — so it excludes CI
     // and eval runs, matching every aggregate on the same page. The per-session
     // drill-downs below deliberately do NOT filter (see their exempt markers):
@@ -146,6 +141,16 @@ export async function listSessions(
     ...(opts.frictionBand ? { frictionScore: frictionBandWhere(opts.frictionBand) } : {}),
     ...(opts.mode ? { mode: opts.mode } : {}),
   };
+}
+
+export async function listSessions(
+  userId: string,
+  opts: SessionFilters & { page: number },
+): Promise<{ sessions: SessionRow[]; total: number }> {
+  const prisma = getPrisma();
+
+  const safePage = Math.min(Math.max(1, opts.page), MAX_PAGE);
+  const where = ownSessionsWhere(userId, opts);
 
   const [total, rows] = await Promise.all([
     prisma.session.count({ where }),
@@ -160,7 +165,41 @@ export async function listSessions(
     }),
   ]);
 
-  const sessions: SessionRow[] = rows.map((s) => ({
+  return { sessions: rows.map(toSessionRow), total };
+}
+
+const EXPORT_BATCH_SIZE = 1000;
+
+/** Every session `listSessions` would page through, newest first, in batches read by cursor. */
+export async function* iterateSessions(
+  userId: string,
+  opts: SessionFilters,
+): AsyncGenerator<SessionRow[]> {
+  const prisma = getPrisma();
+  const where = ownSessionsWhere(userId, opts);
+  let after: string | undefined;
+  while (true) {
+    const rows: SessionWithRepo[] = await prisma.session.findMany({
+      include: {
+        repo: { select: { githubName: true, githubOwner: true } },
+      },
+      orderBy: [{ startedAt: 'desc' }, { sessionId: 'desc' }],
+      take: EXPORT_BATCH_SIZE,
+      where,
+      ...(after ? { cursor: { sessionId: after }, skip: 1 } : {}),
+    });
+    if (rows.length > 0) {
+      yield rows.map(toSessionRow);
+    }
+    if (rows.length < EXPORT_BATCH_SIZE) {
+      return;
+    }
+    after = rows.at(-1)?.sessionId;
+  }
+}
+
+function toSessionRow(s: SessionWithRepo): SessionRow {
+  return {
     costUsd: Number(s.totalCostUsd),
     durationSeconds: s.endedAt
       ? Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 1000)
@@ -174,9 +213,7 @@ export async function listSessions(
     shapeLabel: s.shapeLabel,
     startedAt: s.startedAt,
     status: s.status,
-  }));
-
-  return { sessions, total };
+  };
 }
 
 /**

@@ -2,7 +2,9 @@ import { ReportDigest } from '@/components/reports/ReportDigest';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { getTeamReport } from '@/lib/reporting-queries';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { getTeamCostDuration } from '@/lib/scatter-queries';
+import { teamApiHref, teamHref } from '@/lib/team-path';
 import { resolveTeamVisibility } from '@/lib/team-queries';
 import { daysAgo } from '@/lib/time';
 import { getTeamActivityHeatmap, getTeamConcurrency, getTeamTrends } from '@/lib/trend-queries';
@@ -19,7 +21,7 @@ export default async function TeamReportPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const [{ slug }, { range: rangeParam }] = await Promise.all([params, searchParams]);
+  const [{ slug }, { range: rangeParam }] = await Promise.all([pageParams(params), searchParams]);
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
   const { teamId, teamName } = await requireTeamLead(slug);
@@ -60,13 +62,13 @@ export default async function TeamReportPage({
         title="Report"
       />
       <ReportDigest
-        apiHref={`/api/team/${slug}/report?range=${range}`}
+        apiHref={`${teamApiHref(slug, 'report')}?range=${range}`}
         report={report}
         trends={trends}
         scatter={scatter}
         concurrency={concurrency}
         heatmap={heatmap}
-        drilldownHref={`/team/${slug}/sessions?from=${report.period.start}&to=${report.period.end}`}
+        drilldownHref={`${teamHref(slug, 'sessions')}?from=${report.period.start}&to=${report.period.end}`}
         aggregateScatter
       />
     </div>

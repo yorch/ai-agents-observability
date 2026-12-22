@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { cx } from '@/components/ui/cx';
 import { Select } from '@/components/ui/Field';
+import { teamHref, teamSlugFromPathname } from '@/lib/team-path';
 import { useFocusTrap } from '@/lib/use-focus-trap';
 import { CommandPalette } from './CommandPalette';
 import {
@@ -18,7 +19,6 @@ import {
   type Scope,
   scopeOf,
   teamNav,
-  teamSlugOf,
 } from './nav-model';
 import { SignOutButton } from './SignOutButton';
 
@@ -77,7 +77,8 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
   const scope = scopeOf(pathname);
   // The layout orders `teams` with the viewer's own (led) team first, so
   // outside team scope the TEAM segment opens their home team.
-  const activeTeam = scope === 'team' ? teamSlugOf(pathname) : (teams[0]?.githubSlug ?? null);
+  const activeTeam =
+    scope === 'team' ? teamSlugFromPathname(pathname) : (teams[0]?.githubSlug ?? null);
   const activeTeamName = teams.find((t) => t.githubSlug === activeTeam)?.name ?? activeTeam;
 
   let groups: NavGroup[] = [];
@@ -93,7 +94,7 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
 
   const scopes: { href: string; scope: Scope }[] = [
     { href: '/me', scope: 'me' },
-    ...(activeTeam ? [{ href: `/team/${activeTeam}`, scope: 'team' as Scope }] : []),
+    ...(activeTeam ? [{ href: teamHref(activeTeam), scope: 'team' as Scope }] : []),
     ...(canViewOrg ? [{ href: '/org/dashboard', scope: 'org' as Scope }] : []),
     ...(isAdmin ? [{ href: '/admin', scope: 'admin' as Scope }] : []),
   ];
@@ -231,7 +232,7 @@ function TeamPicker({ current, teams }: { current: string | null; teams: RailTea
         aria-label="Team"
         value={current ?? ''}
         onChange={(e) => {
-          window.location.href = `/team/${e.target.value}`;
+          window.location.href = teamHref(e.target.value);
         }}
       >
         {teams.map((t) => (

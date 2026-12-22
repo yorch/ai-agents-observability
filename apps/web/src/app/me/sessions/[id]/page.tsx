@@ -18,6 +18,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { getSessionJudgeScores } from '@/lib/judge-queries';
 import '@/lib/queries-config';
+import { pageParams } from '@/lib/route-params';
 import { readScores } from '@/lib/scores';
 import type {
   ModelBreakdownRow,
@@ -52,7 +53,7 @@ export default async function SessionDetailPage({
     return redirectToLogin();
   }
 
-  const { id } = await params;
+  const { id } = await pageParams(params);
   const { tab = 'timeline' } = await searchParams;
 
   const noTools = { subagents: [] as SessionSubagentRow[], tools: [] as SessionToolRow[] };
@@ -118,7 +119,12 @@ export default async function SessionDetailPage({
 
   const activeShares = rawShares
     .filter((s): s is typeof s & { expiresAt: Date } => s.expiresAt !== null)
-    .map((s) => ({ expiresAt: s.expiresAt, granteeEmail: s.grantee.email, id: s.id }));
+    .map((s) => ({
+      expiresAt: s.expiresAt,
+      grantee: s.grantee.email ?? (s.grantee.githubLogin ? `@${s.grantee.githubLogin}` : null),
+      id: s.id,
+      ownShare: s.grantedByUserId === user.id,
+    }));
 
   return (
     <div className="space-y-6">
