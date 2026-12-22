@@ -848,11 +848,20 @@ function applyNotify(bin: string): string {
   try {
     edit = addNotify(raw ?? '', wrapperPath);
   } catch (err) {
-    throw new Error(`${configPath}: ${(err as Error).message}`);
+    throw new Error(
+      `${configPath}: ${(err as Error).message}.\nTo set it up by hand:\n${renderSnippet(bin)}`,
+    );
   }
   if (edit.kind === 'taken') {
+    if (edit.text !== null) {
+      writeFileAtomic(configPath, edit.text);
+    }
+    const changed =
+      edit.text === null
+        ? 'Nothing was changed.'
+        : 'Only the `notify` line aiot had left there was removed.';
     throw new Error(
-      `${configPath} already sets \`notify = ${edit.current}\`, and Codex runs only one. Nothing was changed.\n` +
+      `${configPath} already sets \`notify = ${edit.current}\`, and Codex runs only one. ${changed}\n` +
         '  To capture Codex as well, do ONE of these:\n' +
         '  - use Codex hooks, which leave `notify` alone: put `hooks = true` under [features] in\n' +
         '    config.toml and run `aiot install --agent codex` again\n' +
