@@ -8,7 +8,7 @@ import {
 } from '@/components/team-org/SubjectQualityPanel';
 import { Card, EmptyState, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtUsdOrDash } from '@/lib/fmt';
+import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
 import {
   getDeprecationCandidates,
@@ -123,7 +123,7 @@ export default async function TeamSkillsPage({
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">{r.distinctUsers}</td>
                 <td className="py-2 text-right font-mono text-text-2">
-                  {r.avgSessionCostUsd != null ? `$${r.avgSessionCostUsd.toFixed(3)}` : '—'}
+                  {r.avgSessionCostUsd != null ? fmtUsdSession(r.avgSessionCostUsd) : '—'}
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">
                   {fmtUsdOrDash(r.attributedCostUsd)}

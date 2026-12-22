@@ -65,7 +65,11 @@ export function PasswordForm({ next }: Props) {
           placeholder="••••••••"
         />
       </Field>
-      {error && <p className="text-xs text-crit">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-crit">
+          {error}
+        </p>
+      )}
       <Button type="submit" variant="secondary" disabled={pending} className="w-full">
         {pending ? 'Signing in…' : 'Sign in with email'}
       </Button>

@@ -4,12 +4,11 @@ import { ActiveSessionStream } from '@/components/team-org/ActiveSessionStream';
 import { Button, Card, Field, FilterPanel, Input, PageHeader, Select } from '@/components/ui';
 import { parsePageParam } from '@/lib/pagination';
 import { requireTeamLead } from '@/lib/roles';
+import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
 import { listTeamSessions, resolveTeamVisibility } from '@/lib/team-queries';
 import { listTrendRepos } from '@/lib/trend-queries';
 
 export const dynamic = 'force-dynamic';
-
-const SESSION_STATUSES = ['ACTIVE', 'COMPLETED', 'CRASHED', 'TIMED_OUT', 'ABANDONED'] as const;
 
 function parseDate(raw: string | undefined): Date | undefined {
   if (!raw) {
@@ -82,7 +81,10 @@ export default async function TeamSessionsPage({
         }
       }
       const qs = query.toString();
-      return { href: qs ? `?${qs}` : basePath, label: `${CHIP_LABELS[key]}: ${value}` };
+      return {
+        href: qs ? `?${qs}` : basePath,
+        label: `${CHIP_LABELS[key]}: ${key === 'status' ? enumLabel(value ?? '') : value}`,
+      };
     });
 
   const hrefFor = (nextPage: number) => {
@@ -134,7 +136,7 @@ export default async function TeamSessionsPage({
               <option value="">All statuses</option>
               {SESSION_STATUSES.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {enumLabel(s)}
                 </option>
               ))}
             </Select>

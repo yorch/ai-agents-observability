@@ -2,7 +2,10 @@
 
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import { useCallback, useMemo, useState } from 'react';
-import { Card, CardEmpty } from '@/components/ui';
+import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
+import { CardEmpty } from '@/components/ui/CardEmpty';
+import { Field, Select } from '@/components/ui/Field';
 import { fmtUsd } from '@/lib/fmt';
 
 // C4: A "what if we routed X% of model A's retrieval spend to model B" simulator.
@@ -99,16 +102,18 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
   }
 
   return (
+    // The inputs are locked while a request is in flight, so a result can never
+    // land under a selection it was not computed for.
     <Card
       title="Routing simulator"
       caption="What if you routed a fraction of one model's retrieval spend to a cheaper model? Uses the per-agent price table and observed retrieval-category spend."
     >
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <label className="space-y-1">
-            <span className="text-xs font-mono uppercase tracking-widest text-text-3">Agent</span>
-            <select
-              className="w-full rounded border border-border bg-surface px-3 py-2 text-sm text-text"
+          <Field label="Agent" htmlFor="sim-agent">
+            <Select
+              id="sim-agent"
+              disabled={loading}
               onChange={(e) => {
                 setAgentType(e.target.value);
                 setSourceModel('');
@@ -122,15 +127,12 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
                   {agentDisplayName(a.agentType)}
                 </option>
               ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-mono uppercase tracking-widest text-text-3">
-              From model
-            </span>
-            <select
-              className="w-full rounded border border-border bg-surface px-3 py-2 text-sm text-text"
-              disabled={sourceModelsForAgent.length === 0}
+            </Select>
+          </Field>
+          <Field label="From model" htmlFor="sim-source">
+            <Select
+              id="sim-source"
+              disabled={loading || sourceModelsForAgent.length === 0}
               onChange={(e) => {
                 setSourceModel(e.target.value);
                 setResult(null);
@@ -143,15 +145,12 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
                   {m}
                 </option>
               ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-mono uppercase tracking-widest text-text-3">
-              To model
-            </span>
-            <select
-              className="w-full rounded border border-border bg-surface px-3 py-2 text-sm text-text"
-              disabled={targetModelsForAgent.length === 0}
+            </Select>
+          </Field>
+          <Field label="To model" htmlFor="sim-target">
+            <Select
+              id="sim-target"
+              disabled={loading || targetModelsForAgent.length === 0}
               onChange={(e) => {
                 setTargetModel(e.target.value);
                 setResult(null);
@@ -164,8 +163,8 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
                   {m}
                 </option>
               ))}
-            </select>
-          </label>
+            </Select>
+          </Field>
         </div>
 
         <label className="block space-y-1">
@@ -173,7 +172,8 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
             Traffic share: {(trafficShare * 100).toFixed(0)}%
           </span>
           <input
-            className="w-full"
+            className="w-full disabled:opacity-50"
+            disabled={loading}
             max={1}
             min={0.05}
             onChange={(e) => {
@@ -186,14 +186,14 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
           />
         </label>
 
-        <button
-          className="rounded border border-border bg-surface px-4 py-2 text-sm font-medium text-text hover:bg-surface-2 disabled:opacity-50"
+        <Button
+          variant="secondary"
           disabled={!sourceModel || !targetModel || !agentType || loading}
           onClick={runSimulation}
           type="button"
         >
           {loading ? 'Simulating…' : 'Simulate'}
-        </button>
+        </Button>
 
         {/* Appears after an async fetch — announce it, or pressing Simulate
             and failing is indistinguishable from nothing happening. */}

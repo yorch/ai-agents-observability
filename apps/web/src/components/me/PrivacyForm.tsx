@@ -83,27 +83,27 @@ export function PrivacyForm({ initialPolicy }: { initialPolicy: InitialPolicy | 
   const toggles: Toggle[] = [
     {
       description:
-        'Allow your team members to see session metadata (duration, cost, repo) but not transcripts.',
+        'Allow your team leads and maintainers to see session metadata (duration, cost, repo) but not transcripts.',
       label: 'Share metadata with team',
       name: 'shareMetadataWithTeam',
       value: policy.shareMetadataWithTeam,
     },
     {
-      description: 'Allow your organization admins to see session metadata in org-level reports.',
+      description: 'Include your sessions in organization-wide dashboards, reports and search.',
       label: 'Share metadata with org',
       name: 'shareMetadataWithOrg',
       value: policy.shareMetadataWithOrg,
     },
     {
       description:
-        'Allow team members to read your session transcripts (full conversation content).',
+        'Allow your team leads and maintainers to read your session transcripts (full conversation content).',
       label: 'Share transcripts with team',
       name: 'shareTranscriptsWithTeam',
       value: policy.shareTranscriptsWithTeam,
     },
     {
       description:
-        'Allow organization admins to read your session transcripts in org-level reports.',
+        'Allow organization admins to read your session transcripts without writing a justification.',
       label: 'Share transcripts with org',
       name: 'shareTranscriptsWithOrg',
       value: policy.shareTranscriptsWithOrg,
@@ -151,12 +151,12 @@ export function PrivacyForm({ initialPolicy }: { initialPolicy: InitialPolicy | 
         <p className="text-xs font-semibold text-text-2">With these settings, right now:</p>
         <ul className="mt-2 space-y-1 text-xs text-text-3">
           <li>
-            Team leads {policy.shareMetadataWithTeam ? 'can see' : 'cannot see'} your session
-            metadata (cost, duration, repo, tool counts).
+            Team leads and maintainers {policy.shareMetadataWithTeam ? 'can see' : 'cannot see'}{' '}
+            your session metadata (cost, duration, repo, tool counts).
           </li>
           <li>
-            Team leads {policy.shareTranscriptsWithTeam ? 'can read' : 'cannot read'} your
-            transcripts.
+            Team leads and maintainers{' '}
+            {policy.shareTranscriptsWithTeam ? 'can read' : 'cannot read'} your transcripts.
           </li>
           <li>
             Your sessions {policy.shareMetadataWithOrg ? 'contribute to' : 'are excluded from'}{' '}
@@ -182,7 +182,11 @@ export function PrivacyForm({ initialPolicy }: { initialPolicy: InitialPolicy | 
         <Button onClick={handleSave} disabled={isPending}>
           {isPending ? 'Saving…' : 'Save settings'}
         </Button>
-        {saved && <span className="text-sm text-good">Saved</span>}
+        {saved && (
+          <span role="status" className="text-sm text-good">
+            Saved
+          </span>
+        )}
         {error && (
           <span role="alert" className="text-sm text-crit">
             {error}

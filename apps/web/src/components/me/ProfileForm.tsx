@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react';
 import { saveProfile } from '@/app/me/settings/profile/actions';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { cx } from '@/components/ui/cx';
 import { Field, Input } from '@/components/ui/Field';
 
 type Props = {
@@ -80,7 +81,10 @@ export function ProfileForm({ initialDisplayName, initialEmail, githubLogin }: P
           {isPending ? 'Saving…' : 'Save profile'}
         </Button>
         {status && (
-          <span className={`text-sm ${status.ok ? 'text-good' : 'text-crit'}`}>
+          <span
+            role={status.ok ? 'status' : 'alert'}
+            className={cx('text-sm', status.ok ? 'text-good' : 'text-crit')}
+          >
             {status.message}
           </span>
         )}

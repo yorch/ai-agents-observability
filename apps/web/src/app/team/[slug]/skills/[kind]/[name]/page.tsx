@@ -5,7 +5,7 @@ import { DailyTrendBars } from '@/components/team-org/DailyTrendBars';
 import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtUsdOrDash } from '@/lib/fmt';
+import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
 import {
   getTeamSkillCostComparison,
@@ -84,7 +84,7 @@ export default async function TeamSkillDetailPage({
           { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
-            value: stat?.avgSessionCostUsd != null ? `$${stat.avgSessionCostUsd.toFixed(3)}` : '—',
+            value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
           },
           { label: 'Turn share', value: fmtUsdOrDash(stat?.attributedCostUsd ?? null) },
           { label: 'Downstream', value: fmtUsdOrDash(stat?.downstreamCostUsd ?? null) },
@@ -108,7 +108,7 @@ export default async function TeamSkillDetailPage({
             <div className="flex justify-between items-center">
               <span className="text-sm text-text-2">Sessions using /{name}</span>
               <span className="font-mono text-sm text-text">
-                {withSkill ? `$${withSkill.avgCostUsd.toFixed(3)}` : '—'}
+                {withSkill ? fmtUsdSession(withSkill.avgCostUsd) : '—'}
                 <span className="text-text-3 text-xs ml-2">
                   ({withSkill?.sessionCount ?? 0} sessions)
                 </span>
@@ -117,7 +117,7 @@ export default async function TeamSkillDetailPage({
             <div className="flex justify-between items-center">
               <span className="text-sm text-text-2">Sessions without</span>
               <span className="font-mono text-sm text-text-2">
-                {withoutSkill ? `$${withoutSkill.avgCostUsd.toFixed(3)}` : '—'}
+                {withoutSkill ? fmtUsdSession(withoutSkill.avgCostUsd) : '—'}
                 <span className="text-text-3 text-xs ml-2">
                   ({withoutSkill?.sessionCount ?? 0} sessions)
                 </span>

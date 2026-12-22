@@ -1,5 +1,5 @@
 import { getOwnSessionFacets } from '@ai-agents-observability/queries/page-queries/me';
-import { PERMISSION_MODES } from '@ai-agents-observability/schemas';
+import { agentDisplayName, PERMISSION_MODES } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import { SessionsTable } from '@/components/me/SessionsTable';
 import { Button, ButtonLink, EmptyState, Field, FilterPanel, Input, Select } from '@/components/ui';
@@ -7,6 +7,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
+import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
 import { type FrictionBand, listDistinctRepos, listSessions } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
@@ -37,8 +38,6 @@ function parseDate(s: string | undefined): Date | undefined {
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
-
-const SESSION_STATUSES = ['ACTIVE', 'COMPLETED', 'CRASHED', 'TIMED_OUT', 'ABANDONED'] as const;
 
 function parseBand(s: string | undefined): FrictionBand | undefined {
   return s === 'low' || s === 'medium' || s === 'high' ? s : undefined;
@@ -136,6 +135,12 @@ export default async function SessionsPage({
     status: 'Status',
     to: 'To',
   };
+  const chipValue = (key: string, value: string) => {
+    if (key === 'agent') {
+      return agentDisplayName(value);
+    }
+    return key === 'status' || key === 'mode' || key === 'band' ? enumLabel(value) : value;
+  };
   const chips = Object.entries(filters)
     .filter(([, v]) => Boolean(v))
     .map(([key, value]) => {
@@ -146,7 +151,10 @@ export default async function SessionsPage({
         }
       }
       const qs = p.toString();
-      return { href: qs ? `?${qs}` : '/me/sessions', label: `${CHIP_LABELS[key]}: ${value}` };
+      return {
+        href: qs ? `?${qs}` : '/me/sessions',
+        label: `${CHIP_LABELS[key]}: ${chipValue(key, value ?? '')}`,
+      };
     });
   const hasFilters = chips.length > 0;
 
@@ -174,7 +182,7 @@ export default async function SessionsPage({
               <option value="">All statuses</option>
               {SESSION_STATUSES.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {enumLabel(s)}
                 </option>
               ))}
             </Select>
@@ -205,7 +213,7 @@ export default async function SessionsPage({
               <option value="">All modes</option>
               {PERMISSION_MODES.map((m) => (
                 <option key={m} value={m}>
-                  {m}
+                  {enumLabel(m)}
                 </option>
               ))}
             </Select>
@@ -217,7 +225,7 @@ export default async function SessionsPage({
                 <option value="">All agents</option>
                 {agentTypes.map((a) => (
                   <option key={a} value={a}>
-                    {a}
+                    {agentDisplayName(a)}
                   </option>
                 ))}
               </Select>

@@ -60,6 +60,7 @@ export default async function TeamReportPage({
         title="Report"
       />
       <ReportDigest
+        trendPeriod={{ end: until, start: since }}
         apiHref={`/api/team/${slug}/report?range=${range}`}
         report={report}
         trends={trends}

@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 
-import { Card } from '@/components/ui';
+import { Card } from '@/components/ui/Card';
+import { fmtDate } from '@/lib/fmt';
 
 type TokenInfo = {
   createdAt: string;
@@ -15,6 +16,13 @@ export function RevokeTokenButton({ token }: { token: TokenInfo }) {
   const [state, setState] = useState<'idle' | 'revoking' | 'done' | 'error'>('idle');
 
   async function handleRevoke() {
+    if (
+      !window.confirm(
+        'Revoke this token? The machine that uses it stops sending telemetry until you run `aiot login` there again.',
+      )
+    ) {
+      return;
+    }
     setState('revoking');
     try {
       const res = await fetch('/api/auth/token/revoke', {
@@ -44,7 +52,7 @@ export function RevokeTokenButton({ token }: { token: TokenInfo }) {
         type="button"
         onClick={handleRevoke}
         disabled={state === 'revoking'}
-        className="text-sm text-crit hover:text-crit-dim disabled:opacity-50"
+        className="text-sm text-crit hover:underline disabled:opacity-50"
       >
         {state === 'revoking' ? 'Revoking…' : 'Revoke'}
       </button>
@@ -91,16 +99,16 @@ export function TokenList({ tokens }: { tokens: TokenInfo[] }) {
                   </span>
                   {isRevoked && token.revokedAt && (
                     <span className="text-xs text-text-3">
-                      {new Date(token.revokedAt).toLocaleDateString()}
+                      {fmtDate(new Date(token.revokedAt))}
                     </span>
                   )}
                 </div>
                 <div className="text-xs text-text-3">
-                  Created {new Date(token.createdAt).toLocaleDateString()}
+                  Created {fmtDate(new Date(token.createdAt))}
                   {token.expiresAt && (
                     <>
                       {' · '}
-                      Expires {new Date(token.expiresAt).toLocaleDateString()}
+                      Expires {fmtDate(new Date(token.expiresAt))}
                     </>
                   )}
                 </div>

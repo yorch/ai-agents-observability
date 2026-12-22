@@ -6,7 +6,7 @@ import { Card, CardEmpty, Cell, ChartHover, Row, SeriesBadge, Stat, Table } from
 import { cx } from '@/components/ui/cx';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { ciPassRate } from '@/lib/ci-pass-rate';
-import { fmtDayShort, fmtPct, fmtUsd, fmtUsdOrDash } from '@/lib/fmt';
+import { fmtDayShort, fmtDurationOrDash, fmtPct, fmtUsd, fmtUsdOrDash } from '@/lib/fmt';
 import {
   type CategoryStatRow,
   type DailyToolVolumeRow,
@@ -77,11 +77,11 @@ export default async function OrgToolsPage({
   const totalCalls = categories.reduce((s, c) => s + c.callCount, 0);
   const totalDenials = categories.reduce((s, c) => s + c.denyCount, 0);
   const overallDenyRate = totalCalls > 0 ? totalDenials / totalCalls : 0;
-  const avgDurations = tools.map((t) => t.avgDurationMs).filter((d): d is number => d !== null);
-  const overallAvgDuration =
-    avgDurations.length > 0
-      ? Math.round(avgDurations.reduce((s, d) => s + d, 0) / avgDurations.length)
-      : null;
+  // Per call, over every tool. A mean of per-tool means lets one rare slow tool
+  // set the headline.
+  const timedCalls = categories.reduce((s, c) => s + c.timedCallCount, 0);
+  const totalDurationMs = categories.reduce((s, c) => s + c.totalDurationMs, 0);
+  const overallAvgDuration = timedCalls > 0 ? Math.round(totalDurationMs / timedCalls) : null;
 
   return (
     <div className="space-y-6">
@@ -101,10 +101,7 @@ export default async function OrgToolsPage({
           value={totalCalls > 0 ? `${(overallDenyRate * 100).toFixed(1)}%` : '—'}
           accent={overallDenyRate > 0.05 ? 'warn' : undefined}
         />
-        <Stat
-          label="Avg duration"
-          value={overallAvgDuration !== null ? `${overallAvgDuration.toLocaleString()} ms` : '—'}
-        />
+        <Stat label="Avg duration" value={fmtDurationOrDash(overallAvgDuration)} sub="per call" />
       </div>
 
       {/* Daily volume trend */}
@@ -305,7 +302,7 @@ function ToolsTable({ tools }: { tools: ToolStatRow[] }) {
         { align: 'right', label: 'Calls' },
         { align: 'right', label: 'Denied' },
         { align: 'right', label: 'Deny %' },
-        { align: 'right', label: 'Avg ms' },
+        { align: 'right', label: 'Avg duration' },
         { align: 'right', label: 'Users' },
         // P14-004: two lenses on the same dollars, labelled apart so neither
         // reads as this tool's total spend — which their sum is not.
@@ -352,7 +349,7 @@ function ToolsTable({ tools }: { tools: ToolStatRow[] }) {
             )}
           </Cell>
           <Cell num className="text-xs text-text-2">
-            {t.avgDurationMs !== null ? t.avgDurationMs.toLocaleString() : '—'}
+            {fmtDurationOrDash(t.avgDurationMs)}
           </Cell>
           <Cell num className="text-text-2 text-xs">
             {t.distinctUsers}

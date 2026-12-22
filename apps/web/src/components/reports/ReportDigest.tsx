@@ -1,4 +1,4 @@
-import { ScopedTrendCharts } from '@/components/team-org/ScopedTrendCharts';
+import { ScopedTrendCharts, type TrendPeriod } from '@/components/team-org/ScopedTrendCharts';
 import { ButtonLink, Card, Cell, Row, Table } from '@/components/ui';
 import { fmtUsd } from '@/lib/fmt';
 import { type ReportDigest as Digest, formatReportDelta } from '@/lib/reporting';
@@ -27,6 +27,7 @@ export function ReportDigest({
   concurrency = [],
   heatmap = [],
   drilldownHref,
+  trendPeriod,
 }: {
   apiHref: string;
   report: Digest;
@@ -36,6 +37,8 @@ export function ReportDigest({
   concurrency?: ConcurrencyPoint[];
   heatmap?: ActivityHeatmapCell[];
   drilldownHref?: string | undefined;
+  /** The window `trends` was queried for. */
+  trendPeriod: TrendPeriod;
 }) {
   const topModelCost = report.topModels.reduce((sum, row) => sum + row.costUsd, 0);
   const leadModel = report.topModels[0];
@@ -111,6 +114,7 @@ export function ReportDigest({
           aggregateScatter={aggregateScatter}
           concurrency={concurrency}
           heatmap={heatmap}
+          period={trendPeriod}
           points={trends}
           scatter={scatter ?? []}
           drilldownHref={drilldownHref}
@@ -129,7 +133,7 @@ export function ReportDigest({
               <Row key={model.model}>
                 <Cell>{model.model}</Cell>
                 <Cell num>{model.sessions.toLocaleString()}</Cell>
-                <Cell num>${model.costUsd.toFixed(2)}</Cell>
+                <Cell num>{fmtUsd(model.costUsd)}</Cell>
               </Row>
             ))}
           </Table>
