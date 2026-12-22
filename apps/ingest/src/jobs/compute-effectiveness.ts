@@ -1,4 +1,3 @@
-import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import {
   classifySessionShape,
@@ -43,7 +42,7 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000';
  * `shape_label` is the canonical "has this session been scored yet" marker:
  * `classifySessionShape` is total (always returns a label — worst case 'minimal'),
  * whereas `computeFrictionScore` legitimately returns NULL for low-data sessions.
- * Selecting unscored sessions on `shape_label IS NULL` therefore keeps re-runs
+ * The backfill's `shape_label IS NULL` filter therefore keeps re-runs
  * idempotent — a once-scored session never re-enters the candidate set even if its
  * friction score is (correctly) null.
  */
@@ -163,77 +162,63 @@ async function processEffectivenessBatch(
 }
 
 /**
- * Nightly job: computes friction_score and shape_label for recently updated
- * sessions that don't yet have these values (48-hour window).
+ * Nightly job: computes friction_score and shape_label for sessions active in the last
+ * 7 days that have settled and have no score since their last event.
  */
 export async function runComputeEffectiveness(db: DbWithRaw, logger?: Logger): Promise<void> {
   const jobName = 'compute-effectiveness';
-  const startedAt = new Date();
-
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await (db as Pick<PrismaClient, 'jobRun'>).jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
-    // Unscored sessions (shape_label IS NULL) updated in the last 48 hours.
-    // run-kind-exempt: candidate selection for the per-session effectiveness
-    // scorer — every session, interactive or not, that has never been scored
-    // must get a friction_score/shape_label, since those are properties of the
-    // session itself (see the class doc in lib/run-kind.ts).
-    const sessions = await db.$queryRaw<SessionEffRow[]>(Prisma.sql`
-      SELECT
-        session_id, status, started_at, ended_at,
-        tool_call_count, tool_error_count, permission_deny_count,
-        interrupt_count, user_message_count
-      FROM sessions
-      WHERE shape_label IS NULL
-        AND last_event_at >= NOW() - INTERVAL '48 hours'
-      LIMIT 500
-    `);
-
-    const updated = await processEffectivenessBatch(db, sessions, logger);
-
-    await (db as Pick<PrismaClient, 'jobRun'>).jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
-    logger?.info(
-      { jobName, total: sessions.length, updated },
-      'Effectiveness computation complete',
-    );
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Effectiveness computation failed');
-    if (jobRunId !== undefined) {
-      await (db as Pick<PrismaClient, 'jobRun'>).jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
+  await withJobRun(db, jobName, logger, async () => {
+    let cursor = NIL_UUID;
+    let total = 0;
+    let updated = 0;
+    for (;;) {
+      // ACTIVE sessions wait: they end up COMPLETED or, after 24h of silence, ABANDONED,
+      // and abandonment is part of the score. A COMPLETED one may still be resumed, so a
+      // score older than the session's last event is stale and computed again. `scores`
+      // rather than shape_label is the marker because it carries that timestamp.
+      // run-kind-exempt: candidate selection for the per-session effectiveness
+      // scorer — every session, interactive or not, must get a
+      // friction_score/shape_label, since those are properties of the
+      // session itself (see the class doc in lib/run-kind.ts).
+      const sessions = await db.$queryRaw<SessionEffRow[]>(Prisma.sql`
+        SELECT
+          s.session_id, s.status, s.started_at, s.ended_at,
+          s.tool_call_count, s.tool_error_count, s.permission_deny_count,
+          s.interrupt_count, s.user_message_count
+        FROM sessions s
+        WHERE s.session_id > ${cursor}::uuid
+          AND s.status <> 'ACTIVE'
+          AND s.last_event_at >= NOW() - INTERVAL '7 days'
+          AND NOT EXISTS (
+            SELECT 1 FROM scores sc
+            WHERE sc.subject_type = 'SESSION'
+              AND sc.subject_id = s.session_id::text
+              AND sc.scorer_name = 'session_shape'
+              AND sc.scorer_version = ${SCORERS.session_shape.version}
+              AND sc.created_at >= s.last_event_at
+          )
+        ORDER BY s.session_id
+        LIMIT ${BACKFILL_BATCH_SIZE}
+      `);
+      const last = sessions[sessions.length - 1];
+      if (!last) {
+        break;
+      }
+      total += sessions.length;
+      updated += await processEffectivenessBatch(db, sessions, logger);
+      cursor = last.session_id;
     }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+
+    logger?.info({ jobName, total, updated }, 'Effectiveness computation complete');
+  });
 }
 
 /**
  * Re-score: the path that makes a scorer change cheap (P13-001).
  *
- * The nightly job and the historical backfill both select on `shape_label IS
- * NULL`, which is the right idempotency marker for "never scored" but makes
- * *re*-scoring impossible — a once-scored session never re-enters their candidate
+ * The nightly job only looks back 7 days, and the historical backfill selects on
+ * `shape_label IS NULL`, which is the right idempotency marker for "never scored" but
+ * makes *re*-scoring impossible — a once-scored session never re-enters its candidate
  * set, so every scorer change previously needed its own one-shot backfill job
  * (the pattern already spent on `backfill-redaction` and
  * `compute-effectiveness-backfill`).
@@ -303,7 +288,7 @@ export async function runRescoreEffectiveness(
 /**
  * One-shot backfill: scores ALL historical sessions that have never been scored
  * (`shape_label IS NULL`), with no recency window — the bridge for sessions older
- * than the nightly job's 48-hour reach (DESIGN_DOC §10.3 "captured now, surfaced
+ * than the nightly job's 7-day reach (DESIGN_DOC §10.3 "captured now, surfaced
  * later"). Batched via a `session_id` cursor so it (a) never issues an unbounded
  * UPDATE that locks the table and (b) advances past any row that fails to update
  * rather than re-fetching it forever within a single run. Idempotent: scored
@@ -319,23 +304,7 @@ export async function runComputeEffectivenessBackfill(
   batchSize: number = BACKFILL_BATCH_SIZE,
 ): Promise<void> {
   const jobName = 'compute-effectiveness-backfill';
-  const startedAt = new Date();
-
-  const lockResult = await db.$queryRaw<[{ pg_try_advisory_lock: boolean }]>`
-    SELECT pg_try_advisory_lock(hashtext(${`job:${jobName}`}))
-  `;
-  if (!lockResult[0]?.pg_try_advisory_lock) {
-    logger?.warn({ jobName }, 'Advisory lock not acquired, skipping');
-    return;
-  }
-
-  let jobRunId: bigint | undefined;
-  try {
-    const jobRun = await (db as Pick<PrismaClient, 'jobRun'>).jobRun.create({
-      data: { jobName, startedAt, status: 'running' },
-    });
-    jobRunId = jobRun.id;
-
+  await withJobRun(db, jobName, logger, async () => {
     let cursor = NIL_UUID;
     let totalUpdated = 0;
     let batches = 0;
@@ -368,24 +337,6 @@ export async function runComputeEffectivenessBackfill(
       cursor = last.session_id;
     }
 
-    await (db as Pick<PrismaClient, 'jobRun'>).jobRun.update({
-      data: { finishedAt: new Date(), status: 'success' },
-      where: { id: jobRunId },
-    });
-
     logger?.info({ batches, jobName, updated: totalUpdated }, 'Effectiveness backfill complete');
-  } catch (err) {
-    const errorText = err instanceof Error ? err.message : String(err);
-    logger?.error({ err, jobName }, 'Effectiveness backfill failed');
-    if (jobRunId !== undefined) {
-      await (db as Pick<PrismaClient, 'jobRun'>).jobRun
-        .update({
-          data: { errorText, finishedAt: new Date(), status: 'error' },
-          where: { id: jobRunId },
-        })
-        .catch(() => {});
-    }
-  } finally {
-    await db.$queryRaw`SELECT pg_advisory_unlock(hashtext(${`job:${jobName}`}))`.catch(() => {});
-  }
+  });
 }

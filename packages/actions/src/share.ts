@@ -1,5 +1,10 @@
 import { auditInTx } from '@ai-agents-observability/access';
-import { AuditAction, GrantScope } from '@ai-agents-observability/db';
+import {
+  AuditAction,
+  findUsersByEmail,
+  GrantScope,
+  normalizeEmail,
+} from '@ai-agents-observability/db';
 
 import type { ActionCtx } from './ctx';
 import { type ActionOutcome, actionFail, actionOk } from './errors';
@@ -20,9 +25,18 @@ export type ShareSessionInput = { sessionId: string; email: string; days?: numbe
 export async function shareSession(
   ctx: ActionCtx,
   input: ShareSessionInput,
-): Promise<ActionOutcome<{ email: string; sessionId: string; grantId: string; days: number }>> {
+): Promise<
+  ActionOutcome<{
+    email: string;
+    sessionId: string;
+    grantId: string;
+    days: number;
+    /** GitHub login of the account the address resolved to, so the owner can check who it is. */
+    recipientLogin: string | null;
+  }>
+> {
   const sessionId = input.sessionId.trim();
-  const email = input.email.trim().toLowerCase();
+  const email = normalizeEmail(input.email);
   const days = input.days ?? SHARE_DEFAULT_DAYS;
   if (!sessionId || !email) {
     return actionFail('invalid_input', 'Session ID and email are required.');
@@ -40,10 +54,15 @@ export async function shareSession(
     if (!session) {
       return actionFail('not_found', 'Session not found.');
     }
-    const target = await tx.user.findFirst({
-      select: { id: true },
-      where: { deactivatedAt: null, email },
-    });
+    const [target, ...others] = (await findUsersByEmail(tx, email)).filter(
+      (u) => u.deactivatedAt === null,
+    );
+    if (others.length > 0) {
+      return actionFail(
+        'conflict',
+        `More than one account uses ${email}. Ask an administrator to fix that first.`,
+      );
+    }
     if (!target) {
       return actionFail('not_found', `No account found for ${email}.`);
     }
@@ -55,6 +74,8 @@ export async function shareSession(
       where: {
         expiresAt: { gt: now },
         grantedAt: { not: null },
+        // An investigation grant to the same person is not this owner's share.
+        grantedByUserId: actorId,
         granteeUserId: target.id,
         revokedAt: null,
         targetSessionId: sessionId,
@@ -88,13 +109,22 @@ export async function shareSession(
       ctx.meta,
       ctx.actor.channel,
     );
-    return actionOk({ days, email, grantId: grant.id, sessionId });
+    return actionOk({
+      days,
+      email,
+      grantId: grant.id,
+      recipientLogin: target.githubLogin,
+      sessionId,
+    });
   });
 }
 
 export type RevokeShareInput = { grantId: string; sessionId: string };
 
-/** Owner withdraws an active share on their own session. Every refusal names what went wrong. */
+/**
+ * Owner withdraws a share they made on their own session. Every refusal names what went wrong. An
+ * admin-approved investigation grant is visible to the owner but is not theirs to end.
+ */
 export async function revokeShare(
   ctx: ActionCtx,
   input: RevokeShareInput,
@@ -123,6 +153,12 @@ export async function revokeShare(
     });
     if (!grant) {
       return actionFail('not_found', 'That share no longer exists — refresh and try again.');
+    }
+    if (grant.grantedByUserId !== actorId) {
+      return actionFail(
+        'policy_denied',
+        'An administrator approved this access, so only an administrator can end it.',
+      );
     }
     if (grant.revokedAt) {
       return actionFail('conflict', 'That share was already revoked — refresh and try again.');

@@ -172,9 +172,10 @@ export async function lockActiveAdmins(tx: Tx): Promise<{ id: string }[]> {
 /**
  * F4: the last-admin guard. True when removing `targetUserId` from the locked
  * active-admin set would leave zero admins. Use it on EVERY path that stops a
- * user being an active admin: a role demotion (`setOrgRole`) and any user
- * deactivation write (there is none in web/ingest/mcp today; the next one must
- * call `lockActiveAdmins` then this, in its own transaction).
+ * user being an active admin: a role demotion (`setOrgRole`), account erasure
+ * (`requestAccountDeletion` and the ingest `run-deletions` job), and any future
+ * deactivation write, which must call `lockActiveAdmins` then this, in its own
+ * transaction.
  */
 export function wouldOrphanAdmins(
   admins: readonly { id: string }[],

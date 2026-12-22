@@ -91,7 +91,8 @@ const SESSION_ID_KEYS = ['sessionId', 'session_id', 'sessionID'];
 const CWD_KEYS = ['cwd', 'directory', 'workingDirectory', 'working_directory'];
 const TOOL_NAME_KEYS = ['toolName', 'tool_name', 'tool', 'name'];
 const TOOL_INPUT_KEYS = ['args', 'toolArgs', 'tool_input', 'input', 'arguments'];
-const TOOL_OUTPUT_KEYS = ['result', 'toolResult', 'tool_response', 'output'];
+// `content` is what both agents' `tool_result` calls it.
+const TOOL_OUTPUT_KEYS = ['result', 'toolResult', 'tool_response', 'output', 'content'];
 const MODEL_KEYS = ['model', 'modelId', 'modelID'];
 const USAGE_KEYS = ['usage', 'tokens', 'tokenUsage'];
 const TRANSCRIPT_KEYS = ['sessionFile', 'session_file', 'transcript_path'];
@@ -106,9 +107,18 @@ const TOOL_KNOWN_KEYS = new Set([
   ...TOOL_NAME_KEYS,
   ...TOOL_INPUT_KEYS,
   ...TOOL_OUTPUT_KEYS,
+  'isError',
 ]);
 const STOP_KNOWN_KEYS = new Set([...BASE_KNOWN_KEYS, ...USAGE_KEYS]);
 const OTHER_KNOWN_KEYS = new Set(BASE_KNOWN_KEYS);
+
+/** `tool_result` says whether the call failed (`isError`), not with which code. */
+function exitStatus(raw: Record<string, unknown>): number | null {
+  if (typeof raw.exitStatus === 'number') {
+    return raw.exitStatus;
+  }
+  return typeof raw.isError === 'boolean' ? Number(raw.isError) : null;
+}
 
 function buildToolInfo(raw: Record<string, unknown>, agentType: string): ToolInfo {
   const name = str(pickValue(raw, TOOL_NAME_KEYS), 'unknown');
@@ -126,7 +136,7 @@ function buildToolInfo(raw: Record<string, unknown>, agentType: string): ToolInf
     // must read as unknown, not 0: `num()` (used for token counts, where a
     // missing count really is 0) is the wrong helper here.
     duration_ms: optionalNonNegativeInt(raw.durationMs ?? raw.duration_ms),
-    exit_status: typeof raw.exitStatus === 'number' ? raw.exitStatus : null,
+    exit_status: exitStatus(raw),
     input_bytes: fieldBytes(input),
     input_hash: null,
     mcp_server: null,
@@ -151,7 +161,7 @@ function buildToolInfo(raw: Record<string, unknown>, agentType: string): ToolInf
 
 // Pi and OMP both record per-message usage — input/output tokens, cache
 // read/write, and a cost breakdown — on assistant messages in the session JSONL.
-// The extension forwards it on `turn_end` when the event exposes it; the field
+// `turn_end` carries that message, so the usage is at `message.usage`; the field
 // names below cover both agents' documented `Usage` shape and the generic
 // spellings. Cost is deliberately NOT read from the agent: ingest recomputes it
 // from the per-agent price table (P8-002), and agent-reported cost crosses
@@ -180,6 +190,11 @@ function buildLlm(raw: Record<string, unknown>): Event['llm'] | undefined {
     model: model.length > 0 ? model : 'unknown',
     output_tokens: output,
   };
+}
+
+/** A `turn_end`'s usage: top-level when an extension lifted it there, else its message's. */
+function turnLlm(raw: Record<string, unknown>): Event['llm'] | undefined {
+  return buildLlm(raw) ?? (isRecord(raw.message) ? buildLlm(raw.message) : undefined);
 }
 
 // ── Session file ──────────────────────────────────────────────────────────────
@@ -393,7 +408,7 @@ export function createPiFamilyAdapter(config: PiFamilyConfig): HookAdapter {
       }
     }
 
-    let llm = eventType === 'Stop' ? buildLlm(raw) : undefined;
+    let llm = eventType === 'Stop' ? turnLlm(raw) : undefined;
     if (eventType === 'Stop' && !llm) {
       // The extension could not forward usage; fall back to the session file.
       const native = nativeSessionId(raw);
@@ -475,9 +490,6 @@ export type ExtensionSnippetConfig = {
   header: string;
   /** The object the extension factory receives, by the agent's own name. */
   paramName: string;
-  /** Expression yielding the session id from the handler's `(event, ctx)`. */
-  sessionFileExpr: string;
-  sessionIdExpr: string;
 };
 
 /**
@@ -508,13 +520,15 @@ export function renderExtensionSnippet(config: ExtensionSnippetConfig): string {
     '        const payload = {',
     '          ...event,',
     '          cwd: ctx?.cwd ?? process.cwd(),',
-    `          sessionId: ${config.sessionIdExpr},`,
-    `          sessionFile: ${config.sessionFileExpr},`,
+    '          sessionId: ctx?.sessionManager?.getSessionId?.(),',
+    '          sessionFile: ctx?.sessionManager?.getSessionFile?.(),',
     '        };',
     `        const p = spawn(${JSON.stringify(config.bin)}, ['hook', kind, '--agent', '${config.agentArg}'], {`,
     "          stdio: ['pipe', 'ignore', 'ignore'],",
     '          detached: true,',
     '        });',
+    "        p.on('error', () => {});",
+    "        p.stdin.on('error', () => {});",
     '        p.stdin.end(JSON.stringify(payload));',
     '        p.unref();',
     '      } catch {',

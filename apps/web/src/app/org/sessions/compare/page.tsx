@@ -9,6 +9,7 @@ import { frictionBadge } from '@/lib/effectiveness';
 import { fmtDate, fmtDateTime, fmtDurationSec, fmtFriction, fmtUsdSession } from '@/lib/fmt';
 import { type SessionSearchResult, searchSessions } from '@/lib/org-queries';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { uuidParam } from '@/lib/route-params';
 import {
   type ComparePickSummary,
   diffToolMix,
@@ -26,25 +27,14 @@ export const dynamic = 'force-dynamic';
 
 type SearchParams = { left?: string | string[]; right?: string | string[] };
 
-// UUID validation — reject malformed IDs early rather than letting them reach
-// the DB and throw on the ::uuid cast.
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function paramToId(value: string | string[] | undefined): string | null {
-  if (typeof value !== 'string' || !UUID_RE.test(value)) {
-    return null;
-  }
-  return value;
-}
-
 export default async function SessionComparePage({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }) {
   const { left: leftRaw, right: rightRaw } = await searchParams;
-  const leftId = paramToId(leftRaw);
-  const rightId = paramToId(rightRaw);
+  const leftId = uuidParam(leftRaw) ?? null;
+  const rightId = uuidParam(rightRaw) ?? null;
 
   // Until both sides are chosen, the page is its own picker. It used to render
   // an empty state telling the reader to hand-edit the query string, which —

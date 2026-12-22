@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -84,5 +84,28 @@ describe('login device flow error messages', () => {
     const { stderr } = await captureStderr(() => runLogin());
     expect(stderr).toContain('abc2Jrm-rf');
     expect(stderr).not.toContain('\x1b');
+  });
+});
+
+describe('login identity file', () => {
+  it('ends up owner-only even over an existing file with a wider mode', async () => {
+    const identity = join(tmpHome, 'identity.json');
+    writeFileSync(identity, '{"token":"old"}', { mode: 0o644 });
+    globalThis.fetch = (async (url: string) =>
+      Response.json(
+        url.endsWith('/start')
+          ? { device_code: 'd', user_code: 'U', verification_uri: 'http://x' }
+          : { github_login: 'dev', hook_token: 'fresh', status: 'authorized' },
+      )) as unknown as typeof fetch;
+    const sleep = spyOn(Bun, 'sleep').mockImplementation((async () => {}) as typeof Bun.sleep);
+    const write = spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      expect(await runLogin()).toBe(0);
+    } finally {
+      sleep.mockRestore();
+      write.mockRestore();
+    }
+    expect(JSON.parse(readFileSync(identity, 'utf8'))).toMatchObject({ token: 'fresh' });
+    expect(statSync(identity).mode & 0o777).toBe(0o600);
   });
 });

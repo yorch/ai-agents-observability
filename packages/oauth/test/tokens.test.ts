@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { approveAuthorizationRequest, startAuthorization } from '../src/authorize';
 import { redeemAuthorizationCode } from '../src/codes';
 import { OAuthError } from '../src/errors';
-import { listActiveFamilies, revokeAllUserTokens, revokeFamily } from '../src/revocation';
 import {
   ACCESS_REVOKED_REASON,
+  listActiveFamilies,
+  revokeAllUserTokens,
+  revokeFamily,
+} from '../src/revocation';
+import {
   exchangeAuthorizationCode,
   MAX_LIVE_FAMILIES_PER_USER_CLIENT,
   refreshTokens,
@@ -692,6 +696,18 @@ describe('revocation', () => {
     expect(w.db.rows('oAuthToken').every((r) => r.revokedAt)).toBe(true);
     expect(await listActiveFamilies(w.db.asDb(), USER_ID, w.clock.now)).toHaveLength(0);
     expect(w.db.audits('MCP_TOKEN_REVOKED')).toHaveLength(1);
+  });
+
+  it('a family that is refused everywhere is not listed as connected', async () => {
+    const w = await makeWorld();
+    await issueFirstTokens(w);
+    // One access token revoked on its own does not end the family.
+    const access = w.db.one('oAuthToken', (r) => r.kind === 'ACCESS');
+    Object.assign(access, { revokedAt: w.clock.now, revokedReason: 'access_revoked' });
+    expect(await listActiveFamilies(w.db.asDb(), USER_ID, w.clock.now)).toHaveLength(1);
+    // A family-level revocation that missed the live refresh row does.
+    access.revokedReason = 'refresh_reuse';
+    expect(await listActiveFamilies(w.db.asDb(), USER_ID, w.clock.now)).toHaveLength(0);
   });
 });
 

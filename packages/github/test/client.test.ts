@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createGitHubClient, normalizeGitHubHost } from '../src/client';
+import { createGitHubClient, normalizeGitHubHost, resolveApiBase } from '../src/client';
 import { getCurrentUser, getOrgTeams, getRepo, getTeamMembers } from '../src/helpers';
 
 // ── Mock fetch factory ────────────────────────────────────────────────────────
@@ -77,6 +77,14 @@ describe('createGitHubClient — base URL routing', () => {
     const [url] = fetch.mock.calls[0] as [string, unknown];
     expect(url).toMatch(/^https:\/\/github\.myco\.com\/api\/v3\//);
     delete process.env.GITHUB_HOST;
+  });
+});
+
+describe('resolveApiBase', () => {
+  it('ignores a trailing slash for github.com and GHES', () => {
+    expect(resolveApiBase('https://github.com')).toBe('https://api.github.com');
+    expect(resolveApiBase('https://github.com/')).toBe('https://api.github.com');
+    expect(resolveApiBase('https://ghe.local/')).toBe('https://ghe.local/api/v3');
   });
 });
 

@@ -1,5 +1,5 @@
 import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
-import { agentDisplayName } from '@ai-agents-observability/schemas';
+import { agentDisplayName, parseDayBound } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import {
   Badge,
@@ -21,6 +21,7 @@ import { searchSessions, searchTranscripts } from '@/lib/org-queries';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
+import { agentParam, textParam, uuidParam } from '@/lib/route-params';
 export const dynamic = 'force-dynamic';
 
 export default async function OrgSearchPage({
@@ -32,34 +33,22 @@ export default async function OrgSearchPage({
   const canView = canViewIndividuals(orgRole);
 
   const params = await searchParams;
-  const query = params.q?.trim() ?? '';
-  const userId = params.user ?? undefined;
-  const teamId = params.team ?? undefined;
-  const repoId = params.repo ?? undefined;
-  const model = params.model ?? undefined;
-  const toolName = params.tool ?? undefined;
-  const jiraKey = params.jira ?? undefined;
-  const shape = params.shape || undefined;
-  const agent = params.agent || undefined;
+  const query = textParam(params.q);
+  const userId = uuidParam(params.user);
+  const teamId = uuidParam(params.team);
+  const repoId = uuidParam(params.repo);
+  const model = textParam(params.model) || undefined;
+  const toolName = textParam(params.tool) || undefined;
+  const jiraKey = textParam(params.jira) || undefined;
+  const shape = textParam(params.shape) || undefined;
+  const agent = agentParam(params.agent);
   const bandRaw = params.band;
   const frictionBand =
     bandRaw === 'low' || bandRaw === 'medium' || bandRaw === 'high' ? bandRaw : undefined;
   const page = parsePageParam(params.page);
 
-  let dateFrom: Date | undefined;
-  let dateTo: Date | undefined;
-  if (params.from) {
-    const d = new Date(params.from);
-    if (!Number.isNaN(d.getTime())) {
-      dateFrom = d;
-    }
-  }
-  if (params.to) {
-    const d = new Date(params.to);
-    if (!Number.isNaN(d.getTime())) {
-      dateTo = d;
-    }
-  }
+  const dateFrom = parseDayBound(params.from, 'start');
+  const dateTo = parseDayBound(params.to, 'end');
 
   // Load filter options for dropdowns
   const { agentFacets, models, repos, shapeFacets, teams } = await getOrgSearchFacets();
@@ -104,8 +93,21 @@ export default async function OrgSearchPage({
     tool: 'Tool',
     user: 'User',
   };
+  // A value that was dropped as malformed must not show as applied.
+  const applied: Record<string, string | undefined> = {
+    ...params,
+    agent,
+    jira: jiraKey,
+    model,
+    q: query,
+    repo: repoId,
+    shape,
+    team: teamId,
+    tool: toolName,
+    user: userId,
+  };
   const chips = Object.entries(CHIP_LABELS)
-    .map(([key, label]) => ({ key, label, value: params[key]?.trim() ?? '' }))
+    .map(([key, label]) => ({ key, label, value: applied[key]?.trim() ?? '' }))
     .filter((f) => f.value !== '')
     .map(({ key, label, value }) => {
       let display = value;

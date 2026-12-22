@@ -1,3 +1,4 @@
+import { unstable_rethrow } from 'next/navigation';
 import { NextResponse } from 'next/server';
 
 import { logger } from './logger';
@@ -28,6 +29,11 @@ export function withRouteLogging<Args extends unknown[]>(
       try {
         const response = await handler(...args);
         response.headers.set('x-request-id', reqId);
+        // These bodies are per-user (reports, exports, transcripts) or credentials.
+        // A route that wants something else sets its own header.
+        if (!response.headers.has('cache-control')) {
+          response.headers.set('cache-control', 'private, no-store');
+        }
         // `duration` is time-to-response-construction, not time-to-fully-sent:
         // for a route that returns a streamed body (e.g. transcript proxying),
         // this resolves once the stream handle exists, well before the last
@@ -35,6 +41,9 @@ export function withRouteLogging<Args extends unknown[]>(
         logger.info({ duration: Date.now() - start, reqId, route, status: response.status }, 'res');
         return response;
       } catch (err) {
+        // `redirect()` and `notFound()` (the role helpers use both) signal by throwing;
+        // Next turns them into the 307 or 404 they stand for.
+        unstable_rethrow(err);
         logger.error({ err, reqId, route }, 'web.unhandled_error');
         const response = jsonError('Internal server error', 500);
         response.headers.set('x-request-id', reqId);

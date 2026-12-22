@@ -151,4 +151,35 @@ describe('the seed writes only what a producer writes', () => {
     expect(toolInserts.some((i) => i.columns.includes('parent_event_id'))).toBe(true);
     expect(toolInserts.every((i) => i.columns.includes('tool_category'))).toBe(true);
   });
+
+  it('writes the first half of a tool call with the full tool block', () => {
+    // Production writes a PreToolUse carrying the same tool block as its PostToolUse.
+    // While the seed had none, a query that counted rows instead of calls looked right
+    // in every screenshot and doubled every number against real telemetry.
+    const src = readFileSync(SEED, 'utf8');
+    const body = src.slice(src.indexOf('async function seedCompanionEvents('));
+    const columns = body.match(/const preColumns = `([^`]*)`/)?.[1] ?? '';
+    for (const col of ['tool_name', 'tool_category', 'mcp_server', 'skill_name', 'subagent_type']) {
+      expect(columns).toContain(col);
+    }
+    for (const col of ['tool_exit_status', 'tool_duration_ms', 'tool_output_bytes']) {
+      expect(columns).not.toContain(col);
+    }
+    expect(src).toMatch(/\n {2}await seedCompanionEvents\(\);/);
+    for (const type of ['PreToolUse', 'SessionEnd', 'SubagentStop', 'PreCompact']) {
+      expect(body).toContain(`'${type}'`);
+    }
+  });
+
+  it('never writes a tool row that names no tool', () => {
+    // No adapter sends one, and it inflated every count that did not check.
+    const bare = INSERTS.filter(
+      (i) =>
+        i.eventTypes.some((t) => t === 'PreToolUse' || t === 'PostToolUse') &&
+        !i.columns.includes('tool_name'),
+    );
+    expect(bare).toEqual([]);
+    // An interpolated type hides what the row is, so it cannot stand in for one.
+    expect(INSERTS.filter((i) => i.eventTypes.length === 0)).toEqual([]);
+  });
 });

@@ -210,7 +210,11 @@ export default async function AlertsAdminPage() {
             </div>
           </div>
         ))}
-        <ActionForm action={addChannel} className="flex flex-wrap items-end gap-2 pt-2">
+        <ActionForm
+          action={addChannel}
+          className="flex flex-wrap items-end gap-2 pt-2"
+          resetOnSuccess
+        >
           <Select size="sm" name="channelType" defaultValue="webhook" aria-label="Channel type">
             <option value="webhook">Webhook</option>
             <option value="slack_webhook">Slack webhook</option>

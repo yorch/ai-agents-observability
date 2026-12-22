@@ -1,27 +1,59 @@
+import { parseDayBound } from '@ai-agents-observability/schemas';
 import { type NextRequest, NextResponse } from 'next/server';
 import { withRouteLogging } from '@/lib/api-logging';
 import { currentUser } from '@/lib/auth';
-import { listSessions } from '@/lib/sessions-queries';
+import { logger } from '@/lib/logger';
+import { csvCell } from '@/lib/reporting';
+import { getRequestId } from '@/lib/request-context';
+import { agentParam, textParam } from '@/lib/route-params';
+import { iterateSessions, type SessionRow } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
 
-function toCSV(rows: Record<string, unknown>[]): string {
-  if (rows.length === 0) {
-    return '';
+const COLUMNS: Record<string, (s: SessionRow) => string | number> = {
+  cost_usd: (s) => s.costUsd,
+  duration_seconds: (s) => s.durationSeconds ?? '',
+  ended_at: (s) => s.endedAt?.toISOString() ?? '',
+  event_count: (s) => s.eventCount,
+  friction_score: (s) => s.frictionScore ?? '',
+  repo: (s) => s.repoName ?? '',
+  session_id: (s) => s.sessionId,
+  shape_label: (s) => s.shapeLabel ?? '',
+  started_at: (s) => s.startedAt.toISOString(),
+  status: (s) => s.status,
+};
+
+/** The CSV one batch of sessions at a time, so a long history is never held in memory. */
+async function* csvChunks(batches: AsyncIterable<SessionRow[]>): AsyncGenerator<string> {
+  yield `${Object.keys(COLUMNS).join(',')}\n`;
+  const cells = Object.values(COLUMNS);
+  for await (const sessions of batches) {
+    yield sessions.map((s) => `${cells.map((cell) => csvCell(cell(s))).join(',')}\n`).join('');
   }
-  const first = rows[0];
-  const headers = Object.keys(first as object);
-  const escapeCell = (v: unknown): string => {
-    const s = v == null ? '' : String(v);
-    return s.includes(',') || s.includes('"') || s.includes('\n')
-      ? `"${s.replace(/"/g, '""')}"`
-      : s;
-  };
-  const lines = [
-    headers.join(','),
-    ...rows.map((r) => headers.map((h) => escapeCell(r[h])).join(',')),
-  ];
-  return lines.join('\n');
+}
+
+function toStream(chunks: AsyncGenerator<string>, reqId: string): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    async cancel() {
+      await chunks.return(undefined);
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await chunks.next();
+        if (done) {
+          controller.close();
+        } else {
+          controller.enqueue(encoder.encode(value));
+        }
+      } catch (err) {
+        // The 200 is already sent. Breaking the connection is what tells the browser that the
+        // file is incomplete.
+        logger.error({ err, reqId }, 'me.export.stream_failed');
+        controller.error(err);
+      }
+    },
+  });
 }
 
 export const GET = withRouteLogging('me.export', async (req: NextRequest) => {
@@ -32,62 +64,31 @@ export const GET = withRouteLogging('me.export', async (req: NextRequest) => {
 
   const sp = req.nextUrl.searchParams;
 
-  const parseDate = (s: string | null): Date | undefined => {
-    if (!s) {
-      return undefined;
-    }
-    const d = new Date(s);
-    return Number.isNaN(d.getTime()) ? undefined : d;
-  };
+  const text = (key: string) => textParam(sp.get(key) ?? undefined);
 
-  const repo = sp.get('repo') ?? undefined;
-  const status = sp.get('status') ?? undefined;
-  const shape = sp.get('shape') ?? undefined;
-  const agent = sp.get('agent') ?? undefined;
-  const dateFrom = parseDate(sp.get('from'));
-  const dateTo = parseDate(sp.get('to'));
+  const repo = text('repo');
+  const status = text('status');
+  const shape = text('shape');
+  const agent = agentParam(sp.get('agent'));
+  const dateFrom = parseDayBound(sp.get('from'), 'start');
+  const dateTo = parseDayBound(sp.get('to'), 'end');
   const bandRaw = sp.get('band');
   const frictionBand =
     bandRaw === 'low' || bandRaw === 'medium' || bandRaw === 'high' ? bandRaw : undefined;
-  const mode = sp.get('mode') ?? undefined;
+  const mode = text('mode');
 
-  // listSessions returns up to PAGE_SIZE (50) per page — iterate all pages for export
-  const allSessions = [];
-  let page = 1;
-  while (true) {
-    const { sessions, total } = await listSessions(user.id, {
-      ...(repo ? { repo } : {}),
-      ...(status ? { status } : {}),
-      ...(dateFrom ? { dateFrom } : {}),
-      ...(dateTo ? { dateTo } : {}),
-      ...(shape ? { shapeLabels: [shape] } : {}),
-      ...(agent ? { agentTypes: [agent] } : {}),
-      ...(frictionBand ? { frictionBand } : {}),
-      ...(mode ? { mode } : {}),
-      page,
-    });
-    allSessions.push(...sessions);
-    if (allSessions.length >= total || sessions.length === 0) {
-      break;
-    }
-    page++;
-  }
+  const batches = iterateSessions(user.id, {
+    ...(repo ? { repo } : {}),
+    ...(status ? { status } : {}),
+    ...(dateFrom ? { dateFrom } : {}),
+    ...(dateTo ? { dateTo } : {}),
+    ...(shape ? { shapeLabels: [shape] } : {}),
+    ...(agent ? { agentTypes: [agent] } : {}),
+    ...(frictionBand ? { frictionBand } : {}),
+    ...(mode ? { mode } : {}),
+  });
 
-  const rows = allSessions.map((s) => ({
-    cost_usd: s.costUsd,
-    duration_seconds: s.durationSeconds ?? '',
-    ended_at: s.endedAt?.toISOString() ?? '',
-    event_count: s.eventCount,
-    friction_score: s.frictionScore ?? '',
-    repo: s.repoName ?? '',
-    session_id: s.sessionId,
-    shape_label: s.shapeLabel ?? '',
-    started_at: s.startedAt.toISOString(),
-    status: s.status,
-  }));
-
-  const csv = toCSV(rows);
-  return new NextResponse(csv, {
+  return new NextResponse(toStream(csvChunks(batches), getRequestId()), {
     headers: {
       'Content-Disposition': 'attachment; filename="sessions.csv"',
       'Content-Type': 'text/csv; charset=utf-8',

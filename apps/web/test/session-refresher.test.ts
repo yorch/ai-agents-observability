@@ -31,7 +31,9 @@ describe('refreshSession', () => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
-    vi.stubGlobal('window', { location: { href: '' } });
+    vi.stubGlobal('window', {
+      location: { href: '', pathname: '/team/acme~core', search: '?tab=a&b=1' },
+    });
   });
 
   afterEach(() => {
@@ -42,6 +44,7 @@ describe('refreshSession', () => {
     await refreshSession();
     expect(fetchMock).toHaveBeenCalledWith(REFRESH_PATH, {
       credentials: 'same-origin',
+      keepalive: true,
       method: 'POST',
     });
   });
@@ -59,22 +62,33 @@ describe('refreshSession', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(await pending).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(window.location.href).toBe('/login');
+    expect(window.location.href).toBe('/login?next=%2Fteam%2Facme~core%3Ftab%3Da%26b%3D1');
     vi.useRealTimers();
   });
 
   // Regression: refresh tokens are single-use, so two concurrent refreshes
-  // leave the loser holding a spent token and receiving a 401 — even though the
+  // leave the loser holding a spent token and receiving a 409 — even though the
   // winner just installed fresh cookies and the session is perfectly alive.
-  // Treating that first 401 as fatal logged people out with two tabs open.
+  // Treating that as fatal logged people out with two tabs open.
   it('does not log out when a concurrent refresh won the rotation race', async () => {
     vi.useFakeTimers();
     fetchMock
-      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('Already rotated', { status: 409 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const pending = refreshSession();
     await vi.advanceTimersByTimeAsync(1000);
     expect(await pending).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(window.location.href).toBe('');
+    vi.useRealTimers();
+  });
+
+  it('does not log out when the race is lost twice', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(new Response('Already rotated', { status: 409 }));
+    const pending = refreshSession();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(window.location.href).toBe('');
     vi.useRealTimers();

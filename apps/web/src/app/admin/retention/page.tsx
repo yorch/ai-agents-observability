@@ -1,32 +1,29 @@
 import { listTeamRetention } from '@ai-agents-observability/queries/page-queries/admin';
 import { ActionForm, Button, Cell, Input, PageHeader, Row, Table } from '@/components/ui';
+import { getConfig } from '@/lib/config';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { setTeamRetention } from './actions';
 
 export const dynamic = 'force-dynamic';
 
-// The web app doesn't own the sweep config, but it knows the documented defaults
-// so it can show the *effective* retention to the admin. Keep in sync with
-// apps/ingest/src/config.ts.
-const GLOBAL_DEFAULT_DAYS = Number(process.env.TRANSCRIPT_RETENTION_DAYS ?? '365');
-const ORG_MAX_DAYS = Number(process.env.ORG_MAX_RETENTION_DAYS ?? '730');
-
-function effectiveDays(override: number | null): number {
-  return Math.min(override ?? GLOBAL_DEFAULT_DAYS, ORG_MAX_DAYS);
-}
-
 export default async function RetentionAdminPage() {
   await requireOrgAdmin();
 
+  const { orgMaxRetentionDays: maxDays, transcriptRetentionDays: defaultDays } = getConfig();
   const teams = await listTeamRetention();
+  // As in the sweep: 0 means retention is off, and only when no team override applies.
+  const effective = (override: number | null) => {
+    const days = override || defaultDays;
+    return days === 0 ? 'Kept' : `${Math.min(days, maxDays)}d`;
+  };
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Admin"
         title="Transcript retention"
-        description={`Per-team transcript retention overrides. Blank = global default (${GLOBAL_DEFAULT_DAYS} days). Overrides are clamped to the org maximum (${ORG_MAX_DAYS} days). Changes are audited.`}
+        description={`Per-team transcript retention overrides. Blank = global default (${defaultDays === 0 ? 'transcripts are kept' : `${defaultDays} days`}). Overrides are clamped to the org maximum (${maxDays} days). Changes are audited.`}
       />
 
       {teams.length === 0 && <p className="text-sm text-text-3">No teams synced yet.</p>}
@@ -55,9 +52,9 @@ export default async function RetentionAdminPage() {
                   type="number"
                   name="retentionDays"
                   min={1}
-                  max={ORG_MAX_DAYS}
+                  max={maxDays}
                   defaultValue={team.retentionDays ?? ''}
-                  placeholder={`${GLOBAL_DEFAULT_DAYS}`}
+                  placeholder={`${defaultDays}`}
                   aria-label={`Retention override for ${team.name}`}
                   className="w-24 text-right"
                 />
@@ -67,7 +64,7 @@ export default async function RetentionAdminPage() {
               </ActionForm>
             </Cell>
             <Cell num className="text-text-2">
-              {effectiveDays(team.retentionDays)}d
+              {effective(team.retentionDays)}
               {team.retentionDays === null && <span className="ml-1 text-text-3">(default)</span>}
             </Cell>
             <Cell></Cell>

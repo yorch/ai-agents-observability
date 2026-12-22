@@ -8,16 +8,25 @@ import { readScores } from '../scores';
 // Page reads for `/me/*`, extracted verbatim from the `page.tsx` files that used
 // to inline them. Same queries, same filters, same ordering.
 
-/** Unexpired, approved, unrevoked grants on one session (the owner's share list). */
-export function listActiveSessionShares(
-  sessionId: string,
-): Promise<
-  { expiresAt: Date | null; grantee: { email: string | null }; granteeUserId: string; id: string }[]
+/**
+ * Unexpired, approved, unrevoked grants on one session (the owner's share list). `grantedByUserId`
+ * is the owner for a share they made, and an admin for an investigation grant, which the owner
+ * sees but cannot revoke.
+ */
+export function listActiveSessionShares(sessionId: string): Promise<
+  {
+    expiresAt: Date | null;
+    grantedByUserId: string | null;
+    grantee: { email: string | null; githubLogin: string | null };
+    granteeUserId: string;
+    id: string;
+  }[]
 > {
   return getPrisma().accessGrant.findMany({
     select: {
       expiresAt: true,
-      grantee: { select: { email: true } },
+      grantedByUserId: true,
+      grantee: { select: { email: true, githubLogin: true } },
       granteeUserId: true,
       id: true,
     },

@@ -56,9 +56,12 @@ Commands:
   pause         Pause telemetry collection (writes a marker file)
   resume        Resume telemetry collection (removes the marker)
   purge-local   Remove all local data (queue, logs, identity) — use --yes to confirm
-  import        Import historical Claude Code, Codex, OpenCode, Pi, or OMP sessions
+  import        Import historical sessions of an agent
+                agents: claude-code, codex, opencode, pi, omp
+                flags: --agent <name> (default claude-code), --since <YYYY-MM-DD>,
+                       --session <id>, --no-transcripts, --include-live, --dry-run
   install       Wire hooks into detected agents and, in resident mode, write launchd/systemd service files
-                flags: --no-start (don't load/enable), --force (allow uncompiled),
+                flags: --start (load/enable the services, default), --no-start, --force (allow uncompiled),
                        --yes (wire all detected agents without prompting),
                        --agent <name> (wire only this agent, repeatable),
                        --no-auto (skip auto-wiring, print snippets only),
@@ -68,8 +71,9 @@ Commands:
   uninstall     Remove aiot hook config and any service files (does not remove local data)
 
   hook <kind>   Run a hook entrypoint (reads JSON from stdin)
-                kinds: session-start, session-end, pre-tool-use, post-tool-use, stop,
-                       user-prompt-submit, pre-compact, subagent-stop, notification
+                kinds: session-start, session-end, pre-tool-use, post-tool-use,
+                       post-tool-use-failure, stop, user-prompt-submit, pre-compact,
+                       subagent-stop, notification
   drain         One delivery pass (events, then transcripts), then exit. Spawned by hooks in
                 on-demand mode; --wait runs it in the foreground and exits non-zero if data remains
   flusher       Drain the SQLite queue and POST batches to /v1/events (long-running; resident mode)
@@ -141,7 +145,7 @@ Prints:
 - Logged-in user (from `identity.json`) or "not logged in"
 - Whether telemetry is paused
 - Install mode (`resident` or `on-demand`)
-- Live queue depth (pending events)
+- Live queue depth (pending events), or `UNREADABLE` when `queue.db` is damaged
 - Last successful flush timestamp (resident mode)
 - Last error message (if any)
 - Whether the flusher and shipper services are running (resident mode, macOS/Linux)
@@ -151,6 +155,11 @@ the heartbeat warning is not shown. Instead `status` reports what tells you
 whether data is actually getting out: the **age of the oldest queued row** (a
 stuck queue shows up as a growing number), transcripts still pending, the time of
 the **last clean drain**, and the **current lease holder** (pid, role, age).
+
+A damaged `queue.db` is never deleted: the next hook or delivery pass renames it (and its
+`-wal`/`-shm`) to `queue.db.corrupt-<timestamp>` and starts a fresh queue in the same
+install mode. `status` keeps naming the file until you remove it; its events were not
+delivered, so keep it if you want to try `sqlite3 <file> .recover`.
 
 ### `pause`
 
@@ -165,7 +174,7 @@ Deletes the `~/.aiot/paused` marker. Telemetry collection resumes on the next ho
 Removes all local telemetry data. Requires `--yes` to confirm.
 
 Removed paths:
-- `~/.aiot/queue.db` (pending events)
+- `~/.aiot/queue.db` (pending events), and any `queue.db.corrupt-*` moved aside
 - `~/.aiot/ship-queue/` (pending transcript markers)
 - `~/.aiot/collated/` (staged transcript collations — **unredacted**; redaction runs during upload, so a collation left behind by a killed shipper is plaintext history)
 - `~/.aiot/agent-state/` (per-agent working state: Codex rollout cursors, Gemini token accumulators, Claude Code transcript cursors)
@@ -192,15 +201,23 @@ and wires aiot hooks into each one. For each detected agent:
 
 - **Claude Code**: merges hook entries into `~/.claude/settings.json`
 - **Gemini CLI**: merges hook entries into `~/.gemini/settings.json`
-- **Codex CLI**: writes `~/.codex/hooks.json` (hooks path) or `~/.codex/aiot-notify.sh` + patches `config.toml` (notify path)
+- **Codex CLI**: writes `~/.codex/aiot-notify.sh` and a top-level `notify` line in `config.toml` (creating the
+  file if needed), or, with `[features] hooks = true` in `config.toml`, merges into `~/.codex/hooks.json`.
+  Codex skips new or changed hooks until you trust them: open Codex and run `/hooks`. If `config.toml`
+  already has your own `notify`, install changes nothing for Codex and prints the ways to capture anyway
 - **Copilot CLI**: writes `~/.copilot/hooks/aiot.json`
-- **Pi**: writes `~/.pi/agent/extensions/telemetry.ts`
-- **OMP**: writes `~/.omp/agent/hooks/telemetry.ts`
-- **opencode**: writes `~/.config/opencode/plugin/telemetry.ts`
+- **Pi**: writes `~/.pi/agent/extensions/aiot-telemetry.ts`
+- **OMP**: writes `~/.omp/agent/extensions/aiot-telemetry.ts`
+- **opencode**: writes `~/.config/opencode/plugin/aiot-telemetry.ts`
 
-For shared config files (`settings.json`, `hooks.json`), aiot creates a
+The plugin files of the last three start with a "Managed by aiot" line, and only a file aiot
+wrote is ever overwritten or deleted. (Earlier versions used the name `telemetry.ts`; install
+and uninstall remove that module, and restore the file it had replaced, if any.)
+
+For shared config files (`settings.json`, `hooks.json`, `config.toml`), aiot creates a
 `.aiot-backup` copy before the first modification and preserves all
-user-defined hooks. Repeated installs are idempotent — aiot strips its own
+user-defined hooks. A `hooks` entry that is not of the documented shape makes install
+refuse that agent rather than replace it. Repeated installs are idempotent — aiot strips its own
 previous entries before appending the current ones, so no duplicates
 accumulate. A config file that is a symlink (a dotfile manager) is updated
 through the link: the link stays, its target changes, and the target keeps its
@@ -265,9 +282,11 @@ What this costs, stated plainly:
   retry times) until the next hook starts a drainer. Rows older than 7 days are
   dropped, as in resident mode, and only while a usable token is present, so being
   logged out never turns into data loss. Connection errors (refused, DNS,
-  unreachable) never count toward a row's 10-attempt cap, and a timeout counts
-  only when ingest's `/health` answers, i.e. when the batch, not the network, is
-  the likely culprit.
+  unreachable), a 502/503/504 from a proxy, and an answer that is not from ingest
+  (a login redirect, a captive portal) never count toward a row's 10-attempt cap;
+  a timeout or a 500 counts only when ingest's `/health` answers, i.e. when the
+  batch, not the network, is the likely culprit. The reason shows as
+  `last error` in `aiot status`.
 - **Late-delivered events can miss PR linking.** Enrichment (branch, PR number,
   CI/review state) is resolved on the first delivery attempt and then stored with
   the row, so a retry reuses it rather than re-resolving — but an event first
@@ -378,8 +397,23 @@ exits **1** instead of 0.
 ### `import`
 
 Imports historical sessions from the selected agent's local data store, synthesizes
-content-free telemetry events, and uploads client-redacted transcripts. Event IDs are
-deterministic and the server also deduplicates them, so imports are safe to re-run.
+content-free telemetry events, and uploads client-redacted transcripts. Imported event
+IDs are deterministic and the server drops repeats, so re-running an import is safe.
+
+Live events mostly have random IDs, so a session that was **also captured live** needs
+care. The hook leaves a note per session under `~/.aiot/agent-state/live-sessions/`, and
+import leaves out what the hooks already sent (Codex: the whole session). It cannot
+recognise a session captured by a version without those notes, on another machine, or
+before `purge-local`; importing one counts it twice, so limit such an import with
+`--since` or `--session`. `--include-live` turns the check off.
+
+The note says the events were queued, not that they arrived. If the queue was lost
+before delivery (a damaged `queue.db`, or rows pruned after 7 days), import still skips
+those sessions; bring one back with `--session <id> --include-live`, which counts again
+whatever part of it had already been delivered.
+
+For Claude Code, a session's subagents are imported with it: their usage and tool calls,
+not their transcripts.
 
 ```bash
 # Claude Code is the default
@@ -419,7 +453,7 @@ Requires authentication (`aiot login`) unless `--dry-run` is passed.
 
 Low-level entrypoint invoked directly by the coding agent. Reads a JSON payload from stdin, converts it to an event, and appends it to the local SQLite queue. Should not be invoked manually.
 
-Hook kinds (Claude Code): `session-start`, `session-end`, `pre-tool-use`, `post-tool-use`, `stop`, `user-prompt-submit`, `pre-compact`, `subagent-stop`, `notification`.
+Hook kinds (Claude Code): `session-start`, `session-end`, `pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `stop`, `user-prompt-submit`, `pre-compact`, `subagent-stop`, `notification`.
 
 Hook entrypoints always exit 0 to avoid disrupting the agent — errors go to the log file only. This matters most for GitHub Copilot CLI, whose `preToolUse` hooks are fail-closed: a non-zero exit there denies the tool call.
 
@@ -433,11 +467,11 @@ Pass `--agent <name>` to `install` (and to `hook <kind>`, which the generated sn
 | `codex` | OpenAI Codex CLI | `~/.codex/hooks.json` when `[features] hooks = true`, else the `notify` wrapper | yes |
 | `gemini-cli` | Gemini CLI | `~/.gemini/settings.json` hooks | yes |
 | `copilot` | GitHub Copilot CLI | `~/.copilot/hooks/*.json` | no (none exposed) |
-| `pi` | Pi | `~/.pi/agent/extensions/telemetry.ts` | yes |
-| `omp` | omp (oh-my-pi) | `~/.omp/agent/hooks/telemetry.ts` | yes |
-| `opencode` | opencode | `~/.config/opencode/plugin/telemetry.ts` | yes (collated from its per-message storage) |
+| `pi` | Pi | `~/.pi/agent/extensions/aiot-telemetry.ts` | yes |
+| `omp` | omp (oh-my-pi) | `~/.omp/agent/extensions/aiot-telemetry.ts` | yes |
+| `opencode` | opencode | `~/.config/opencode/plugin/aiot-telemetry.ts` | yes (collated from its per-message storage) |
 
-Codex's lifecycle hooks are experimental and off by default; `install --agent codex` detects whether they are enabled and prints the matching snippet either way.
+Current Codex versions run lifecycle hooks by default but skip any you have not trusted in `/hooks`, so `install --agent codex` uses them only when `config.toml` says `[features] hooks = true`, and wires `notify` otherwise.
 
 If you already run the third-party `omp-hooks` plugin, omp can also be wired through Claude Code-style `settings.json` command hooks instead of the native module.
 

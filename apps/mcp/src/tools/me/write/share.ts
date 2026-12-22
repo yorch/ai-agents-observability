@@ -24,13 +24,20 @@ async function liveShareIds(ctx: ToolCtx, sessionId: string): Promise<string[]> 
 export const shareSessionTool = defineTool(
   meShareSession,
   async (ctx, input) => {
-    const res = unwrapAction(
-      await shareSession(ctx.actionCtx(), {
-        days: input.days,
-        email: input.recipient_email,
-        sessionId: input.session_id,
-      }),
-    );
+    const outcome = await shareSession(ctx.actionCtx(), {
+      days: input.days,
+      email: input.recipient_email,
+      sessionId: input.session_id,
+    });
+    // The session was just checked by the before-image, so what is missing is the recipient.
+    // The web form says the same at the same point (on submit); the address is not echoed.
+    if (!outcome.ok && outcome.code === 'not_found') {
+      throw new McpToolError(
+        'not_found',
+        'No active account uses that email address. The recipient must sign in here once before you can share with them.',
+      );
+    }
+    const res = unwrapAction(outcome);
     const grant = await ctx.db.accessGrant.findFirst({
       select: { expiresAt: true },
       where: { id: res.grantId },
@@ -49,11 +56,21 @@ export const shareSessionTool = defineTool(
     },
     async preview(ctx, input) {
       await ownSession(ctx, input.session_id);
+      const recipient = input.recipient_email.trim().toLowerCase();
+      // Refused before a web approval is spent on it. Only the caller's own address is
+      // compared: whether any OTHER address has an account is not revealed by a preview.
+      const self = await ctx.db.user.findUnique({
+        select: { email: true },
+        where: { id: ctx.principal.userId },
+      });
+      if (self?.email?.trim().toLowerCase() === recipient) {
+        throw new McpToolError('forbidden', 'You cannot share a session with yourself.');
+      }
       return {
         beforeHash: await hashBeforeImage({ live: await liveShareIds(ctx, input.session_id) }),
         diff: [
           {
-            after: ut(input.recipient_email.trim().toLowerCase()),
+            after: ut(recipient),
             before: null,
             field: 'recipient',
           },
@@ -75,13 +92,25 @@ type RevokeInput = {
 
 async function resolveShare(ctx: ToolCtx, input: RevokeInput) {
   await ownSession(ctx, input.session_id);
+  // By person, only shares the owner made are candidates. By id, access an admin approved is
+  // found too, so the caller is told why it is not theirs to end.
   const grant = await ctx.db.accessGrant.findFirst({
-    select: { expiresAt: true, id: true, revokedAt: true },
+    select: {
+      expiresAt: true,
+      grantedByUserId: true,
+      granteeUserId: true,
+      id: true,
+      revokedAt: true,
+    },
     where:
       input.grant_id !== undefined
-        ? { id: requireUuid(input.grant_id, 'grant_id'), targetSessionId: input.session_id }
+        ? {
+            id: requireUuid(input.grant_id, 'grant_id'),
+            targetSessionId: input.session_id,
+          }
         : {
             grantedAt: { not: null },
+            grantedByUserId: ctx.principal.userId,
             granteeUserId: requireUuid(input.grantee_user_id ?? '', 'grantee_user_id'),
             revokedAt: null,
             targetSessionId: input.session_id,
@@ -118,9 +147,26 @@ export const revokeShareTool = defineTool(
       if (grant.revokedAt) {
         throw new McpToolError('conflict', 'That share was already revoked.');
       }
+      // The owner ends shares they made. Access an admin approved is not theirs to end.
+      if (grant.grantedByUserId !== ctx.principal.userId) {
+        throw new McpToolError(
+          'forbidden',
+          'An admin approved this access. You can see it, but only an admin can end it.',
+        );
+      }
+      const who = await ctx.db.user.findUnique({
+        select: { displayName: true, email: true, githubLogin: true },
+        where: { id: grant.granteeUserId },
+      });
+      const recipient = ut(
+        who?.email ?? who?.githubLogin ?? who?.displayName ?? grant.granteeUserId,
+      );
       return {
         beforeHash: await revokeImage(grant),
-        diff: [{ after: true, before: false, field: 'revoked' }],
+        diff: [
+          { after: null, before: recipient, field: 'recipient' },
+          { after: true, before: false, field: 'revoked' },
+        ],
         targets: [input.session_id, grant.id],
         will_change: 'Revoke this share. The recipient loses access to the session immediately.',
       };

@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { AuditAction, Prisma } from '@ai-agents-observability/db';
+import { conversationText } from '@ai-agents-observability/queries/transcript-parser';
 import {
   buildJudgeUserMessage,
   excerptTranscript,
@@ -16,9 +17,9 @@ import type { Logger } from 'pino';
 
 import type { JudgeModelClient } from '../lib/judge-client';
 import { putJudgeRationale } from '../lib/judge-rationales';
+import { readTranscript } from '../lib/read-transcript';
 import type { SseRequest } from '../lib/s3';
 import { scoreUpserts } from '../lib/scores';
-import { downloadAndParseTranscript, extractTextContent } from './index-transcripts';
 import { type JobRawDb, withJobRun } from './job-run';
 
 /**
@@ -267,20 +268,18 @@ export async function judgeOneSession(
     return false;
   }
 
-  const parsedMessages = await downloadAndParseTranscript(
-    s3,
-    bucket,
-    candidate.transcript_s3_key,
-    logger,
-  );
-  if (parsedMessages === null) {
+  const lines = await readTranscript(s3, bucket, candidate.transcript_s3_key, logger);
+  if (lines === null) {
     return false;
   }
 
-  const messages: JudgeTranscriptMessage[] = parsedMessages.map((m) => ({
-    role: typeof m.role === 'string' ? m.role : 'unknown',
-    text: extractTextContent(m.content),
-  }));
+  const messages: JudgeTranscriptMessage[] = [];
+  for (const line of lines) {
+    const said = conversationText(line);
+    if (said) {
+      messages.push(said);
+    }
+  }
   const excerpt = excerptTranscript(messages);
   if (excerpt.trim().length === 0) {
     logger?.info(

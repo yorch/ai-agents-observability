@@ -12,6 +12,7 @@ import { runStatus } from './commands/status';
 import { runUninstall } from './commands/uninstall';
 import { runFlusher } from './flusher';
 import { runHook } from './hook-entry';
+import { IMPORT_AGENTS } from './lib/import-source';
 import { log } from './lib/log';
 import { runShipper } from './shipper';
 
@@ -43,9 +44,12 @@ Commands:
   pause         Pause telemetry collection (writes a marker file)
   resume        Resume telemetry collection (removes the marker)
   purge-local   Remove all local data (queue, logs, identity) — use --yes to confirm
-  import        Import historical Claude Code, Codex, OpenCode, Pi, or OMP sessions
+  import        Import historical sessions of an agent
+                agents: ${IMPORT_AGENTS.join(', ')}
+                flags: --agent <name> (default claude-code), --since <YYYY-MM-DD>,
+                       --session <id>, --no-transcripts, --include-live, --dry-run
   install       Wire hooks into detected agents and, in resident mode, write launchd/systemd service files
-                flags: --no-start (don't load/enable), --force (allow uncompiled),
+                flags: --start (load/enable the services, default), --no-start, --force (allow uncompiled),
                        --yes (wire all detected agents without prompting),
                        --agent <name> (wire only this agent, repeatable),
                        --no-auto (skip auto-wiring, print snippets only),
@@ -55,8 +59,9 @@ Commands:
   uninstall     Remove aiot hook config and any service files (does not remove local data)
 
   hook <kind>   Run a hook entrypoint (reads JSON from stdin)
-                kinds: session-start, session-end, pre-tool-use, post-tool-use, stop,
-                       user-prompt-submit, pre-compact, subagent-stop, notification
+                kinds: session-start, session-end, pre-tool-use, post-tool-use,
+                       post-tool-use-failure, stop, user-prompt-submit, pre-compact,
+                       subagent-stop, notification
   drain         One delivery pass (events, then transcripts), then exit. Spawned by hooks in
                 on-demand mode; --wait runs it in the foreground and exits non-zero if data remains
   flusher       Drain the SQLite queue and POST batches to /v1/events (long-running; resident mode)
@@ -84,7 +89,8 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if (!cmd || args.includes('--help') || args.includes('-h')) {
+  // `import` prints its own, fuller help.
+  if (!cmd || (cmd !== 'import' && (args.includes('--help') || args.includes('-h')))) {
     process.stdout.write(`${HELP}\n`);
     return 0;
   }
@@ -165,7 +171,16 @@ async function main(): Promise<number> {
   return 1;
 }
 
-// Exit 1 on unexpected crashes so launchd/systemd supervisors restart the
-// process. Hook invocations always return 0 explicitly inside main().
-const exitCode = await main().catch(() => 1);
+// Exit 1 on unexpected crashes, saying why, so launchd/systemd supervisors restart the
+// process. A hook exits 0 and stays silent even then: it runs inside the agent.
+const exitCode = await main().catch((err: unknown) => {
+  const command = process.argv.slice(2).find((a) => !a.startsWith('-')) ?? null;
+  const message = err instanceof Error ? err.message : String(err);
+  log('error', 'cli.crashed', { command, message });
+  if (command === 'hook') {
+    return 0;
+  }
+  process.stderr.write(`aiot ${command ?? ''}: ${message}\n`);
+  return 1;
+});
 process.exit(exitCode);

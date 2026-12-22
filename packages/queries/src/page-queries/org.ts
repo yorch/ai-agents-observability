@@ -21,6 +21,19 @@ export function listTeamsWithMemberCounts(): Promise<
   });
 }
 
+/** The teams `userId` is an active member of, with their role in each. */
+export function listActiveTeamMemberships(userId: string): Promise<
+  Prisma.TeamMemberGetPayload<{
+    select: { roleInTeam: true; team: { select: { githubSlug: true; name: true } } };
+  }>[]
+> {
+  return getPrisma().teamMember.findMany({
+    select: { roleInTeam: true, team: { select: { githubSlug: true, name: true } } },
+    take: 100,
+    where: { leftAt: null, userId },
+  });
+}
+
 /** Privileged-access counters for the governance report. */
 export async function getGovernanceAccessCounts(since: Date, now: Date) {
   const db = getPrisma();

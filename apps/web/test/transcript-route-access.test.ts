@@ -33,7 +33,11 @@ const mocks = vi.hoisted(() => ({
   streamTranscript: vi.fn(),
 }));
 
-vi.mock('next/navigation', () => ({ notFound: vi.fn(), redirect: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  notFound: vi.fn(),
+  redirect: vi.fn(),
+  unstable_rethrow: vi.fn(),
+}));
 vi.mock('@/lib/auth', () => ({
   currentUser: mocks.currentUser,
   redirectToLogin: vi.fn(),
@@ -80,7 +84,10 @@ import type { NextRequest } from 'next/server';
 
 import { GET as orgGet } from '../src/app/api/org/transcripts/[id]/route';
 import { GET as teamTranscriptGet } from '../src/app/api/team/[slug]/member/[login]/transcripts/[id]/route';
-import { GET as teamStreamGet } from '../src/app/api/team/[slug]/sessions/stream/route';
+import {
+  __clearViewingAudits,
+  GET as teamStreamGet,
+} from '../src/app/api/team/[slug]/sessions/stream/route';
 import { GET as legacyOrgGet } from './fixtures/legacy-org-transcript-route';
 import { GET as legacyStreamGet } from './fixtures/legacy-team-stream-route';
 import { GET as legacyTeamGet } from './fixtures/legacy-team-transcript-route';
@@ -119,6 +126,7 @@ function membershipRow(m: MembershipT) {
 
 function resetMocks() {
   vi.clearAllMocks();
+  __clearViewingAudits();
   mocks.auditCalls.length = 0;
   mocks.auditOk = true;
   mocks.s3Keys.length = 0;
@@ -192,9 +200,13 @@ function arrangeTeam(s: TeamState) {
 
 async function runTeam(get: typeof teamTranscriptGet, s: TeamState): Promise<Outcome> {
   arrangeTeam(s);
-  const url = `http://x/api/team/${SLUG}/member/bob/transcripts/s1`;
+  const url = `http://x/api/team/${SLUG}/member/bob/transcripts/00000000-0000-4000-8000-000000000001`;
   const res = await get({ nextUrl: new URL(url), url } as unknown as NextRequest, {
-    params: Promise.resolve({ id: 's1', login: 'bob', slug: SLUG }),
+    params: Promise.resolve({
+      id: '00000000-0000-4000-8000-000000000001',
+      login: 'bob',
+      slug: SLUG,
+    }),
   });
   return capture(res);
 }
@@ -265,7 +277,7 @@ describe('GET /api/team/[slug]/member/[login]/transcripts/[id]', () => {
           {
             action: 'VIEW_TRANSCRIPT',
             actorUserId: ACTOR,
-            targetSessionId: 's1',
+            targetSessionId: '00000000-0000-4000-8000-000000000001',
             targetUserId: OWNER,
           },
         ]);
@@ -365,18 +377,26 @@ function arrangeOrg(s: OrgState) {
   // hasActiveGrant filters active/approved/unrevoked/unexpired in the query; an
   // inactive grant is therefore an empty result, exactly like no grant.
   mocks.db.accessGrant.findMany.mockResolvedValue(
-    s.grant ? [{ scope: 'SINGLE_SESSION', targetSessionId: 's2', targetUserId: null }] : [],
+    s.grant
+      ? [
+          {
+            scope: 'SINGLE_SESSION',
+            targetSessionId: '00000000-0000-4000-8000-000000000002',
+            targetUserId: null,
+          },
+        ]
+      : [],
   );
 }
 
 async function runOrg(get: typeof orgGet, s: OrgState): Promise<Outcome> {
   arrangeOrg(s);
-  const url = new URL('http://x/api/org/transcripts/s2');
+  const url = new URL('http://x/api/org/transcripts/00000000-0000-4000-8000-000000000002');
   if (s.justification !== null) {
     url.searchParams.set('justification', s.justification);
   }
   const res = await get({ nextUrl: url, url: url.href } as unknown as NextRequest, {
-    params: Promise.resolve({ id: 's2' }),
+    params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000002' }),
   });
   return capture(res);
 }
@@ -423,7 +443,7 @@ describe('GET /api/org/transcripts/[id]', () => {
         const session = await decideOrgSessionAccess(
           mocks.db as never,
           { orgRole: s.orgRole as never, userId: ACTOR },
-          { ownerUserId: OWNER, sessionId: 's2' },
+          { ownerUserId: OWNER, sessionId: '00000000-0000-4000-8000-000000000002' },
         );
         // 403 <=> the shared session decision refuses.
         expect(legacy.status === 403, label).toBe(!session.ok);
@@ -433,7 +453,7 @@ describe('GET /api/org/transcripts/[id]', () => {
             ownerSharesTranscriptsWithOrg: s.shares,
             ownerUserId: OWNER,
             rawJustification: s.justification,
-            sessionId: 's2',
+            sessionId: '00000000-0000-4000-8000-000000000002',
           });
           const gated = !content.ok;
           // 404 from the content rule alone (key present) <=> justification_required.
@@ -472,7 +492,7 @@ describe('GET /api/org/transcripts/[id]', () => {
         action: 'VIEW_TRANSCRIPT',
         actorUserId: ACTOR,
         justification: 'incident review 1234',
-        targetSessionId: 's2',
+        targetSessionId: '00000000-0000-4000-8000-000000000002',
         targetUserId: OWNER,
       },
     ]);
@@ -577,18 +597,22 @@ describe('GET /api/me/transcripts/[id] (left as is: pinned)', () => {
         mocks.db.session.findFirst.mockResolvedValue(
           hasKey ? { transcriptS3Key: 'k/3.ndjson' } : null,
         );
-        const res = await GET({} as NextRequest, { params: Promise.resolve({ id: 's3' }) });
+        const res = await GET({} as NextRequest, {
+          params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000003' }),
+        });
         expect(res.status).toBe(hasKey ? 200 : 404);
         expect(mocks.db.session.findFirst).toHaveBeenCalledWith({
           select: { transcriptS3Key: true },
-          where: { sessionId: 's3', userId: ACTOR },
+          where: { sessionId: '00000000-0000-4000-8000-000000000003', userId: ACTOR },
         });
         expect(mocks.auditCalls).toEqual([]);
       }
     }
     resetMocks();
     mocks.currentUser.mockResolvedValue(null);
-    const res = await GET({} as NextRequest, { params: Promise.resolve({ id: 's3' }) });
+    const res = await GET({} as NextRequest, {
+      params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000003' }),
+    });
     expect(res.status).toBe(401);
   });
 });

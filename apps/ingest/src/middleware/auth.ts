@@ -62,7 +62,10 @@ export function authRequired(db: DbClient, logger: Logger): MiddlewareHandler<Ap
     let user = cache.get(tokenHash);
 
     if (!user) {
-      const record = await db.authToken.findFirst({ where: { tokenHash } });
+      const record = await db.authToken.findFirst({
+        include: { user: { select: { deactivatedAt: true } } },
+        where: { tokenHash },
+      });
 
       if (!record) {
         logger.warn({ reqId: c.get('requestId') }, 'auth: token not found');
@@ -84,8 +87,14 @@ export function authRequired(db: DbClient, logger: Logger): MiddlewareHandler<Ap
         return c.json({ error: 'Unauthorized' }, 401);
       }
 
+      if (record.user.deactivatedAt) {
+        logger.warn({ reqId: c.get('requestId') }, 'auth: user deactivated');
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+
       user = { expiresAt: record.expiresAt, id: record.userId, kind: record.kind };
-      // revokedAt is not cached; revocations take effect within TOKEN_CACHE_TTL_MS (5s).
+      // revokedAt and deactivatedAt are not cached; both take effect within
+      // TOKEN_CACHE_TTL_MS (5s).
       cache.set(tokenHash, user);
     } else if (user.expiresAt && user.expiresAt < now) {
       cache.delete(tokenHash);

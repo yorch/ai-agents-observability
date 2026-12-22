@@ -29,6 +29,14 @@ export class TranscriptTooLargeError extends Error {
   }
 }
 
+/** Thrown when the upload is not a valid stream of its declared encoding. */
+export class TranscriptCorruptError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('Transcript could not be decompressed', options);
+    this.name = 'TranscriptCorruptError';
+  }
+}
+
 // Decompress → split JSONL → redact each line → recompress as zstd.
 // Accepts zstd (hook client + server-to-server) or gzip (legacy hook clients).
 // Memory-bounded by `maxOutputLength` so a decompression bomb can't OOM the
@@ -53,6 +61,11 @@ export async function processTranscript(
     // node:zlib throws RangeError ERR_BUFFER_TOO_LARGE when maxOutputLength is hit.
     if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') {
       throw new TranscriptTooLargeError();
+    }
+    // Any other failure of a decompressor is about its input. Out of memory is not, and
+    // must stay a server error so the client retries.
+    if (err instanceof Error && !/memory/i.test(err.message)) {
+      throw new TranscriptCorruptError({ cause: err });
     }
     throw err;
   }

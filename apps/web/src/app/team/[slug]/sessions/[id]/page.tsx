@@ -5,6 +5,7 @@ import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
   SessionSkillRow,
@@ -19,6 +20,7 @@ import {
   getSessionSkills,
   getSessionToolBreakdown,
 } from '@/lib/sessions-queries';
+import { teamHref } from '@/lib/team-path';
 import { getMemberForTeamByUserId, resolveTeamVisibility } from '@/lib/team-queries';
 
 export const dynamic = 'force-dynamic';
@@ -33,7 +35,7 @@ export default async function TeamSessionDetailPage({
   params: Promise<PageParams>;
   searchParams: Promise<SearchParams>;
 }) {
-  const { id, slug } = await params;
+  const { id, slug } = await pageParams(params);
   const { teamId, user } = await requireTeamLead(slug);
 
   const ctx = await getSessionOrgContext(id);
@@ -82,7 +84,7 @@ export default async function TeamSessionDetailPage({
   return (
     <div className="space-y-6">
       <Link
-        href={`/team/${slug}/sessions`}
+        href={teamHref(slug, 'sessions')}
         className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
       >
         <ArrowLeftIcon /> Sessions
@@ -95,7 +97,7 @@ export default async function TeamSessionDetailPage({
           // The member route is keyed on login; a member without one has no
           // transcript route to link to (never emit /member/null/...).
           session.transcriptS3Key && member.canViewTranscripts && member.githubLogin
-            ? `/team/${slug}/member/${member.githubLogin}/sessions/${id}/transcript`
+            ? teamHref(slug, 'member', member.githubLogin, 'sessions', id, 'transcript')
             : null
         }
       />

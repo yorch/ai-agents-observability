@@ -156,7 +156,9 @@ function GrantCard({
           <span className={`rounded px-1.5 py-0.5 font-medium ${STATUS_STYLES[status]}`}>
             {status}
           </span>
-          <span className="text-text-3">· scope: {g.scope}</span>
+          <span className="text-text-3">
+            · {g.scope === 'SINGLE_SESSION' ? 'single session' : 'all sessions of one user'}
+          </span>
           <span className="text-text-3">· requested {fmtDate(new Date(g.requestedAt))}</span>
         </div>
         {sessionLink && (
@@ -177,7 +179,7 @@ function GrantCard({
             ? `session ${g.targetSessionId}`
             : 'no session specified'
           : g.targetUserId
-            ? `all sessions for user ${g.targetUserId}`
+            ? `all sessions for user id ${g.targetUserId}`
             : 'all sessions for unspecified user'}
       </div>
 

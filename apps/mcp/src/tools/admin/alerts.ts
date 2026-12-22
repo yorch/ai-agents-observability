@@ -142,6 +142,7 @@ const updateBudget = defineTool(
       return {
         beforeHash: await hashBeforeImage(ruleState(rule)),
         diff: [
+          entry('rule', text(rule.name), text(rule.name)),
           entry('budget_usd', before?.budgetUsd ?? null, after.budgetUsd),
           entry('window_days', before?.windowDays ?? null, after.windowDays),
         ],
@@ -209,7 +210,11 @@ const acknowledge = defineTool(
           acknowledgedAt: iso(ev.acknowledgedAt),
           id: input.event_id,
         }),
-        diff: [entry('acknowledged', ev.acknowledgedAt !== null, true)],
+        diff: [
+          entry('rule', text(ev.ruleName), text(ev.ruleName)),
+          entry('fired_at', text(iso(ev.firedAt)), text(iso(ev.firedAt))),
+          entry('acknowledged', ev.acknowledgedAt !== null, true),
+        ],
         targets: [input.event_id],
         will_change: 'Acknowledge this alert event',
       };
@@ -224,13 +229,17 @@ async function loadEvent(ctx: ToolCtx, eventId: string) {
     throw notFound();
   }
   const ev = await ctx.db.alertEvent.findUnique({
-    select: { acknowledgedAt: true },
+    select: { acknowledgedAt: true, firedAt: true, ruleId: true },
     where: { id: BigInt(eventId) },
   });
   if (!ev) {
     throw notFound();
   }
-  return ev;
+  const rule = await ctx.db.alertRule.findUnique({
+    select: { name: true },
+    where: { id: ev.ruleId },
+  });
+  return { ...ev, ruleName: rule?.name ?? null };
 }
 
 const silence = defineTool(
@@ -278,7 +287,10 @@ const unsilence = defineTool(
       const rule = await loadRule(ctx, input.rule_id);
       return {
         beforeHash: await hashBeforeImage(ruleState(rule)),
-        diff: [entry('silenced_until', text(iso(rule.silencedUntil)), null)],
+        diff: [
+          entry('rule', text(rule.name), text(rule.name)),
+          entry('silenced_until', text(iso(rule.silencedUntil)), null),
+        ],
         targets: [rule.id],
         will_change: 'Remove the silence from this alert rule',
       };

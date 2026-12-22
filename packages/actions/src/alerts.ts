@@ -276,41 +276,6 @@ export async function updateBudgetThreshold(
   });
 }
 
-/** Set `params.threshold` (count-style rules such as `secret_exposure`), merging other params. */
-export async function updateRuleThreshold(
-  ctx: ActionCtx,
-  input: { ruleId: string; threshold: number },
-): Promise<ActionOutcome<AlertWriteValue>> {
-  if (!input.ruleId) {
-    return actionFail('invalid_input', MISSING_RULE);
-  }
-  if (!Number.isFinite(input.threshold) || input.threshold <= 0) {
-    return actionFail('invalid_input', 'Threshold must be a positive number.');
-  }
-  return adminWrite(ctx, async (tx) => {
-    const rule = await loadRule(tx, input.ruleId);
-    if (rule.ruleType === 'budget_threshold') {
-      return fail('invalid_input', 'Use the budget setting for this rule.');
-    }
-    const before = (rule.params && typeof rule.params === 'object' ? rule.params : {}) as Record<
-      string,
-      unknown
-    >;
-    const after = { ...before, threshold: input.threshold };
-    await tx.alertRule.update({ data: { params: after as object }, where: { id: rule.id } });
-    await auditAdmin(
-      tx,
-      ctx,
-      'ALERT_RULE_CHANGED',
-      `${ruleLabel(rule)} threshold ${String(before.threshold ?? '(default)')} -> ${input.threshold}`,
-    );
-    return {
-      message: 'Threshold saved.',
-      tier: classifyAlertMutation({ after, before, kind: 'rule_params', ruleType: rule.ruleType }),
-    };
-  });
-}
-
 /** R7: silence a rule for a bounded window: evaluated, but neither fires nor notifies. */
 export async function silenceRule(
   ctx: ActionCtx,

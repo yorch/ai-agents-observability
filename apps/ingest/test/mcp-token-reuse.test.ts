@@ -88,10 +88,10 @@ describe('evalMcpTokenReuse', () => {
     );
     expect(other?.details.dedupeKey).not.toBe(a?.details.dedupeKey);
 
-    const open: unknown[] = [];
+    const open: { severity: string }[] = [];
     const alertEvent = {
-      create: vi.fn(async ({ data }: { data: unknown }) => open.push(data)),
-      findFirst: vi.fn(async () => (open.length > 0 ? { id: 1n } : null)),
+      create: vi.fn(async ({ data }: { data: { severity: string } }) => open.push(data)),
+      findFirst: vi.fn(async () => (open[0] ? { id: 1n, severity: open[0].severity } : null)),
       update: vi.fn(),
     };
     const tdb = { alertEvent } as unknown as Parameters<typeof applyAlertTransition>[0];

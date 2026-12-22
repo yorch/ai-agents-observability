@@ -12,8 +12,11 @@ vi.mock('@ai-agents-observability/db', () => ({
   createClient: vi.fn(() => mockPrisma),
   Prisma: {
     empty: { strings: [''], values: [] },
+    raw: (s: string) => ({ strings: [s], values: [] }),
     sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values }),
   },
+  toolFailedSql: () => ({}),
+  toolOutcomeKnownSql: () => ({}),
   // Identity: these suites assert on the mock client's calls. That the real
   // extension actually filters is proven by test/run-kind-coverage.test.ts
   // and against a live database, not here.
@@ -30,11 +33,11 @@ describe('getAgentTypeComparison', () => {
       {
         agent_type: 'CLAUDE_CODE',
         input_tokens: 800_000n,
+        known_calls: 100n,
         median_friction: 0.2,
         output_tokens: 200_000n,
         prompts: 42n,
         sessions: 10n,
-        tool_calls: 100n,
         tool_errors: 5n,
         total_cost: 50,
       },
@@ -58,11 +61,11 @@ describe('getAgentTypeComparison', () => {
       {
         agent_type: 'CODEX',
         input_tokens: 0n,
+        known_calls: 0n,
         median_friction: null,
         output_tokens: 0n,
         prompts: 3n,
         sessions: 2n,
-        tool_calls: 0n,
         tool_errors: 0n,
         total_cost: 0,
       },
@@ -86,11 +89,11 @@ describe('getAgentTypeComparison', () => {
       {
         agent_type: 'COPILOT',
         input_tokens: 0n,
+        known_calls: 300n,
         median_friction: 0.4,
         output_tokens: 0n,
         prompts: 180n,
         sessions: 20n,
-        tool_calls: 300n,
         tool_errors: 9n,
         total_cost: 0,
       },
@@ -118,11 +121,11 @@ describe('getAgentTypeComparison', () => {
       {
         agent_type: 'PI',
         input_tokens: 500_000n,
+        known_calls: 10n,
         median_friction: null,
         output_tokens: 100_000n,
         prompts: 7n,
         sessions: 4n,
-        tool_calls: 10n,
         tool_errors: 0n,
         total_cost: 0,
       },

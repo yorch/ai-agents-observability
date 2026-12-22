@@ -144,7 +144,8 @@ jobs:
             export INGEST_PORT=${PORT}
           else
             export GITHUB_APP_ID=1
-            export GITHUB_APP_PRIVATE_KEY=dGVzdA==
+            # Parsed at startup, so it has to be a real (throwaway) key.
+            export GITHUB_APP_PRIVATE_KEY=$(openssl genrsa 2048 2>/dev/null | base64 | tr -d '\n')
             export GITHUB_APP_WEBHOOK_SECRET=test
             export GITHUB_APP_PORT=${PORT}
           fi

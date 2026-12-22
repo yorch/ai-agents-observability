@@ -30,6 +30,7 @@ function row(partial: Partial<SubjectQualityRow> = {}): SubjectQualityRow {
     distinctUsers: 3,
     downstreamCalls: 0,
     downstreamErrors: 0,
+    downstreamKnown: partial.downstreamCalls ?? 0,
     invocations: 10,
     kind: 'skill',
     name: 'deep-research',

@@ -9,22 +9,25 @@
 import { z } from 'zod';
 
 import { AGENT_TYPES } from '../../agent-registry';
+import { CONFIGURABLE_JOBS } from '../../jobs';
 import { MODEL_TIERS } from '../../model-policy';
 import { read, write } from '../builders';
 import {
   confirmFields,
   cursorInput,
   limitInput,
+  numericIdInput,
   Panel,
+  slugInput,
   TargetResult,
-  uuidInput,
+  uuidOf,
   writeResult,
 } from '../common';
 import type { Scope, Tier } from '../scopes';
 import type { ToolFacts } from '../tool-def';
 import { idString, isoDateTime, labelString } from '../untrusted';
 
-const AgentTypeEnum = z.enum(AGENT_TYPES);
+const AgentTypeEnum = z.enum(AGENT_TYPES).describe('The coding agent.');
 const PRIVILEGE: readonly Scope[] = ['admin:privilege'];
 const NONE: readonly Scope[] = [];
 
@@ -70,7 +73,7 @@ export const adminGetSettings = read({
     agent_type: AgentTypeEnum.optional(),
     cursor: cursorInput,
     limit: limitInput(100),
-    section: z.enum(ADMIN_SETTINGS_SECTIONS),
+    section: z.enum(ADMIN_SETTINGS_SECTIONS).describe('Which admin page to read.'),
   }),
   name: 'admin_get_settings',
   output: z.object({
@@ -84,8 +87,8 @@ export const adminGetSettings = read({
 
 // ── admin write: alerts ──────────────────────────────────────────────────────
 
-const ruleId = uuidInput;
-const channelId = uuidInput;
+const ruleId = uuidOf('Alert rule id, from the alerts section of admin_get_settings');
+const channelId = uuidOf('Alert channel id, from the alerts section of admin_get_settings');
 
 export const adminSetAlertRuleEnabled = write({
   access: 'admin',
@@ -93,7 +96,11 @@ export const adminSetAlertRuleEnabled = write({
   description:
     'Enable or disable an alert rule. Security-control rules (such as secret exposure) need step-up approval.',
   idempotent: true,
-  input: z.object({ ...confirmFields, enabled: z.boolean(), rule_id: ruleId }),
+  input: z.object({
+    ...confirmFields,
+    enabled: z.boolean().describe('The new state.'),
+    rule_id: ruleId,
+  }),
   name: 'admin_set_alert_rule_enabled',
   output: writeResult(TargetResult),
   scopes: ['admin:write'],
@@ -111,10 +118,18 @@ export const adminUpdateBudgetThreshold = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    params: z.object({
-      budgetUsd: z.number().positive().max(1e9),
-      windowDays: z.number().int().min(1).max(365).optional(),
-    }),
+    params: z
+      .object({
+        budgetUsd: z.number().positive().max(1e9).describe('Budget in US dollars.'),
+        windowDays: z
+          .number()
+          .int()
+          .min(1)
+          .max(365)
+          .optional()
+          .describe('Window the budget covers, in days.'),
+      })
+      .describe('The new threshold.'),
     rule_id: ruleId,
   }),
   name: 'admin_update_budget_threshold',
@@ -134,7 +149,10 @@ export const adminAcknowledgeAlert = write({
   description:
     'Acknowledge a fired alert event. Acknowledging an event of a security-control rule needs step-up approval.',
   idempotent: true,
-  input: z.object({ ...confirmFields, event_id: uuidInput }),
+  input: z.object({
+    ...confirmFields,
+    event_id: numericIdInput.describe('Id of the fired alert (a number, not a UUID).'),
+  }),
   name: 'admin_acknowledge_alert',
   output: writeResult(TargetResult),
   scopes: ['admin:write'],
@@ -152,7 +170,9 @@ export const adminSilenceAlertRule = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    hours: z.union([z.literal(1), z.literal(4), z.literal(24), z.literal(72)]),
+    hours: z
+      .union([z.literal(1), z.literal(4), z.literal(24), z.literal(72)])
+      .describe('How long the silence lasts.'),
     rule_id: ruleId,
   }),
   name: 'admin_silence_alert_rule',
@@ -187,21 +207,27 @@ export const adminSetModelPolicy = write({
     z.object({
       ...confirmFields,
       agent_type: AgentTypeEnum,
-      kind: z.literal('tier_override'),
-      model: z.string().min(1).max(200),
-      tier: z.enum(MODEL_TIERS).nullable(),
+      kind: z.literal('tier_override').describe('Set or clear the tier of one model.'),
+      model: z.string().min(1).max(200).describe('Model id.'),
+      tier: z.enum(MODEL_TIERS).nullable().describe('null removes the override.'),
     }),
     z.object({
       ...confirmFields,
       agent_type: AgentTypeEnum,
-      kind: z.literal('allowed_models'),
-      models: z.array(z.string().min(1).max(200)).max(200),
+      kind: z.literal('allowed_models').describe('Replace the allowed-model list.'),
+      models: z
+        .array(z.string().min(1).max(200))
+        .max(200)
+        .describe('The complete new list. Models left out are removed.'),
     }),
     z.object({
       ...confirmFields,
       agent_type: AgentTypeEnum,
-      categories: z.array(z.string().min(1).max(100)).max(50),
-      kind: z.literal('cheap_categories'),
+      categories: z
+        .array(z.string().min(1).max(100))
+        .max(50)
+        .describe('The complete new list. Categories left out are removed.'),
+      kind: z.literal('cheap_categories').describe('Replace the cheap tool categories.'),
     }),
   ]),
   name: 'admin_set_model_policy',
@@ -213,7 +239,7 @@ export const adminSetModelPolicy = write({
 
 // ── admin write: jobs ────────────────────────────────────────────────────────
 
-const jobName = z.string().min(1).max(100);
+const jobName = z.enum(CONFIGURABLE_JOBS).describe('The job.');
 
 export const adminUpdateJobConfig = write({
   access: 'admin',
@@ -223,10 +249,22 @@ export const adminUpdateJobConfig = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    enabled: z.boolean().optional(),
+    enabled: z.boolean().optional().describe('Omit to leave it as it is.'),
     job: jobName,
-    run_hour_utc: z.number().int().min(0).max(23).optional(),
-    run_minute_utc: z.number().int().min(0).max(59).optional(),
+    run_hour_utc: z
+      .number()
+      .int()
+      .min(0)
+      .max(23)
+      .optional()
+      .describe('Hour of the daily run, UTC.'),
+    run_minute_utc: z
+      .number()
+      .int()
+      .min(0)
+      .max(59)
+      .optional()
+      .describe('Minute of the daily run, UTC.'),
   }),
   name: 'admin_update_job_config',
   output: writeResult(z.object({ job: labelString() })),
@@ -263,9 +301,8 @@ export const adminAddAlertChannel = write({
   idempotent: false,
   input: z.object({
     ...confirmFields,
-    name: z.string().min(1).max(100).optional(),
-    target: z.string().min(3).max(2048),
-    type: z.enum(['slack_webhook', 'email']),
+    target: z.string().min(3).max(2048).describe('The Slack webhook URL, or the email address.'),
+    type: z.enum(['slack_webhook', 'email']).describe('What target is.'),
   }),
   name: 'admin_add_alert_channel',
   output: writeResult(TargetResult),
@@ -280,7 +317,11 @@ export const adminSetAlertChannelEnabled = write({
   description:
     'Enable or disable an alert channel. Both need step-up approval (disabling channels switches alert delivery off); enabling re-validates the stored target.',
   idempotent: true,
-  input: z.object({ ...confirmFields, channel_id: channelId, enabled: z.boolean() }),
+  input: z.object({
+    ...confirmFields,
+    channel_id: channelId,
+    enabled: z.boolean().describe('The new state.'),
+  }),
   name: 'admin_set_alert_channel_enabled',
   output: writeResult(TargetResult),
   scopes: ['admin:privilege'],
@@ -312,8 +353,8 @@ export const adminSetOrgRole = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    role: z.enum(['MEMBER', 'VIEWER_AGGREGATE', 'INVESTIGATOR']),
-    user_id: uuidInput,
+    role: z.enum(['MEMBER', 'VIEWER_AGGREGATE', 'INVESTIGATOR']).describe('The new org role.'),
+    user_id: uuidOf('User id, from the org_roles or team_roles section of admin_get_settings'),
   }),
   name: 'admin_set_org_role',
   output: writeResult(TargetResult),
@@ -329,9 +370,9 @@ export const adminSetTeamRole = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    role: z.enum(['MEMBER', 'LEAD']),
-    team: z.string().min(1).max(100),
-    user_id: uuidInput,
+    role: z.enum(['MEMBER', 'LEAD']).describe('The new team role.'),
+    team: slugInput,
+    user_id: uuidOf('User id, from the org_roles or team_roles section of admin_get_settings'),
   }),
   name: 'admin_set_team_role',
   output: writeResult(TargetResult),
@@ -348,8 +389,12 @@ export const adminApproveGrants = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    grant_ids: z.array(uuidInput).min(1).max(20),
-    hours: z.number().int().min(1).max(720),
+    grant_ids: z
+      .array(uuidOf('Grant id'))
+      .min(1)
+      .max(20)
+      .describe('Pending grants, from the grants section of admin_get_settings.'),
+    hours: z.number().int().min(1).max(720).describe('How long the access lasts once approved.'),
   }),
   name: 'admin_approve_grants',
   output: writeResult(
@@ -369,7 +414,10 @@ export const adminRevokeGrant = write({
   description: 'Revoke an access grant.',
   destructive: true,
   idempotent: true,
-  input: z.object({ ...confirmFields, grant_id: uuidInput }),
+  input: z.object({
+    ...confirmFields,
+    grant_id: uuidOf('Grant id, from the grants section of admin_get_settings'),
+  }),
   name: 'admin_revoke_grant',
   output: writeResult(TargetResult),
   scopes: ['admin:privilege'],
@@ -386,8 +434,14 @@ export const adminSetTeamRetention = write({
   idempotent: true,
   input: z.object({
     ...confirmFields,
-    retention_days: z.number().int().min(30).max(3650).nullable(),
-    team: z.string().min(1).max(100),
+    retention_days: z
+      .number()
+      .int()
+      .min(30)
+      .max(3650)
+      .nullable()
+      .describe('Days to keep transcripts. null returns to the default.'),
+    team: slugInput,
   }),
   name: 'admin_set_team_retention',
   output: writeResult(z.object({ retention_days: z.number().int().nullable() })),

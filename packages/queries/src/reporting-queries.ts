@@ -64,44 +64,42 @@ export async function getTeamReport(input: {
   visibleIds: string[];
 }): Promise<ReportDigest> {
   const { start } = windowFor(input.days);
-  const [{ current, deltas }, models, tools] = await Promise.all([
+  const [{ current, prior }, models, tools] = await Promise.all([
     getTeamSummaryWithDelta(input.days, input.visibleIds),
     getTeamModelMix(start, input.visibleIds),
     getTeamTopTools(start, input.visibleIds, 5),
   ]);
-  const prior = (value: number, relative: number | null) =>
-    relative === null ? 0 : value / (1 + relative);
   return {
     ...base({ label: input.teamLabel, type: 'team' }, input.days),
     metrics: [
       {
         current: current.totalCostUsd,
         label: 'Spend',
-        prior: prior(current.totalCostUsd, deltas.totalCostUsd),
+        prior: prior.totalCostUsd,
         unit: 'usd',
       },
       {
         current: current.sessionCount,
         label: 'Sessions',
-        prior: prior(current.sessionCount, deltas.sessionCount),
+        prior: prior.sessionCount,
         unit: 'count',
       },
       {
         current: current.totalHours,
         label: 'Active time',
-        prior: prior(current.totalHours, deltas.totalHours),
+        prior: prior.totalHours,
         unit: 'hours',
       },
       {
         current: current.activeMembers,
         label: 'Active members',
-        prior: prior(current.activeMembers, deltas.activeMembers),
+        prior: prior.activeMembers,
         unit: 'count',
       },
       {
         current: current.cacheHitRate,
         label: 'Cache hit rate',
-        prior: prior(current.cacheHitRate, deltas.cacheHitRate),
+        prior: prior.cacheHitRate,
         unit: 'percent',
       },
     ],
@@ -120,44 +118,42 @@ export async function getTeamReport(input: {
 
 export async function getOrgReport(days: number): Promise<ReportDigest> {
   const { start } = windowFor(days);
-  const [{ current, deltas }, models, tools] = await Promise.all([
+  const [{ current, prior }, models, tools] = await Promise.all([
     getOrgSummaryWithDelta(days),
     getCostByModel(start),
     getOrgTopTools(start, 5),
   ]);
-  const prior = (value: number, relative: number | null) =>
-    relative === null ? 0 : value / (1 + relative);
   return {
     ...base({ label: 'Organization', type: 'org' }, days),
     metrics: [
       {
         current: current.totalCostUsd,
         label: 'Spend',
-        prior: prior(current.totalCostUsd, deltas.totalCostUsd),
+        prior: prior.totalCostUsd,
         unit: 'usd',
       },
       {
         current: current.sessionCount,
         label: 'Sessions',
-        prior: prior(current.sessionCount, deltas.sessionCount),
+        prior: prior.sessionCount,
         unit: 'count',
       },
       {
         current: current.totalHours,
         label: 'Active time',
-        prior: prior(current.totalHours, deltas.totalHours),
+        prior: prior.totalHours,
         unit: 'hours',
       },
       {
         current: current.activeUsers,
         label: 'Active users',
-        prior: prior(current.activeUsers, deltas.activeUsers),
+        prior: prior.activeUsers,
         unit: 'count',
       },
       {
         current: current.cacheHitRate,
         label: 'Cache hit rate',
-        prior: prior(current.cacheHitRate, deltas.cacheHitRate),
+        prior: prior.cacheHitRate,
         unit: 'percent',
       },
     ],

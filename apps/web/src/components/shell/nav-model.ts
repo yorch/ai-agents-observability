@@ -25,6 +25,7 @@ import {
   StarIcon,
   TargetIcon,
 } from '@/components/icons';
+import { teamHref } from '@/lib/team-path';
 
 export type Scope = 'me' | 'team' | 'org' | 'admin';
 
@@ -69,7 +70,7 @@ export function meNav(showGrants: boolean): NavGroup[] {
 }
 
 export function teamNav(slug: string): NavGroup[] {
-  const base = `/team/${slug}`;
+  const base = teamHref(slug);
   return [
     {
       items: [
@@ -160,6 +161,35 @@ export const ADMIN_NAV: NavGroup[] = [
   },
 ];
 
+/**
+ * The rail's groups for the scope being viewed. A scope the viewer cannot open
+ * falls back to the Me groups: a grant holder reading one `/org/sessions/<id>`
+ * would otherwise get the whole Org nav, every item of which answers 404.
+ */
+export function navGroupsFor(
+  scope: Scope | null,
+  viewer: {
+    activeTeam: string | null;
+    canViewOrg: boolean;
+    isAdmin: boolean;
+    showGrants: boolean;
+  },
+): NavGroup[] {
+  if (scope === null) {
+    return [];
+  }
+  if (scope === 'team' && viewer.activeTeam) {
+    return teamNav(viewer.activeTeam);
+  }
+  if (scope === 'org' && viewer.canViewOrg) {
+    return ORG_NAV;
+  }
+  if (scope === 'admin' && viewer.isAdmin) {
+    return ADMIN_NAV;
+  }
+  return meNav(viewer.showGrants);
+}
+
 export function scopeOf(pathname: string): Scope | null {
   if (pathname.startsWith('/admin')) {
     return 'admin';
@@ -174,11 +204,6 @@ export function scopeOf(pathname: string): Scope | null {
     return 'me';
   }
   return null;
-}
-
-/** `/team/acme/roster` → `acme`. */
-export function teamSlugOf(pathname: string): string | null {
-  return pathname.split('/')[2] ?? null;
 }
 
 export function isActive(pathname: string, item: NavItem): boolean {

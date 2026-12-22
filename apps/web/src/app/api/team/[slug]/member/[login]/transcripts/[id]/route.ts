@@ -1,15 +1,14 @@
 import { decideMemberTranscriptAccess, resolveTeamAccess } from '@ai-agents-observability/access';
+import { isUuid } from '@ai-agents-observability/schemas';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-
 import { withRouteLogging } from '@/lib/api-logging';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser } from '@/lib/auth';
-import { logger } from '@/lib/logger';
 import { getAllRunsPrisma } from '@/lib/prisma';
-import { getRequestId } from '@/lib/request-context';
-import { getS3Client, streamTranscript } from '@/lib/s3';
+import { teamSlugFromParam } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
+import { transcriptResponse } from '@/lib/transcript-response';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +18,8 @@ export const GET = withRouteLogging(
     _req: NextRequest,
     { params }: { params: Promise<{ id: string; login: string; slug: string }> },
   ) => {
-    const { id, login, slug } = await params;
+    const { id, login, slug: rawSlug } = await params;
+    const slug = teamSlugFromParam(rawSlug);
 
     const user = await currentUser();
     if (!user) {
@@ -59,6 +59,9 @@ export const GET = withRouteLogging(
       return new NextResponse('Not found', { status: 404 });
     }
 
+    if (!isUuid(id)) {
+      return new NextResponse('Not found', { status: 404 });
+    }
     const session = await prisma.session.findFirst({
       select: { transcriptS3Key: true },
       where: { sessionId: id, userId: member.userId },
@@ -80,18 +83,6 @@ export const GET = withRouteLogging(
       return new NextResponse('Audit log unavailable', { status: 503 });
     }
 
-    try {
-      const stream = await streamTranscript(getS3Client(), session.transcriptS3Key);
-      return new NextResponse(stream, {
-        headers: { 'Content-Type': 'application/x-ndjson' },
-      });
-    } catch (err) {
-      logger.error(
-        { err, reqId: getRequestId(), sessionId: id },
-        'team.member.transcripts.stream_failed',
-      );
-      const message = err instanceof Error ? err.message : 'S3 error';
-      return new NextResponse(message, { status: 500 });
-    }
+    return transcriptResponse('team.member.transcripts', id, session.transcriptS3Key);
   },
 );

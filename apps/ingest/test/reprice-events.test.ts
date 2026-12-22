@@ -15,6 +15,7 @@ import type { PriceTable } from '@ai-agents-observability/schemas';
 
 import { planReprice, runRepriceEvents } from '../src/jobs/reprice-events';
 import type { PriceTableRegistry } from '../src/lib/price-tables';
+import { fakeTransaction } from './helpers';
 
 const TABLE: PriceTable = {
   generated_at: '2026-08-18T00:00:00Z',
@@ -52,11 +53,8 @@ function makeDb(pairs: Pair[], planRows: unknown[] = []) {
     }),
     $queryRaw: vi.fn(async (arg: unknown) => {
       const text = sqlText(arg);
-      if (text.includes('pg_try_advisory_lock')) {
-        return [{ pg_try_advisory_lock: true }];
-      }
-      if (text.includes('pg_advisory_unlock')) {
-        return [{ pg_advisory_unlock: true }];
+      if (text.includes('pg_try_advisory_xact_lock')) {
+        return [{ locked: true }];
       }
       if (text.includes('GROUP BY agent_type, model')) {
         return pairs;
@@ -73,6 +71,7 @@ function makeDb(pairs: Pair[], planRows: unknown[] = []) {
       executed.push(text);
       return [];
     }),
+    $transaction: vi.fn(fakeTransaction),
     jobRun: {
       create: vi.fn(async (args: { data: { jobName: string } }) => ({
         id: 1n,
@@ -124,15 +123,15 @@ describe('reprice-events', () => {
     );
   });
 
-  it('stops before touching sessions or aggregates when nothing would change', async () => {
-    // An apply with an empty plan must not spend a full-table session recompute
-    // and two whole-range aggregate refreshes to write nothing.
+  it('repairs totals and aggregates even when every event row is already right', async () => {
+    // The state after an apply that failed between the event rewrite and the totals.
     const db = makeDb([{ agent_type: 'CODEX', events: 10, model: 'gpt-5.4' }], []);
 
     await runRepriceEvents(asDb(db), registry, { apply: true });
 
-    expect(db.$executeRaw).not.toHaveBeenCalled();
-    expect(db.$executeRawUnsafe).not.toHaveBeenCalled();
+    expect(db._executed.some((s) => s.includes('UPDATE events'))).toBe(false);
+    expect(db._executed.some((s) => s.includes('UPDATE sessions'))).toBe(true);
+    expect(db._executed.filter((s) => s.includes('refresh_continuous_aggregate'))).toHaveLength(2);
   });
 
   it('refreshes both cost aggregates on apply, and only those', async () => {

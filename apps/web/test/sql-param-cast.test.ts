@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
  *
  * Five org-rollup functions shipped this way — `getCostByTeam`,
  * `getOrgModelDetail`, `getWeeklyCostTrend`, `getOrgTopTools` and
- * `getCostPerDeveloper`. **Every one of them threw on every call**, which is the
+ * `getCostPerDeveloper` (since removed). **Every one of them threw on every call**, which is the
  * interesting part: they are wrapped in per-card error boundaries, so five org
  * dashboard panels rendered an error state that nobody read as a bug, and no
  * test caught it because the tests mock Prisma and never send SQL to a server.

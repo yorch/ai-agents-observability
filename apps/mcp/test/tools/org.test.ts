@@ -3,7 +3,9 @@ import { join } from 'node:path';
 
 import * as orgQ from '@ai-agents-observability/queries/org-queries';
 import * as pageOrgQ from '@ai-agents-observability/queries/page-queries/org';
+import { getPromptIntents } from '@ai-agents-observability/queries/prompt-queries';
 import * as sessionsQ from '@ai-agents-observability/queries/sessions-queries';
+import { getOrgTrends } from '@ai-agents-observability/queries/trend-queries';
 import { ORG_TOOLS } from '@ai-agents-observability/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -32,6 +34,11 @@ vi.mock('@ai-agents-observability/queries/page-queries/org', async (orig) => ({
   ...(await orig<typeof import('@ai-agents-observability/queries/page-queries/org')>()),
   getOrgSearchFacets: vi.fn(),
   listTeamsWithMemberCounts: vi.fn(),
+}));
+vi.mock('@ai-agents-observability/queries/prompt-queries', () => ({ getPromptIntents: vi.fn() }));
+vi.mock('@ai-agents-observability/queries/trend-queries', async (orig) => ({
+  ...(await orig<typeof import('@ai-agents-observability/queries/trend-queries')>()),
+  getOrgTrends: vi.fn(),
 }));
 vi.mock('@ai-agents-observability/queries/sessions-queries', async (orig) => ({
   ...(await orig<typeof import('@ai-agents-observability/queries/sessions-queries')>()),
@@ -170,6 +177,49 @@ describe('org aggregates: role matrix (`viewer` rule)', () => {
   });
 });
 
+describe('org_get_metrics panels', () => {
+  type Out = {
+    extra_panels?: { rows: unknown[][] }[];
+    hint?: string;
+    rows: unknown[][];
+    truncated: boolean;
+  };
+  const metrics = async (args: Record<string, unknown>) => {
+    const res = await callAs(h, IDS.viewer, 'org:read', 'org_get_metrics', args);
+    expect(res.isError, res.raw).toBe(false);
+    return res.structured as unknown as Out;
+  };
+
+  it('returns the totals and the suppressed count beside the main table', async () => {
+    vi.mocked(getPromptIntents).mockResolvedValue({
+      intents: [{ label: 'Testing', sessionCount: 5, userCount: 3 }],
+      suppressed: 2,
+      totalSessions: 40,
+    } as never);
+    const out = await metrics({ range: '30d', view: 'prompts' });
+    expect(out.rows).toHaveLength(1);
+    expect(out.hint).toContain('left out');
+    expect(out.extra_panels?.[0]?.rows).toEqual([
+      [{ untrusted: true, value: 'suppressed' }, 2],
+      [{ untrusted: true, value: 'totalSessions' }, 40],
+    ]);
+  });
+
+  it('returns all 90 days of a 90d trend, the newest included', async () => {
+    vi.mocked(getOrgTrends).mockResolvedValue(
+      Array.from({ length: 90 }, (_, i) => ({
+        costUsd: i,
+        day: new Date(Date.UTC(2025, 9, 1 + i)),
+        sessionCount: 1,
+      })) as never,
+    );
+    const out = await metrics({ range: '90d', view: 'trends' });
+    expect(out.truncated).toBe(false);
+    expect(out.rows).toHaveLength(90);
+    expect(out.rows.at(-1)).toContain('2025-12-29T00:00:00.000Z');
+  });
+});
+
 describe('org_search_sessions', () => {
   it('gives non-admins aggregates only and never queries individual sessions', async () => {
     P.getOrgSearchFacets.mockResolvedValue({
@@ -195,7 +245,7 @@ describe('org_search_sessions', () => {
       results: [{ sessionId: IDS.sessionA }],
       total: 1,
     } as never);
-    const res = await callAs(h, IDS.adminUser, 'org:read', 'org_search_sessions', {});
+    const res = await callAs(h, IDS.adminUser, 'org:read org:sessions', 'org_search_sessions', {});
     const out = res.structured as {
       mode: string;
       sessions: { items: { session_id: string; owner: { login: unknown } }[] };
@@ -203,6 +253,37 @@ describe('org_search_sessions', () => {
     expect(out.mode).toBe('individual');
     expect(out.sessions.items[0]?.session_id).toBe(IDS.sessionA);
     expect(out.sessions.items[0]?.owner.login).toEqual({ untrusted: true, value: 'ada' });
+  });
+
+  const FACETS = { agentFacets: [], models: [], repos: [], shapeFacets: [], teams: [] };
+
+  it('gives an admin whose token lacks org:sessions totals only, and says why', async () => {
+    P.getOrgSearchFacets.mockResolvedValue(FACETS as never);
+    const res = await callAs(h, IDS.adminUser, 'org:read', 'org_search_sessions', {});
+    expect(res.structured).toMatchObject({
+      aggregates: { hint: expect.stringContaining('org:sessions') },
+      mode: 'aggregate',
+    });
+    expect((res.structured as { sessions?: unknown }).sessions).toBeUndefined();
+    expect(O.searchSessions).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['agent_type', 'CODEX'],
+    ['band', 'high'],
+    ['from', '2026-01-01'],
+    ['query', 'PROJ-1'],
+    ['repo', 'acme/api'],
+    ['shape', 'debugging'],
+    ['to', '2026-01-01'],
+  ])('refuses the %s filter instead of answering it with unfiltered totals', async (k, v) => {
+    P.getOrgSearchFacets.mockResolvedValue(FACETS as never);
+    for (const user of [IDS.viewer, IDS.adminUser]) {
+      const res = await callAs(h, user, 'org:read', 'org_search_sessions', { [k]: v });
+      expect(code(res)).toBe('invalid_input');
+      expect(res.errorBody?.error.message).toContain('Filters apply to individual sessions');
+    }
+    expect(P.getOrgSearchFacets).not.toHaveBeenCalled();
   });
 });
 
@@ -446,7 +527,6 @@ describe('org_get_session (admin or active grant)', () => {
       [IDS.member, IDS.sessionA], // expired
       [IDS.viewer, IDS.sessionA], // grant for someone else
       [IDS.adminUser, IDS.sessionC], // missing
-      [IDS.adminUser, 'not-a-uuid'],
     ] as const) {
       const res = await callAs(h, user, 'org:sessions', 'org_get_session', { session_id: id });
       expect(code(res)).toBe('not_found');
@@ -554,6 +634,37 @@ describe('org_get_session_transcript', () => {
     });
     const turns = (ok.structured as { turns: { text: unknown }[] }).turns;
     expect(turns[0]?.text).toEqual({ untrusted: true, value: INJECTION });
+  });
+
+  it('reads past a line over 1 MiB and pages by turn index', async () => {
+    S.getSessionOrgContext.mockResolvedValue(ctxOf({ shareTranscriptsWithOrg: true }));
+    const line = (content: string) =>
+      JSON.stringify({ message: { content, role: 'user' }, type: 'user' });
+    const body = [line('first'), line('z'.repeat(2 * 1024 * 1024)), line('last')].join('\n');
+    h.deps.openTranscript = async () =>
+      new ReadableStream({
+        start(c) {
+          for (let at = 0; at < body.length; at += 65_536) {
+            c.enqueue(new TextEncoder().encode(body.slice(at, at + 65_536)));
+          }
+          c.close();
+        },
+      });
+    type Page = { next_cursor: string | null; turns: { index: number }[] };
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const res = await callAs(h, IDS.adminUser, SCOPES, 'org_get_session_transcript', {
+        ...args,
+        max_bytes: 4096,
+        ...(cursor && { cursor }),
+      });
+      expect(res.isError).toBe(false);
+      const page = res.structured as Page;
+      seen.push(...page.turns.map((t) => t.index));
+      cursor = page.next_cursor;
+    } while (cursor);
+    expect(seen).toEqual([0, 1, 2]);
   });
 
   it('needs no justification when the owner shares transcripts with the org, and records none', async () => {

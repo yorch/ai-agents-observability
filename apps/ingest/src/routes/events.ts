@@ -1,6 +1,10 @@
-import { getJiraProjectAllowlist } from '@ai-agents-observability/db';
+import { findRepoByName, getJiraProjectAllowlist } from '@ai-agents-observability/db';
 import type { Event } from '@ai-agents-observability/schemas';
-import { EventSchema, EventsBatchEnvelopeSchema } from '@ai-agents-observability/schemas';
+import {
+  EventSchema,
+  EventsBatchEnvelopeSchema,
+  SessionContextSchema,
+} from '@ai-agents-observability/schemas';
 import { zValidator } from '@hono/zod-validator';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -8,9 +12,15 @@ import type { Logger } from 'pino';
 
 import { verifyIdentityClaim } from '../lib/identity';
 import { insertEventsBatch } from '../lib/insert-events';
-import { eventsIngestedTotal, unknownModelEventsTotal } from '../lib/metrics';
+import {
+  eventsIngestedTotal,
+  sessionIdCollisionsTotal,
+  unknownModelEventsTotal,
+} from '../lib/metrics';
 import type { PriceTableRegistry } from '../lib/price-tables';
 import { linkSessionToPR } from '../lib/session-pr-link';
+import { resolveSessionIds, SessionOwnerRaceError } from '../lib/session-scope';
+import { isStorableEvent, toStorableJson } from '../lib/storable-event';
 import { upsertSessions } from '../lib/upsert-session';
 import type { AppEnv, EventsDb } from '../types';
 
@@ -19,6 +29,26 @@ import type { AppEnv, EventsDb } from '../types';
 // 500-count check runs. 8 MB keeps headroom over the worst-case batch while
 // still bounding memory per request.
 const MAX_BODY_BYTES = 8 * 1_048_576; // 8 MB
+
+function parseEvent(raw: unknown): Event | null {
+  let storable: unknown;
+  try {
+    storable = toStorableJson(raw);
+  } catch {
+    return null;
+  }
+  const parsed = EventSchema.safeParse(storable);
+  if (!parsed.success || !isStorableEvent(parsed.data)) {
+    return null;
+  }
+  // The schema accepts either case, but Postgres returns uuids in lower case, and ids are
+  // compared as strings from here on.
+  return {
+    ...parsed.data,
+    event_id: parsed.data.event_id.toLowerCase(),
+    session_id: parsed.data.session_id.toLowerCase(),
+  };
+}
 
 export function eventsRouter(
   db: EventsDb,
@@ -68,9 +98,9 @@ export function eventsRouter(
       const events: Event[] = [];
       let rejected = 0;
       for (const raw of envelope.events) {
-        const parsed = EventSchema.safeParse(raw);
-        if (parsed.success) {
-          events.push(parsed.data);
+        const event = parseEvent(raw);
+        if (event) {
+          events.push(event);
         } else {
           rejected += 1;
         }
@@ -82,7 +112,10 @@ export function eventsRouter(
         );
       }
 
-      const batch = { events, session_context: envelope.session_context };
+      const batch = {
+        events,
+        session_context: SessionContextSchema.parse(toStorableJson(envelope.session_context)),
+      };
 
       const userId = verifyIdentityClaim(c, batch.events[0]?.user_id_claim, logger);
 
@@ -102,11 +135,15 @@ export function eventsRouter(
       const repoIdByKey = new Map<string, string>();
       for (const key of repoKeys) {
         const [owner, name] = key.split('/', 2) as [string, string];
-        const row = await db.repo.upsert({
-          create: { githubName: name, githubOwner: owner },
-          update: {},
-          where: { githubOwner_githubName: { githubName: name, githubOwner: owner } },
-        });
+        // GitHub names ignore case and git keeps the case of the clone URL, so look
+        // for an existing row that way before creating one.
+        const row =
+          (await findRepoByName(db, owner, name)) ??
+          (await db.repo.upsert({
+            create: { githubName: name, githubOwner: owner },
+            update: {},
+            where: { githubOwner_githubName: { githubName: name, githubOwner: owner } },
+          }));
         repoIdByKey.set(key, row.id);
       }
 
@@ -155,35 +192,61 @@ export function eventsRouter(
       // ON CONFLICT DO NOTHING swallows them, leaving acceptedEventIds empty and
       // the session aggregate never updated (permanent, unrecoverable drift). A
       // single transaction makes the retry re-insert AND re-aggregate together.
-      const { acceptedEvents, inserted, aggregated } = await db.$transaction(
-        async (tx) => {
-          const insertedTx = await insertEventsBatch(tx, batch.events, userId, priceTables);
+      const store = () =>
+        db.$transaction(
+          async (tx) => {
+            // Rewrite ids another user already holds BEFORE anything is stored, so
+            // events, session row, PR links and turn linkage all agree on one id.
+            const idMap = await resolveSessionIds(
+              tx,
+              userId,
+              new Set(batch.events.map((e) => e.session_id)),
+            );
+            const ownEvents = batch.events.map((e) => ({
+              ...e,
+              session_id: idMap.get(e.session_id) ?? e.session_id,
+            }));
+            const collisions = [...idMap].filter(([sent, stored]) => sent !== stored).length;
 
-          // Only feed newly-inserted events into the per-session accumulator.
-          const acceptedEventsTx = batch.events.filter((e) =>
-            insertedTx.acceptedEventIds.has(e.event_id),
-          );
-          const aggregatedTx = await upsertSessions(
-            tx,
-            acceptedEventsTx,
-            userId,
-            repoIdByKey,
-            priceTables,
-            topGit,
-            teamIdByName,
-            jiraProjectAllowlist,
-          );
-          return {
-            acceptedEvents: acceptedEventsTx,
-            aggregated: aggregatedTx,
-            inserted: insertedTx,
-          };
-        },
-        // A full 500-event batch (multi-row INSERT + per-session UPSERTs) can
-        // exceed Prisma's 5s default interactive-transaction timeout under load;
-        // raise it so a heavy-but-healthy batch isn't rolled back and retried whole.
-        { maxWait: 5_000, timeout: 30_000 },
-      );
+            const insertedTx = await insertEventsBatch(tx, ownEvents, userId, priceTables);
+
+            // Only feed newly-inserted events into the per-session accumulator.
+            const acceptedEventsTx = ownEvents.filter((e) =>
+              insertedTx.acceptedEventIds.has(e.event_id),
+            );
+            const aggregatedTx = await upsertSessions(
+              tx,
+              acceptedEventsTx,
+              userId,
+              repoIdByKey,
+              priceTables,
+              topGit,
+              teamIdByName,
+              jiraProjectAllowlist,
+            );
+            return {
+              acceptedEvents: acceptedEventsTx,
+              aggregated: aggregatedTx,
+              collisions,
+              inserted: insertedTx,
+            };
+          },
+          // A full 500-event batch (multi-row INSERT + per-session UPSERTs) can
+          // exceed Prisma's 5s default interactive-transaction timeout under load;
+          // raise it so a heavy-but-healthy batch isn't rolled back and retried whole.
+          { maxWait: 5_000, timeout: 30_000 },
+        );
+      const { acceptedEvents, inserted, aggregated, collisions } = await store().catch((err) => {
+        if (err instanceof SessionOwnerRaceError) {
+          return store();
+        }
+        throw err;
+      });
+
+      if (collisions > 0) {
+        sessionIdCollisionsTotal.inc(collisions);
+        logger.warn({ collisions, reqId, userId }, 'ingest.events.session_id_collision');
+      }
 
       // Increment Prometheus counter for each accepted event, labelled by agent type.
       if (inserted.accepted > 0) {

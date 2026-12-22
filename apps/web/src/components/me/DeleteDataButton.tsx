@@ -37,6 +37,10 @@ export function DeleteDataButton() {
       });
       if (res.ok) {
         setDone(true);
+      } else if (res.status === 409) {
+        // The one refusal the user can act on; the server says how.
+        const body = (await res.json()) as { error: string };
+        setError(body.error);
       } else {
         setError('Failed to submit deletion request. Please try again.');
       }

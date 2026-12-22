@@ -69,6 +69,7 @@ describe('effective response headers on the OAuth consent and approval routes', 
       // The FULL global policy survives (parsed directive sets, not substrings),
       // with frame-ancestors 'none' and no form-action.
       const global = parseCsp((await configHeaders()).find(isCsp)?.value ?? '');
+      expect(global.delete('form-action')).toBe(true);
       const onRoute = parseCsp(eff.get('content-security-policy') ?? '');
       expect(global.get('default-src')).toEqual(["'self'"]);
       expect(global.get('script-src')).toContain("'self'");
@@ -89,19 +90,19 @@ describe('effective response headers on the OAuth consent and approval routes', 
     },
   );
 
-  it('the global config alone already denies framing and never adds form-action', async () => {
+  it('the global config alone already denies framing and limits where forms submit', async () => {
     const eff = effective(await configHeaders(), new Response(null));
     expect(eff.get('x-frame-options')).toBe('DENY');
     expect(eff.get('content-security-policy')).toContain("frame-ancestors 'none'");
-    expect(eff.get('content-security-policy')).not.toMatch(/form-action/);
+    expect(eff.get('content-security-policy')).toContain("form-action 'self'");
   });
 
-  it('names the headers that rely on the proxy overriding the global config (not the CSP)', async () => {
+  it('names the headers that rely on the proxy overriding the global config', async () => {
     const cfg = new Map((await configHeaders()).map((h) => [h.key.toLowerCase(), h.value]));
     const overridden = Object.entries(OAUTH_SECURITY_HEADERS)
       .filter(([k, v]) => cfg.has(k.toLowerCase()) && cfg.get(k.toLowerCase()) !== v)
       .map(([k]) => k.toLowerCase())
       .sort();
-    expect(overridden).toEqual(['referrer-policy']);
+    expect(overridden).toEqual(['content-security-policy', 'referrer-policy']);
   });
 });

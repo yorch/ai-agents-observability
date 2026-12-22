@@ -70,7 +70,7 @@ with an opaque RFC 6749 `server_error`. The consent and approval pages are serve
   loopback destinations and the full URI for custom schemes.
 - **Consent is never skipped.** There is no silent approval on GET. Remembered consent
   (90 days from the explicit grant, never for `https` IP literals) only pre-ticks the
-  screen; every authorization needs the POST click (`packages/oauth/src/consent.ts`).
+  scopes granted before (nothing for a new client); every authorization needs the POST click (`packages/oauth/src/consent.ts`).
   Operators disable a hostile client in production with
   `docker compose -f docker-compose.prod.yml exec mcp bun dist/disable-client.js <client_id>`
   (`bun run build` and the Dockerfile bundle `scripts/disable-client.ts` to
@@ -100,13 +100,17 @@ Scopes are defined in `packages/schemas/src/mcp/scopes.ts` (tiers in `SCOPE_TIER
 - **Tier 2 (step-up)**: `me:privacy`, `me:destructive`, `team:transcripts`,
   `org:sessions`, `admin:privilege`. Never remembered; access tokens last 10 min; refresh
   families are capped at 8 h absolute (`refreshAbsoluteSeconds`).
+- **Session rows need `org:sessions`.** `org_search_sessions` is tier 1 on `org:read`, but
+  returns individual rows only to an ORG_ADMIN whose token also holds `org:sessions`;
+  anyone else gets unfiltered totals, and a filter is `invalid_input`.
 - **Tier is a property of the tool**, not only the scope. A tier-2 tool must require at
   least one tier-2 scope (a consistency test enforces this). `tierFor` can raise a tool
   to tier 2 per input (e.g. security-control alert rules).
 - **Tier-2 writes need out-of-band web approval.** `confirm:false` returns a preview and
   an `OAuthConfirmation` row (5 min TTL tier 1, 10 min tier 2) with an `approval_url`
   of `${WEB_PUBLIC_URL}/oauth/approve?c=<id>` (`src/lib/confirm.ts`). The web page
-  requires the web session of the same user, renders a fixed template, and sets
+  requires the web session of the same user, shows every diff entry in full (a summary it
+  cannot show completely cannot be approved, `approvalView`), and sets
   `approved_at`. It never performs the write. The client then calls again with
   `confirm:true`. A denial in the same page writes `MCP_STEPUP_DENIED` (ids only) in the
   transaction that consumes the row; an approval writes `MCP_STEPUP_APPROVED`.

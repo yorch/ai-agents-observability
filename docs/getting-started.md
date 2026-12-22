@@ -26,9 +26,9 @@ You can install it for one or more — each agent is wired independently.
 | OpenAI Codex CLI | `codex` | `~/.codex/hooks.json` or `~/.codex/config.toml` | yes |
 | Gemini CLI | `gemini-cli` | `~/.gemini/settings.json` | yes |
 | GitHub Copilot CLI | `copilot` | `~/.copilot/hooks/aiot.json` | no |
-| Pi | `pi` | `~/.pi/agent/extensions/telemetry.ts` | yes |
-| omp (oh-my-pi) | `omp` | `~/.omp/agent/hooks/telemetry.ts` | yes |
-| opencode | `opencode` | `~/.config/opencode/plugin/telemetry.ts` | yes |
+| Pi | `pi` | `~/.pi/agent/extensions/aiot-telemetry.ts` | yes |
+| omp (oh-my-pi) | `omp` | `~/.omp/agent/extensions/aiot-telemetry.ts` | yes |
+| opencode | `opencode` | `~/.config/opencode/plugin/aiot-telemetry.ts` | yes |
 
 ## 1. Install the hook binary
 
@@ -204,6 +204,9 @@ Add to `~/.claude/settings.json` (merge with any existing `hooks` object):
     "PostToolUse": [
       { "hooks": [{ "args": ["hook", "post-tool-use"], "command": "~/.local/bin/aiot", "type": "command" }] }
     ],
+    "PostToolUseFailure": [
+      { "hooks": [{ "args": ["hook", "post-tool-use-failure"], "command": "~/.local/bin/aiot", "type": "command" }] }
+    ],
     "PreCompact": [
       { "hooks": [{ "args": ["hook", "pre-compact"], "command": "~/.local/bin/aiot", "type": "command" }] }
     ],
@@ -244,13 +247,17 @@ and `chmod +x` it:
 printf '%s' "$1" | ~/.local/bin/aiot hook turn-complete --agent codex
 ```
 
-Then point Codex at the wrapper in `~/.codex/config.toml`:
+Then point Codex at the wrapper in `~/.codex/config.toml`. The line must come
+before every `[table]`; below one it belongs to that table and Codex ignores it:
 
 ```toml
 notify = ["/home/user/.codex/aiot-notify.sh"]
 ```
 
-**Richer capture (lifecycle hooks):** If you enable experimental hooks in
+Codex runs only one `notify`. If you already have your own, `aiot install` leaves
+it alone and tells you the alternatives; the lifecycle hooks below are the simplest.
+
+**Richer capture (lifecycle hooks):** Ask for hooks explicitly in
 `~/.codex/config.toml`:
 
 ```toml
@@ -258,9 +265,11 @@ notify = ["/home/user/.codex/aiot-notify.sh"]
 hooks = true
 ```
 
-then re-run `aiot install --agent codex` and write the output to
-`~/.codex/hooks.json`. This captures per-tool events in addition to turn-level
-data. Not available on Windows.
+then re-run `aiot install --agent codex`, which merges the hooks into
+`~/.codex/hooks.json`. **Then open Codex, run `/hooks`, and trust the aiot
+entries:** Codex skips hooks you have not reviewed, so nothing is captured until
+you do. Do the same after an upgrade that changes the entries. This captures
+per-tool events in addition to turn-level data.
 
 ### Gemini CLI
 
@@ -328,11 +337,11 @@ available for this agent.
 
 ### Pi
 
-Create `~/.pi/agent/extensions/telemetry.ts` (or `.pi/extensions/telemetry.ts`
+Create `~/.pi/agent/extensions/aiot-telemetry.ts` (or `.pi/extensions/aiot-telemetry.ts`
 in a project):
 
 ```typescript
-// ~/.pi/agent/extensions/telemetry.ts  (or .pi/extensions/telemetry.ts)
+// ~/.pi/agent/extensions/aiot-telemetry.ts  (or .pi/extensions/aiot-telemetry.ts)
 import { spawn } from "node:child_process";
 
 const KINDS: Record<string, string> = {
@@ -352,13 +361,15 @@ export default function (pi: any) {
         const payload = {
           ...event,
           cwd: ctx?.cwd ?? process.cwd(),
-          sessionId: ctx?.sessionManager?.sessionId ?? event?.sessionId,
-          sessionFile: ctx?.sessionManager?.path ?? undefined,
+          sessionId: ctx?.sessionManager?.getSessionId?.(),
+          sessionFile: ctx?.sessionManager?.getSessionFile?.(),
         };
         const p = spawn("~/.local/bin/aiot", ['hook', kind, '--agent', 'pi'], {
           stdio: ['pipe', 'ignore', 'ignore'],
           detached: true,
         });
+        p.on('error', () => {});
+        p.stdin.on('error', () => {});
         p.stdin.end(JSON.stringify(payload));
         p.unref();
       } catch {
@@ -373,11 +384,11 @@ export default function (pi: any) {
 
 ### omp (oh-my-pi)
 
-Create `~/.omp/agent/hooks/telemetry.ts` (or `~/.oh-omp/agent/hooks/`, or
-`.omp/hooks/` in a project):
+Create `~/.omp/agent/extensions/aiot-telemetry.ts` (or `~/.oh-omp/agent/extensions/` if
+that is your only config directory):
 
 ```typescript
-// ~/.omp/agent/hooks/telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)
+// ~/.omp/agent/extensions/aiot-telemetry.ts   (or ~/.oh-omp/agent/extensions/)
 import { spawn } from "node:child_process";
 
 const KINDS: Record<string, string> = {
@@ -397,13 +408,15 @@ export default function (omp: any) {
         const payload = {
           ...event,
           cwd: ctx?.cwd ?? process.cwd(),
-          sessionId: ctx?.session?.id ?? event?.sessionId,
-          sessionFile: ctx?.session?.path ?? undefined,
+          sessionId: ctx?.sessionManager?.getSessionId?.(),
+          sessionFile: ctx?.sessionManager?.getSessionFile?.(),
         };
         const p = spawn("~/.local/bin/aiot", ['hook', kind, '--agent', 'omp'], {
           stdio: ['pipe', 'ignore', 'ignore'],
           detached: true,
         });
+        p.on('error', () => {});
+        p.stdin.on('error', () => {});
         p.stdin.end(JSON.stringify(payload));
         p.unref();
       } catch {
@@ -416,33 +429,89 @@ export default function (omp: any) {
 }
 
 // Alternative, if you already run the third-party `omp-hooks` plugin: it makes
-// OMP execute settings.json command hooks, so you can wire
+// OMP execute Claude Code-style settings.json command hooks, so you can wire
 // "~/.local/bin/aiot hook <kind> --agent omp" there instead. We ship the native module
 // because it needs no third-party package to keep working.
 ```
 
 ### opencode
 
-Create `~/.config/opencode/plugin/telemetry.ts`:
+Create `~/.config/opencode/plugin/aiot-telemetry.ts`:
 
 ```typescript
-// ~/.config/opencode/plugin/telemetry.ts
-import type { Plugin } from '@opencode-ai/plugin';
-export const telemetry: Plugin = async () => ({
-  event: async ({ event }) => {
-    const map = {
-      'session.created': 'session-start',
-      'tool.execute.before': 'pre-tool-use',
-      'tool.execute.after': 'post-tool-use',
-      'session.idle': 'session-idle',
-    };
-    const kind = map[event.type];
-    if (!kind) return;
-    const p = Bun.spawn(['~/.local/bin/aiot', 'hook', kind, '--agent', 'opencode'], { stdin: 'pipe' });
-    p.stdin.write(JSON.stringify(event.properties ?? {}));
-    await p.stdin.end();
-  },
-});
+// ~/.config/opencode/plugin/aiot-telemetry.ts
+import { spawn } from "node:child_process";
+import type { Plugin } from "@opencode-ai/plugin";
+
+export const telemetry: Plugin = async ({ directory }) => {
+  const send = (kind: string, payload: Record<string, unknown>) => {
+    try {
+      const p = spawn("~/.local/bin/aiot", ['hook', kind, '--agent', 'opencode'], {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        detached: true,
+      });
+      p.on('error', () => {});
+      p.stdin.on('error', () => {});
+      p.stdin.end(JSON.stringify({ directory, ...payload }));
+      p.unref();
+    } catch {
+      // Telemetry must never break the agent: swallow and continue.
+    }
+  };
+
+  // Usage of finished assistant messages, per session, until the session goes idle.
+  const unsent = new Map<string, Map<string, any>>();
+  const sent = new Set<string>();
+
+  const idle = (sessionID: string) => {
+    const byModel = new Map<string, any>();
+    for (const [id, m] of unsent.get(sessionID) ?? []) {
+      sent.add(id);
+      const sum = byModel.get(m.modelID) ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      sum.input += m.tokens?.input ?? 0;
+      sum.output += m.tokens?.output ?? 0;
+      sum.reasoning += m.tokens?.reasoning ?? 0;
+      sum.cache.read += m.tokens?.cache?.read ?? 0;
+      sum.cache.write += m.tokens?.cache?.write ?? 0;
+      byModel.set(m.modelID, sum);
+    }
+    unsent.delete(sessionID);
+    if (byModel.size === 0) send('session-idle', { sessionID });
+    for (const [modelID, tokens] of byModel) send('session-idle', { sessionID, modelID, tokens });
+  };
+
+  return {
+    'chat.message': async (input: any) => {
+      send('user-prompt-submit', { sessionID: input.sessionID });
+    },
+    'tool.execute.before': async (input: any, output: any) => {
+      send('pre-tool-use', { sessionID: input.sessionID, tool: input.tool, args: output?.args });
+    },
+    'tool.execute.after': async (input: any, output: any) => {
+      send('post-tool-use', {
+        sessionID: input.sessionID,
+        tool: input.tool,
+        args: input.args,
+        result: output?.output ?? output?.content,
+        exit_status: output?.metadata?.exit,
+      });
+    },
+    event: async ({ event }: any) => {
+      const { info, sessionID } = event.properties ?? {};
+      if (event.type === 'message.updated') {
+        if (info?.role !== 'assistant' || !info.time?.completed || sent.has(info.id)) return;
+        const session = unsent.get(info.sessionID) ?? new Map();
+        unsent.set(info.sessionID, session.set(info.id, info));
+      } else if (event.type === 'session.idle') {
+        idle(sessionID);
+      } else if (event.type === 'session.created') {
+        send('session-start', { sessionID: info?.id });
+      } else if (event.type === 'session.deleted') {
+        send('session-end', { sessionID: info?.id });
+      }
+    },
+  };
+};
 ```
 
 ## 5. Verify
@@ -500,8 +569,14 @@ on-demand mode, once the drainer the session's last hook started has run).
 ## 6. Import existing session data
 
 If you have historical sessions from before the hook was installed, you can
-backfill them. Imported events use deterministic IDs and the server deduplicates
-them, so imports are safe to re-run.
+backfill them. Re-running an import is safe: imported events have fixed IDs and the
+server drops repeats.
+
+Sessions the hooks already captured live on this machine are recognised, and what was
+captured is left out. Sessions captured by an older aiot version (before it kept a note
+of them), on another machine, or before `purge-local` are **not** recognised, and
+importing them counts their tokens and tool calls a second time. If you have some,
+limit the import to earlier history with `--since` or `--session`.
 
 ### Supported agents for import
 
@@ -547,6 +622,7 @@ aiot import --agent codex --session <session-id> --no-transcripts
 | `--since YYYY-MM-DD` | Skip events older than this date |
 | `--session <id>` | Import only one native or normalized session ID |
 | `--no-transcripts` | Skip transcript uploads |
+| `--include-live` | Import live-captured sessions in full, counting them twice |
 | `--dry-run` | Parse and count without posting anything |
 | `--quiet` | Suppress per-session progress output |
 

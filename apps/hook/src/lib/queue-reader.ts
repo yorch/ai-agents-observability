@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { mkdirSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { ensureSchema } from './queue-schema';
@@ -14,11 +14,11 @@ export type QueueRow = {
 };
 
 /**
- * Max server rejections (5xx, non-401/429 4xx) before a row is abandoned
- * (dropped) by the flusher, plus request timeouts when /health shows the server
- * is up (so the batch itself is the problem). Connection errors, timeouts with
- * the server unreachable, and 429s never count — see the flusher loop — so being
- * offline cannot burn this budget.
+ * Max server rejections (a 4xx other than 401/404/405/429) before a row is abandoned
+ * (dropped) by the flusher, plus 500s and request timeouts when /health shows the
+ * server is up (so the batch itself is the problem). Connection errors, timeouts with
+ * the server unreachable, 502/503/504, 404/405, 429s and answers that are not from
+ * ingest never count — see the flusher loop — so an outage cannot burn this budget.
  */
 export const MAX_ATTEMPTS = 10;
 
@@ -110,8 +110,13 @@ export function queueFileId(dbPath: string): string | null {
 
 /** Opens the DB in WAL mode (same as queue.ts writer). */
 export function openQueueReader(dbPath: string): QueueReader {
-  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(dirname(dbPath), { mode: 0o700, recursive: true });
   const db = new Database(dbPath, { create: true, readonly: false });
+  try {
+    chmodSync(dbPath, 0o600); // bun:sqlite creates it 0644 (see queue.ts)
+  } catch {
+    // best-effort
+  }
 
   // Default busy_timeout is 0, so any overlap with a hook's enqueue transaction
   // threw SQLITE_BUSY out of the flusher loop. This is a daemon off the hot path

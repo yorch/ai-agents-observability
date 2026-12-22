@@ -26,6 +26,16 @@ the seed.
 - **Query modules** (`src/*-queries.ts`, `src/page-queries/`): sessions, search, me,
   org, team, reporting, PRs, routing, model policy, quality, security, knowledge,
   prompts, ROI, insights, trends, and cohort/scatter/oversight views.
+- **Small-group suppression.** An org or team aggregate that could describe one person is
+  held back in the query (`MIN_COHORT_*`, `MIN_CLUSTER_*`, `MIN_BUCKET_SCORED`), never only
+  in a component: `apps/mcp` returns the same rows to a client.
+- **Counting tool calls**: read `events` for tool, skill, MCP or subagent counts through
+  `toolCallsSql` / `skillInvocationsSql` (`packages/db/src/tool-calls.ts`), never by
+  counting rows. A call writes a `PreToolUse` and a `PostToolUse` row that both carry the
+  tool block, and an older failed Claude Code call has only the first. Error rates divide
+  by `toolOutcomeKnownSql`, and are null ("not reported") when nothing is known.
+  `sessions.tool_call_count` and the `daily_*` aggregates count completed calls only.
+  `test/tool-calls.db.test.ts` (`test:db`) checks the surfaces against each other.
 - **Audit reads** (`src/audit-queries.ts`): `countDistinctToolCalls` counts distinct tool
   CALLS (by request id) an actor made in a window, from `audit_log` joined to
   `audit_log_context`. It backs the durable `org_search_transcripts` daily cap. These tables
@@ -33,7 +43,10 @@ the seed.
   cannot be read (callers fail closed).
 - **Pure helpers**: `pagination.ts`, `time.ts`, `stats.ts`, `scores.ts`,
   `effectiveness.ts`, `visibility.ts`, `grant-policy.ts`, `attribution-coverage.ts`,
-  `transcript-parser.ts`, `transcript-turns.ts`.
+  `transcript-parser.ts`, `transcript-turns.ts`. The parser is the only one: the web viewer,
+  the MCP transcript tools and the ingest jobs all use it, and it recognises every agent by
+  the shape of the record. A turn's index is `transcript_index.message_idx`, so changing how
+  many lines a record parses into needs a re-index.
 - **Transcript storage read**: `src/s3.ts` (`getS3Client`, `streamTranscript`). The S3
   config is an argument, not read from the environment.
 - **Price source seam** (`src/price-source.ts`): `setPriceSource` / the price-table

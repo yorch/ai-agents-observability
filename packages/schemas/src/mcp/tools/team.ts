@@ -22,11 +22,13 @@ import {
   SessionDetail,
   SessionSummary,
   sessionFilterFields,
+  sessionIdInput,
   sessionIncludeInput,
+  skillKindInput,
+  skillNameInput,
   slugInput,
   TEAM_ROLES,
   TranscriptPage,
-  uuidInput,
 } from '../common';
 import { idString, isoDateTime, numericString, untrusted, untrustedOrNull } from '../untrusted';
 import { TREND_VIEWS } from './me';
@@ -76,11 +78,11 @@ export const teamGetMetrics = read({
   description: 'One team metrics panel. `skill_detail` requires `kind` and `name`.',
   input: z
     .object({
-      kind: z.string().min(1).max(64).optional(),
-      name: z.string().min(1).max(200).optional(),
+      kind: skillKindInput.optional(),
+      name: skillNameInput.optional(),
       range: RangeSchema,
       team,
-      view: z.enum(TEAM_METRIC_VIEWS),
+      view: z.enum(TEAM_METRIC_VIEWS).describe('Which panel.'),
     })
     .refine((v) => v.view !== 'skill_detail' || (v.kind !== undefined && v.name !== undefined), {
       message: 'skill_detail requires kind and name',
@@ -99,7 +101,7 @@ export const teamGetTrends = read({
     range: RangeSchema,
     repo: repoInput.optional(),
     team,
-    view: z.enum(TREND_VIEWS),
+    view: z.enum(TREND_VIEWS).describe('Which series.'),
   }),
   name: 'team_get_trends',
   output: Panel,
@@ -161,7 +163,7 @@ export const teamGetMember = read({
   input: z.object({
     cursor: cursorInput,
     limit: limitInput(50),
-    login: z.string().min(1).max(100),
+    login: z.string().min(1).max(100).describe('GitHub login of the member, from team_get_roster.'),
     team,
   }),
   name: 'team_get_member',
@@ -180,7 +182,7 @@ export const teamGetSession = read({
   audit: { action: 'VIEW_SESSION' },
   description:
     'A session of an active team member whose metadata is shared with the team (individual level).',
-  input: z.object({ include: sessionIncludeInput, session_id: uuidInput, team }),
+  input: z.object({ include: sessionIncludeInput, session_id: sessionIdInput, team }),
   name: 'team_get_session',
   output: SessionDetail,
   scopes: ['team:read'],
@@ -194,9 +196,9 @@ export const teamGetMemberSessionTranscript = read({
     "A page of a team member's transcript. Only a LEAD or MAINTAINER of the team (no admin bypass), and only where the member shares transcripts with the team.",
   input: z.object({
     cursor: cursorInput,
-    login: z.string().min(1).max(100),
+    login: z.string().min(1).max(100).describe('GitHub login of the member, from team_get_roster.'),
     max_bytes: maxBytesInput,
-    session_id: uuidInput,
+    session_id: sessionIdInput,
     team,
   }),
   name: 'team_get_member_session_transcript',

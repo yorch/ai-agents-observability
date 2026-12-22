@@ -1,4 +1,5 @@
 import {
+  DeleteObjectsCommand,
   HeadObjectCommand,
   PutObjectCommand,
   type S3Client,
@@ -140,6 +141,47 @@ export async function putObject(
   if (sse) {
     checkSseConfirmed(sse, out?.ServerSideEncryption, logger);
   }
+}
+
+// The S3 limit on keys per DeleteObjects request.
+const DELETE_BATCH_SIZE = 1000;
+
+/**
+ * Deletes objects and returns the keys that are still there. S3 answers 200 to a
+ * DeleteObjects that failed for some keys and lists those in `Errors`, so a caller about
+ * to forget a key has to check the result, not just the absence of a throw. Deleting a
+ * missing object succeeds, so repeating a call is safe.
+ */
+export async function deleteObjects(
+  deps: S3Deps,
+  keys: string[],
+  logger?: Logger,
+): Promise<Set<string>> {
+  const failed = new Set<string>();
+  for (let i = 0; i < keys.length; i += DELETE_BATCH_SIZE) {
+    const batch = keys.slice(i, i + DELETE_BATCH_SIZE);
+    try {
+      const out = await deps.client.send(
+        new DeleteObjectsCommand({
+          Bucket: deps.bucket,
+          Delete: { Objects: batch.map((Key) => ({ Key })) },
+        }),
+      );
+      for (const err of out.Errors ?? []) {
+        if (err.Code === 'NoSuchKey' || !err.Key) {
+          continue;
+        }
+        failed.add(err.Key);
+        logger?.warn({ code: err.Code, key: err.Key, message: err.Message }, 'S3 delete failed');
+      }
+    } catch (err) {
+      for (const key of batch) {
+        failed.add(key);
+      }
+      logger?.warn({ count: batch.length, err }, 'S3 batch delete failed');
+    }
+  }
+  return failed;
 }
 
 // The day-bucket MUST be derived from a session-stable timestamp (the session's

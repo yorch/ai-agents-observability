@@ -14,8 +14,7 @@ function sign(body: string): string {
 // Minimal stub db that satisfies AppDb without a real Postgres connection
 const stubDb = {
   pRRollup: { findUnique: async () => null, upsert: async () => ({}) },
-  pullRequest: { upsert: async () => ({}) },
-  repo: { upsert: async () => ({ id: 'repo-id' }) },
+  repo: { findMany: async () => [] },
   session: { findMany: async () => [] },
   sessionPRLink: { createMany: async () => ({}), findMany: async () => [] },
   user: { findUnique: async () => null },
@@ -63,6 +62,16 @@ describe('webhooks', () => {
         'x-github-event': 'ping',
         'x-hub-signature-256': 'sha256=badhash',
       },
+      method: 'POST',
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('returns 401, not 500, for an empty body', async () => {
+    const app = createApp(config, stubDb, logger);
+    const res = await app.request('/webhooks/github', {
+      body: '',
+      headers: { 'x-github-event': 'ping', 'x-hub-signature-256': sign('') },
       method: 'POST',
     });
     expect(res.status).toBe(401);
@@ -125,7 +134,7 @@ describe('webhooks', () => {
     expect(created).toContain('delivery-123');
   });
 
-  it('returns 503 (so GitHub retries) when the delivery cannot be persisted', async () => {
+  it('returns 503 when the delivery cannot be persisted', async () => {
     const db = {
       ...stubDb,
       webhookDelivery: {
@@ -159,6 +168,8 @@ describe('webhooks', () => {
         create: async () => {
           throw Object.assign(new Error('unique constraint'), { code: 'P2002' });
         },
+        // Nothing to claim: the delivery is processed, or being processed.
+        updateMany: async () => ({ count: 0 }),
       },
     } as unknown as AppDb;
     const body = JSON.stringify({ action: 'opened' });

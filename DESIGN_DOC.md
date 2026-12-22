@@ -252,7 +252,7 @@ CREATE TABLE sessions (
 
   -- Lifecycle
   started_at              TIMESTAMPTZ NOT NULL,
-  ended_at                TIMESTAMPTZ,
+  ended_at                TIMESTAMPTZ,           -- latest Stop/SessionEnd seen
   last_event_at           TIMESTAMPTZ NOT NULL,
   status                  TEXT NOT NULL CHECK (status IN
                             ('ACTIVE','COMPLETED','CRASHED','TIMED_OUT','ABANDONED')),
@@ -594,7 +594,7 @@ CREATE TABLE pr_rollups (
   total_tool_errors        INT,
   total_permission_denies  INT,
   cost_per_loc             NUMERIC(12,6),
-  check_failures_count     INT,           -- CI check failures at merge time (P5-005)
+  check_failures_count     INT,           -- failing pr_check_runs rows (P5-005)
   computed_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (repo_id, pr_number)
 );
@@ -756,7 +756,7 @@ Every failure mode of the read — missing, truncated, locked or malformed trans
 | `sweep-scratch` | hourly | Cleans up orphaned transcript chunk scratch files |
 | `sync-teams` | hourly | GitHub team membership sync for all orgs |
 | `sync-jira` | every 6h when `JIRA_BASE_URL` + `JIRA_API_TOKEN` are set | Resolves every `jira_key` on PRs/sessions (plus linked issues) into `jira_issues` rows (summary, type, status, epic, project, story points, created date, and — when `JIRA_VALUE_FIELD` is set — per-issue `business_value`) and snapshots issue links into `jira_issue_links` — the basis for defect attribution on `/org/quality` and the true business-value join on `/org/roi` |
-| `run-deletions` | every 6h | Processes queued GDPR `DeletionRequest` rows |
+| `run-deletions` | every 6h | Processes queued GDPR `DeletionRequest` rows: erases the user's rows, then their S3 objects, then refreshes the aggregates. The last org admin is held until another exists |
 | `sweep-retention` | configurable, default 02:00 UTC | Deletes transcripts (S3 + `transcript_s3_key`) past the global or per-team retention window |
 | `index-transcripts` | configurable, default 03:30 UTC | Populates `transcript_index` for Postgres FTS |
 | `compute-effectiveness` | configurable, default 05:00 UTC | Computes `friction_score` + `shape_label` on sessions |
@@ -768,6 +768,7 @@ Every failure mode of the read — missing, truncated, locked or malformed trans
 | `rescore-trajectory` | operator-triggered only | The trajectory equivalent of `rescore-effectiveness`: re-scores sessions whose rows are behind the current trajectory scorer versions |
 | `compute-subject-scores` | configurable, default 06:00 UTC | Skill and MCP-server effectiveness (P13-004) — invocation volume against downstream friction, tool-error rate, and PR outcome, written as `scores` rows keyed on `SKILL` / `MCP_SERVER` subjects |
 | `judge-sessions` | configurable, **disabled by default** | Opt-in LLM-as-judge over consented transcripts (P13-009). Sampled and batched; gated by two independent guards (the owner's `allow_judge_analysis` consent **and** an own-sessions-only code constant), audit-logged before every read, rationales stored by reference. Enabling it is an operator decision taken in `/admin/jobs`, not a consequence of deploying |
+| `backfill-session-ends` | operator-triggered via `/admin/jobs` | Moves `sessions.ended_at` to the last `Stop`/`SessionEnd` for sessions stored while ingest kept the first one |
 | `backfill-redaction` | operator-triggered via `/admin/jobs` | Backfills `sessions.redaction_flags` for transcripts archived before the column existed, by scanning stored (already-redacted) transcript text for `[REDACTED:<class>]` markers; drains the whole backlog in one run via a keyset walk (memory-bounded per page) |
 | `reprice-events` / `reprice-events-apply` | operator-triggered via `/admin/jobs` | Recomputes historical `events.cost_usd` from the stored token counts against the **current** price tables, then the `sessions` / `pr_rollups` totals and the two cost continuous aggregates that derive from it. Two names, one job: the bare name only reports what would change, `-apply` writes. Repricing is all-or-nothing — a windowed run would leave sessions straddling the boundary summed from a mix of old and new rates |
 
@@ -802,9 +803,10 @@ GitHub does several jobs in this design.
 
 ### 7.2 As Work-Unit Source (GitHub App, separate from OAuth App)
 
-- Webhook receiver for `pull_request` events: `opened`, `synchronize`, `closed` (with `merged=true`)
-- On open/synchronize: upsert the PR and link sessions by branch name (open-PR dashboards see links before merge)
-- On merge: finalize PR rollup, compute final cost, link contributing sessions (by branch name and by commit SHA), snapshot lines changed
+- Webhook receiver for `pull_request` events: `opened`, `synchronize`, `reopened`, `closed` (with `merged=true`), plus draft, title, base, label and reviewer changes. A late delivery never undoes a merge
+- Repos are identified by GitHub's repository id, so a rename or transfer keeps its history; names are compared ignoring case
+- On open/synchronize: upsert the PR and link sessions by branch name, except for forks and the default branch (open-PR dashboards see links before merge)
+- On merge: finalize PR rollup, compute final cost, link contributing sessions (by branch name and by commit SHA), snapshot lines changed. A rollup whose sessions or check runs change afterwards is recomputed (every 15 minutes for PRs merged in the last 30 days, all PRs when `apps/github-app` starts)
 - Webhook for `pull_request_review`: per-review rows in `pr_reviews`; `review_count` maintained from submitted reviews
 - Webhook for `check_run`: per-run outcomes in `pr_check_runs`; the P5-005 failure counter is derived from those rows (idempotent under redeliveries)
 - Webhook for `push` on default branch: commit→sessions correlation via author + timestamp window (grace configurable via `COMMIT_LINK_GRACE_HOURS`, default 24h) into `session_commit_links`
@@ -1151,7 +1153,7 @@ Resist the urge to build all of it. The MVP that proves value:
 ### 12.2 Phase 2 — PR Loop
 
 8. GitHub App for webhooks + PR enrichment
-9. PR rollup compute on session end + PR merge
+9. PR rollup compute on PR merge, refreshed while its sessions go on
 10. PR bot — post merge summary comments (opt-in via `.aiot.yml`)
 11. Self-service PR list with cost-per-PR for the dev's own PRs
 

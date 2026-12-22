@@ -1,3 +1,4 @@
+import { parseDayBound } from '@ai-agents-observability/schemas';
 export type ReportRange = {
   days: number;
   start: Date;
@@ -14,9 +15,9 @@ export function parseReportRange(
   now = new Date(),
 ): ReportRange {
   const timezone = params.tz && isValidTimezone(params.tz) ? params.tz : 'UTC';
-  const end = params.to ? parseDate(params.to, true) : now;
+  const end = params.to ? (parseDayBound(params.to, 'end') ?? now) : now;
   const start = params.from
-    ? parseDate(params.from, false)
+    ? (parseDayBound(params.from, 'start') ?? now)
     : new Date(end.getTime() - (allowedDays(params.range) ?? 30) * DAY);
   const boundedEnd = end > now ? now : end;
   const boundedStart =
@@ -37,14 +38,6 @@ export function parseReportRange(
 export function allowedDays(raw?: string): number | undefined {
   const days = Number(raw);
   return [7, 30, 90].includes(days) ? days : undefined;
-}
-
-function parseDate(raw: string, end: boolean): Date {
-  const value = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? `${raw}T${end ? '23:59:59.999' : '00:00:00.000'}Z`
-    : raw;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
 function isValidTimezone(timezone: string): boolean {

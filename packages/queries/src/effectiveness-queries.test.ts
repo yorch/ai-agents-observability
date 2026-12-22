@@ -141,7 +141,7 @@ describe('getUserEffectiveness', () => {
 
 // ── distribution helpers ──────────────────────────────────────────────────────
 
-describe('getOrgEffectivenessDistribution', () => {
+describe('getTeamEffectivenessDistribution', () => {
   it('returns percentiles and shape-mix counts', async () => {
     mockPrisma.$queryRaw
       .mockResolvedValueOnce([{ count: 10n, p25: 0.1, p50: 0.3, p75: 0.6 }])
@@ -150,8 +150,10 @@ describe('getOrgEffectivenessDistribution', () => {
         { count: 1n, shape_label: 'debugging' },
       ]);
 
-    const { getOrgEffectivenessDistribution } = await import('./effectiveness-queries');
-    const result = await getOrgEffectivenessDistribution({ since: new Date('2026-01-01') });
+    const { getTeamEffectivenessDistribution } = await import('./effectiveness-queries');
+    const result = await getTeamEffectivenessDistribution(['u1'], {
+      since: new Date('2026-01-01'),
+    });
 
     expect(result.friction).toEqual({ p25: 0.1, p50: 0.3, p75: 0.6 });
     expect(result.scoredSessions).toBe(10);
@@ -165,16 +167,16 @@ describe('getOrgEffectivenessDistribution', () => {
       .mockResolvedValueOnce([{ count: 0n, p25: null, p50: null, p75: null }])
       .mockResolvedValueOnce([]);
 
-    const { getOrgEffectivenessDistribution } = await import('./effectiveness-queries');
-    const result = await getOrgEffectivenessDistribution({ since: new Date('2026-01-01') });
+    const { getTeamEffectivenessDistribution } = await import('./effectiveness-queries');
+    const result = await getTeamEffectivenessDistribution(['u1'], {
+      since: new Date('2026-01-01'),
+    });
 
     expect(result.friction).toBeNull();
     expect(result.scoredSessions).toBe(0);
     expect(result.shapeMix).toEqual({});
   });
-});
 
-describe('getTeamEffectivenessDistribution', () => {
   it('short-circuits to an empty distribution for an empty cohort (no SQL)', async () => {
     const { getTeamEffectivenessDistribution } = await import('./effectiveness-queries');
     const result = await getTeamEffectivenessDistribution([], { since: new Date('2026-01-01') });

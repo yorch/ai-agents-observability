@@ -46,11 +46,13 @@
       "name": "@ai-agents-observability/ingest",
       "version": "3.3.0",
       "dependencies": {
+        "@ai-agents-observability/access": "workspace:*",
         "@ai-agents-observability/actions": "workspace:*",
         "@ai-agents-observability/auth": "workspace:*",
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/github": "workspace:*",
         "@ai-agents-observability/oauth": "workspace:*",
+        "@ai-agents-observability/queries": "workspace:*",
         "@ai-agents-observability/redaction": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
         "@aws-sdk/client-s3": "catalog:",
@@ -141,7 +143,6 @@
       "dependencies": {
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
-        "zod": "catalog:",
       },
       "devDependencies": {
         "typescript": "catalog:",
@@ -156,7 +157,6 @@
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/queries": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
-        "zod": "catalog:",
       },
       "devDependencies": {
         "typescript": "catalog:",
@@ -171,7 +171,6 @@
         "@ai-agents-observability/github": "workspace:*",
         "jose": "catalog:",
         "keytar": "catalog:",
-        "zod": "catalog:",
       },
       "devDependencies": {
         "typescript": "catalog:",
@@ -199,7 +198,6 @@
       "version": "3.3.0",
       "dependencies": {
         "@octokit/plugin-enterprise-compatibility": "catalog:",
-        "@octokit/webhooks": "catalog:",
         "octokit": "catalog:",
       },
       "devDependencies": {
@@ -216,7 +214,6 @@
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
         "jose": "catalog:",
-        "zod": "catalog:",
       },
       "devDependencies": {
         "typescript": "catalog:",
@@ -230,7 +227,6 @@
         "@ai-agents-observability/db": "workspace:*",
         "@ai-agents-observability/schemas": "workspace:*",
         "@aws-sdk/client-s3": "catalog:",
-        "zod": "catalog:",
       },
       "devDependencies": {
         "typescript": "catalog:",

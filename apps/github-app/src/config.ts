@@ -1,6 +1,7 @@
 import { normalizeGitHubHost } from '@ai-agents-observability/github';
 import { commaSeparatedList } from '@ai-agents-observability/schemas';
 import { z } from 'zod';
+import { loadAppPrivateKey } from './lib/app-private-key';
 
 const ConfigSchema = z.object({
   // When set, GET /admin/health requires a matching X-Admin-Secret header.
@@ -13,8 +14,25 @@ const ConfigSchema = z.object({
   database_url: z.string().min(1),
   git_sha: z.string().default('dev'),
   github_app_id: z.coerce.number().int().positive(),
-  // base64-encoded PEM private key
-  github_app_private_key_b64: z.string().min(1),
+  // base64-encoded PEM private key. Parsed here so a bad key stops the boot: the
+  // only other sign is a warning at each merge, with no comment and no SHA links.
+  github_app_private_key_b64: z
+    .string()
+    .min(1)
+    .refine(
+      (value) => {
+        try {
+          loadAppPrivateKey(value);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      {
+        message:
+          'GITHUB_APP_PRIVATE_KEY must be the base64 of the .pem file GitHub generated (base64 -w0 private-key.pem)',
+      },
+    ),
   github_app_webhook_secret: z.string().min(1),
   github_host: z.string().url().default('https://github.com'),
   // Comma-separated Jira project codes (e.g. "PLAT,OBS") that key extraction

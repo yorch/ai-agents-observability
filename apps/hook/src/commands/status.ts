@@ -5,6 +5,7 @@ import { heartbeatAgeSeconds } from '../flusher';
 import { type DrainStatus, readDrainStatus } from '../lib/lease';
 import { flusherStatePath, identityPath, pausedPath, queuePath } from '../lib/paths';
 import { openQueueReader } from '../lib/queue-reader';
+import { corruptQueueFiles, isCorrupt, salvagedMode } from '../lib/queue-recovery';
 import { residentServiceFiles } from '../lib/service-files';
 import { pendingMarkerCount } from '../shipper';
 
@@ -52,6 +53,7 @@ export async function runStatus(): Promise<number> {
   // ── Live queue depth (best-effort) ────────────────────────────────────────────
   let queueDepth = flusherState.queueDepth;
   let oldestQueued: string | null = null;
+  let damaged: string | null = null;
   let drain: DrainStatus = { holder: null, lastDrainOkAt: null, mode: 'resident' };
   if (existsSync(queuePath())) {
     let reader: ReturnType<typeof openQueueReader> | undefined;
@@ -60,8 +62,13 @@ export async function runStatus(): Promise<number> {
       queueDepth = reader.depth();
       oldestQueued = reader.oldestTs();
       drain = readDrainStatus(reader.db);
-    } catch {
-      // DB locked or unreadable; use cached value from flusher state
+    } catch (err) {
+      // Locked: use the cached value from flusher state. Damaged: say so, and change
+      // nothing here (the next hook or delivery pass moves the file aside).
+      if (isCorrupt(err)) {
+        damaged = (err as Error).message;
+        drain = { ...drain, mode: salvagedMode() };
+      }
     } finally {
       reader?.close();
     }
@@ -92,10 +99,25 @@ export async function runStatus(): Promise<number> {
     }
   }
 
+  // ── Damaged queue ─────────────────────────────────────────────────────────────
+  const depthText = damaged === null ? String(queueDepth) : `UNREADABLE (${damaged})`;
+  const damageLines: string[] = [];
+  if (damaged !== null) {
+    damageLines.push(
+      `WARNING: ${queuePath()} is damaged. The next agent hook moves it aside and starts a fresh queue.`,
+    );
+  }
+  const kept = corruptQueueFiles().filter((file) => !/-(wal|shm)$/.test(file));
+  if (kept.length > 0) {
+    damageLines.push(
+      `note: a damaged queue was moved aside; its events were not delivered: ${kept.join(', ')}`,
+    );
+  }
+
   // ── Output ────────────────────────────────────────────────────────────────────
   if (drain.mode === 'on-demand') {
     process.stdout.write(
-      `${onDemandLines({ authLine, drain, flusherState, oldestQueued, paused, queueDepth }).join('\n')}\n`,
+      `${[...onDemandLines({ authLine, depthText, drain, flusherState, oldestQueued, paused }), ...damageLines].join('\n')}\n`,
     );
     // Without spawning anything: leftover units (a half-failed mode switch) would
     // keep a resident daemon running beside the drainers.
@@ -111,7 +133,7 @@ export async function runStatus(): Promise<number> {
     `auth:        ${authLine}`,
     `paused:      ${paused ? 'yes' : 'no'}`,
     'mode:        resident',
-    `queue depth: ${queueDepth}`,
+    `queue depth: ${depthText}`,
     `last flush:  ${flusherState.lastFlushAt ?? 'never'}`,
     `last error:  ${flusherState.lastError ?? 'none'}`,
   ];
@@ -144,6 +166,7 @@ export async function runStatus(): Promise<number> {
     lines.push(`shipper:     ${shipperRunning}`);
   }
 
+  lines.push(...damageLines);
   process.stdout.write(`${lines.join('\n')}\n`);
   return 0;
 }
@@ -170,11 +193,11 @@ function age(ms: number): string {
  */
 function onDemandLines(s: {
   authLine: string;
+  depthText: string;
   drain: DrainStatus;
   flusherState: FlusherStatus;
   oldestQueued: string | null;
   paused: boolean;
-  queueDepth: number;
 }): string[] {
   const now = Date.now();
   const oldest = s.oldestQueued ? Date.parse(s.oldestQueued) : Number.NaN;
@@ -183,7 +206,7 @@ function onDemandLines(s: {
     `auth:           ${s.authLine}`,
     `paused:         ${s.paused ? 'yes' : 'no'}`,
     'mode:           on-demand (no resident service; a drainer runs after agent activity)',
-    `queue depth:    ${s.queueDepth}`,
+    `queue depth:    ${s.depthText}`,
     `oldest queued:  ${Number.isNaN(oldest) ? 'none' : `${age(now - oldest)} old (${s.oldestQueued})`}`,
     `transcripts pending: ${pendingMarkerCount()}`,
     `last drain:     ${lastDrainOkAt === null ? 'never' : `${new Date(lastDrainOkAt).toISOString()} (${age(now - lastDrainOkAt)} ago)`}`,

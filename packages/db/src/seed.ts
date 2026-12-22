@@ -152,7 +152,8 @@ const TOOL_NAMES = [
   { value: 'Grep', weight: 9 },
   { value: 'Glob', weight: 5 },
   { value: 'Write', weight: 3 },
-  // Claude Code's real subagent-spawning tool is named 'Task', not 'Agent' — see
+  // Claude Code's subagent-spawning tool: 'Task' in the versions this data imitates,
+  // 'Agent' in current ones; both map to the same category — see
   // apps/hook/src/lib/payload.ts and the fixtures in
   // apps/hook/src/adapters/claude-code-mapping.test.ts. Seeding the real name
   // keeps this on the same path toolCategory() uses in production.
@@ -777,8 +778,11 @@ async function insertEvents(
         min: toolName === 'Bash' ? 30 : 5,
       });
       const turnNum = eventTurn(e);
-      // Non-zero exit + interrupt correlate with an errored tool call.
-      const exitStatus = wasDenied || faker.datatype.boolean({ probability: 0.05 }) ? 1 : 0;
+      // Non-zero exit + interrupt correlate with an errored tool call. Codex reports
+      // an outcome for only some calls, and the seeded ones carry none, so that
+      // "not reported" is something a reviewer sees.
+      const failed = wasDenied || faker.datatype.boolean({ probability: 0.05 });
+      const exitStatus = agentType === 'CODEX' ? null : failed ? 1 : 0;
       const wasInterrupted = faker.datatype.boolean({ probability: 0.03 });
       // Skill invocation (skill_name/slash_command) and the mcp__server__tool
       // decomposition into mcp_server/mcp_tool are both Claude Code payload
@@ -1147,19 +1151,31 @@ async function basicSeed() {
           `;
           continue;
         }
-        const eventType = faker.helpers.arrayElement([
-          'PreToolUse',
-          'PostToolUse',
-          'UserPromptSubmit',
-          'SessionStart',
-        ]);
+        if (e % 3 === 1) {
+          await db.$executeRaw`
+            INSERT INTO events (
+              event_id, session_id, user_id, ts, agent_type, event_type, mode
+            ) VALUES (
+              ${eventId}::uuid, ${session.sessionId}::uuid, ${user.id}::uuid, ${ts},
+              'CLAUDE_CODE', 'UserPromptSubmit',
+              'normal'
+            )
+            ON CONFLICT (session_id, event_id, ts) DO NOTHING
+          `;
+          continue;
+        }
+        const toolName = pickToolName('CLAUDE_CODE');
         await db.$executeRaw`
           INSERT INTO events (
-            event_id, session_id, user_id, ts, agent_type, event_type, mode
+            event_id, session_id, user_id, ts, agent_type, event_type,
+            tool_name, tool_category, tool_duration_ms, tool_exit_status, mode, tool_use_id
           ) VALUES (
             ${eventId}::uuid, ${session.sessionId}::uuid, ${user.id}::uuid, ${ts},
-            'CLAUDE_CODE', ${eventType},
-            'normal'
+            'CLAUDE_CODE', 'PostToolUse',
+            ${toolName}, ${toolCategory('CLAUDE_CODE', toolName)},
+            ${faker.number.int({ max: 3000, min: 20 })},
+            ${faker.datatype.boolean({ probability: 0.05 }) ? 1 : 0},
+            'normal', ${seedToolUseId('CLAUDE_CODE')}
           )
           ON CONFLICT (session_id, event_id, ts) DO NOTHING
         `;
@@ -3307,6 +3323,8 @@ async function finalizeTelemetry() {
     WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
   `);
 
+  await seedCompanionEvents();
+
   // 2. Transcript pointers on a realistic fraction of sessions that lack one. The
   //    showcase transcript is a real S3 upload; these are synthetic pointers so
   //    the transcript-dependent COUNTs (secret-exposure denominator) are coherent.
@@ -3338,7 +3356,7 @@ async function finalizeTelemetry() {
   `);
 
   // 4. Materialize the continuous aggregates the org cost rollups now read
-  //    (getWeeklyCostTrend / getCostByTeam / getCostPerDeveloper). A cagg created
+  //    (getWeeklyCostTrend / getCostByTeam). A cagg created
   //    WITH NO DATA is otherwise empty until the hourly policy runs. Refresh can't
   //    run inside a txn; guarded so a non-Timescale dev DB doesn't fail the seed.
   for (const cagg of ['daily_cost_by_user', 'daily_cost_by_model', 'daily_tool_usage']) {
@@ -3356,6 +3374,84 @@ async function finalizeTelemetry() {
   //    redistributes those dollars for display without re-entering it.
   const attributed = await attributeToolCosts();
   console.log(`    ${attributed} tool events attributed`);
+}
+
+/**
+ * The rows every agent emits around the ones seeded above.
+ *
+ * Production writes a tool call twice, and its `PreToolUse` row carries the same tool
+ * block as its `PostToolUse`. A seed with only the second half hides every query that
+ * counts rows instead of calls, so each completed call gets its first half here, for
+ * whichever inserter wrote it. Ids are derived from the source row, so a re-run adds
+ * nothing.
+ */
+async function seedCompanionEvents() {
+  const preColumns = `session_id, user_id, agent_type, run_kind, mode, turn_number,
+    tool_name, tool_category, tool_input_bytes, tool_target_hash, tool_action,
+    mcp_server, mcp_tool, subagent_type, skill_name, skill_path, slash_command`;
+
+  // The first half of every completed call: no exit status, duration or output yet.
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, ts, event_type, tool_use_id, ${preColumns})
+    SELECT md5(event_id::text || ':pre')::uuid,
+           ts - make_interval(secs => COALESCE(tool_duration_ms, 0) / 1000.0),
+           'PreToolUse', tool_use_id, ${preColumns}
+    FROM events
+    WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+
+  // Claude Code calls that failed before failures were captured: a PreToolUse and
+  // nothing after it. Every install that predates that capture has these.
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, ts, event_type, tool_use_id, ${preColumns})
+    SELECT md5(event_id::text || ':lost')::uuid, ts + INTERVAL '1 second', 'PreToolUse',
+           'toolu_' || left(md5(event_id::text || ':lost'), 24), ${preColumns}
+    FROM events
+    WHERE event_type = 'PostToolUse' AND tool_use_id IS NOT NULL
+      AND run_kind = 'INTERACTIVE'
+      AND ('x' || left(md5(event_id::text), 4))::bit(16)::int % 40 = 0
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+
+  // A subagent finishing, a session ending, and an occasional context compaction.
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, session_id, user_id, ts, agent_type, event_type, run_kind, mode)
+    SELECT md5(event_id::text || ':substop')::uuid, session_id, user_id, ts, agent_type,
+           'SubagentStop', run_kind, mode
+    FROM events
+    WHERE event_type = 'PostToolUse' AND subagent_type IS NOT NULL
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+  await db.$executeRawUnsafe(`
+    INSERT INTO events (event_id, session_id, user_id, ts, agent_type, event_type, run_kind, mode)
+    SELECT md5(s.session_id::text || k.event_type)::uuid, s.session_id, s.user_id,
+           CASE k.event_type WHEN 'SessionEnd' THEN s.ended_at
+                ELSE s.started_at + (s.ended_at - s.started_at) / 2 END,
+           s.agent_type::text, k.event_type, s.run_kind::text, s.mode
+    FROM sessions s
+    CROSS JOIN (VALUES ('SessionEnd'), ('PreCompact')) AS k(event_type)
+    WHERE s.ended_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id)
+      AND (k.event_type = 'SessionEnd'
+           OR ('x' || left(md5(s.session_id::text), 4))::bit(16)::int % 20 = 0)
+    ON CONFLICT (session_id, event_id, ts) DO NOTHING
+  `);
+
+  // Session counters describe the session's own events, as ingest derives them. The
+  // literals the inserters used would contradict every per-tool view of the same data.
+  await db.$executeRawUnsafe(`
+    UPDATE sessions s SET tool_call_count = c.calls, tool_error_count = c.errors
+    FROM (
+      SELECT session_id,
+             COUNT(*) AS calls,
+             COUNT(*) FILTER (WHERE tool_exit_status <> 0) AS errors
+      FROM events
+      WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
+      GROUP BY session_id
+    ) c
+    WHERE s.session_id = c.session_id
+  `);
 }
 
 // ── Non-interactive runs (P13-002) ────────────────────────────────────────────

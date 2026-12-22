@@ -55,6 +55,7 @@ export default async function OrgReportPage({
         title="Report"
       />
       <ReportDigest
+        trendPeriod={{ end: until, start: since }}
         apiHref={`/api/org/report?range=${range}`}
         report={report}
         trends={trends}

@@ -1,10 +1,10 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { redact } from '@ai-agents-observability/redaction';
 import { SCORER_NAMES, SCORERS } from '@ai-agents-observability/schemas';
-import { DeleteObjectsCommand, type S3Client } from '@aws-sdk/client-s3';
+import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
-import { putObject, type SseRequest } from './s3';
+import { deleteObjects, putObject, type SseRequest } from './s3';
 
 /**
  * Judge rationale artifacts (P13-009).
@@ -21,8 +21,8 @@ import { putObject, type SseRequest } from './s3';
  *  - **retention** — purged when the transcript it derives from is swept
  *    (`sweep-retention`), because a rationale outliving its source is a copy of
  *    the source that escaped the policy.
- *  - **deletion** — purged on a GDPR deletion (`run-deletions`), before the
- *    score rows that reference it are removed.
+ *  - **deletion** — purged on a GDPR deletion (`run-deletions`), which collects
+ *    the refs from the score rows as it deletes them.
  *
  * The prefix is *not* `transcripts/`: `sweep-retention`'s orphan sweep deletes
  * anything under that prefix it cannot match to a session's transcript key, and
@@ -105,25 +105,17 @@ const CHUNK_SIZE = 1000;
 
 /**
  * Deletes the rationale artifacts belonging to the given sessions and clears
- * the pointers that referenced them.
- *
- * `clearRefs` exists because the two callers want different endings: the
- * retention sweep keeps the score row (the label is metadata about a session
- * that still exists) and must null its dangling ref, while the deletion runner
- * is about to delete the row entirely and would only be writing to a corpse.
+ * the pointers that referenced them. The score rows stay: the label is metadata
+ * about a session that still exists. A pointer whose object could not be deleted
+ * is kept, because it is the only record of where that object is.
  */
 export async function purgeJudgeRationales(
   db: RationaleDb,
   s3: S3Client,
   bucket: string,
   sessionIds: string[],
-  options: { clearRefs: boolean },
   logger?: Logger,
 ): Promise<number> {
-  if (sessionIds.length === 0) {
-    return 0;
-  }
-
   let purged = 0;
   for (let i = 0; i < sessionIds.length; i += CHUNK_SIZE) {
     const chunk = sessionIds.slice(i, i + CHUNK_SIZE);
@@ -140,34 +132,22 @@ export async function purgeJudgeRationales(
     const keys = [
       ...new Set(rows.map((r) => r.rationaleRef).filter((k): k is string => k !== null)),
     ];
-    if (keys.length === 0) {
+    const failed = await deleteObjects({ bucket, client: s3 }, keys, logger);
+    const deleted = keys.filter((k) => !failed.has(k));
+    if (deleted.length === 0) {
       continue;
     }
+    purged += deleted.length;
 
-    await s3
-      .send(
-        new DeleteObjectsCommand({
-          Bucket: bucket,
-          Delete: { Objects: keys.map((Key) => ({ Key })) },
-        }),
-      )
-      .then(() => {
-        purged += keys.length;
-      })
-      .catch((err) => {
-        logger?.warn({ count: keys.length, err }, 'Failed to delete judge rationales (continuing)');
-      });
-
-    if (options.clearRefs) {
-      await db.score.updateMany({
-        data: { rationaleRef: null },
-        where: {
-          scorerName: { in: JUDGE_SCORER_NAMES },
-          subjectId: { in: chunk },
-          subjectType: 'SESSION',
-        },
-      });
-    }
+    await db.score.updateMany({
+      data: { rationaleRef: null },
+      where: {
+        rationaleRef: { in: deleted },
+        scorerName: { in: JUDGE_SCORER_NAMES },
+        subjectId: { in: chunk },
+        subjectType: 'SESSION',
+      },
+    });
   }
 
   return purged;

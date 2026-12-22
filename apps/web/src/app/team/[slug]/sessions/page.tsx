@@ -1,23 +1,17 @@
+import { parseDayBound } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import { TeamSessionsTable } from '@/components/team/TeamSessionsTable';
 import { ActiveSessionStream } from '@/components/team-org/ActiveSessionStream';
 import { Button, Card, Field, FilterPanel, Input, PageHeader, Select } from '@/components/ui';
 import { parsePageParam } from '@/lib/pagination';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams, textParam } from '@/lib/route-params';
+import { enumLabel, SESSION_STATUSES } from '@/lib/session-labels';
+import { teamHref } from '@/lib/team-path';
 import { listTeamSessions, resolveTeamVisibility } from '@/lib/team-queries';
 import { listTrendRepos } from '@/lib/trend-queries';
 
 export const dynamic = 'force-dynamic';
-
-const SESSION_STATUSES = ['ACTIVE', 'COMPLETED', 'CRASHED', 'TIMED_OUT', 'ABANDONED'] as const;
-
-function parseDate(raw: string | undefined): Date | undefined {
-  if (!raw) {
-    return undefined;
-  }
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-}
 
 type SearchParams = {
   from?: string;
@@ -41,7 +35,7 @@ export default async function TeamSessionsPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<SearchParams>;
 }) {
-  const [{ slug }, search] = await Promise.all([params, searchParams]);
+  const [{ slug }, search] = await Promise.all([pageParams(params), searchParams]);
   const { teamId, teamName } = await requireTeamLead(slug);
 
   const { visibleIds, totalCount } = await resolveTeamVisibility(teamId);
@@ -50,13 +44,15 @@ export default async function TeamSessionsPage({
     ? search.status
     : undefined;
 
+  const repo = textParam(search.repo) || undefined;
+
   const [{ sessions, total }, repos] = await Promise.all([
     listTeamSessions(visibleIds, {
-      from: parseDate(search.from),
+      from: parseDayBound(search.from, 'start'),
       page,
-      repo: search.repo,
+      repo,
       status,
-      to: parseDate(search.to),
+      to: parseDayBound(search.to, 'end'),
     }),
     listTrendRepos(visibleIds),
   ]);
@@ -67,11 +63,11 @@ export default async function TeamSessionsPage({
   // filters on page 2 has shipped in this app before.
   const active: Record<string, string | undefined> = {
     from: search.from,
-    repo: search.repo,
+    repo,
     status,
     to: search.to,
   };
-  const basePath = `/team/${slug}/sessions`;
+  const basePath = teamHref(slug, 'sessions');
   const chips = Object.entries(active)
     .filter(([, value]) => Boolean(value))
     .map(([key, value]) => {
@@ -82,7 +78,10 @@ export default async function TeamSessionsPage({
         }
       }
       const qs = query.toString();
-      return { href: qs ? `?${qs}` : basePath, label: `${CHIP_LABELS[key]}: ${value}` };
+      return {
+        href: qs ? `?${qs}` : basePath,
+        label: `${CHIP_LABELS[key]}: ${key === 'status' ? enumLabel(value ?? '') : value}`,
+      };
     });
 
   const hrefFor = (nextPage: number) => {
@@ -120,7 +119,7 @@ export default async function TeamSessionsPage({
       <FilterPanel label="Session filters">
         <div className="grid gap-3 md:grid-cols-4">
           <Field label="Repo" htmlFor="team-repo-filter">
-            <Select id="team-repo-filter" name="repo" defaultValue={search.repo ?? ''}>
+            <Select id="team-repo-filter" name="repo" defaultValue={repo ?? ''}>
               <option value="">All repos</option>
               {repos.map((r) => (
                 <option key={r} value={r}>
@@ -134,7 +133,7 @@ export default async function TeamSessionsPage({
               <option value="">All statuses</option>
               {SESSION_STATUSES.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {enumLabel(s)}
                 </option>
               ))}
             </Select>

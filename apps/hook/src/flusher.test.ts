@@ -57,7 +57,7 @@ function startMockServer(responses: number[]): {
           .then((raw: unknown) => {
             const body = raw as { events: unknown[] };
             received.push({ count: body.events?.length ?? 0, events: body.events ?? [] });
-            return new Response(JSON.stringify({ ok: true }), { status: status ?? 200 });
+            return new Response(JSON.stringify({ accepted: 1 }), { status: status ?? 200 });
           })
           .catch(() => new Response('bad request', { status: 400 }));
       }

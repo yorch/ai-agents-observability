@@ -33,7 +33,7 @@ implies. The database read that supplies those facts happens in the caller.
 - **`client-ip.ts`**: `resolveClientIp(headers, trustedProxyCount, peer?)`, the ONE
   `TRUSTED_PROXY_COUNT` derivation (Nth `X-Forwarded-For` entry from the right; peer for a
   count of 0 or an unusable header; never `X-Real-IP`; the result is a valid IP or null).
-  Web and `apps/mcp` both call it; do not write a second one.
+  Web, ingest and `apps/mcp` all call it; do not write a second one.
 - **`audit.ts`**: `AuditIntent` (the audit row a decision implies) and the writer that
   takes the client as an argument. Decisions return intents; callers write them, so web
   and MCP write the same rows.

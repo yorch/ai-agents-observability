@@ -214,15 +214,16 @@ export function buildRecommendations(input: RecommendationInputs): Recommendatio
     }
   }
 
-  // 2. Error-prone tools — high failure rate means retries and wasted spend.
+  // 2. Error-prone tools — high failure rate means retries and wasted spend. Rates
+  // are over the calls whose outcome is known, not over every call.
   const errorProne = toolPerf
-    .filter((t) => t.callCount >= MIN_TOOL_CALLS)
-    .filter((t) => wilsonLowerBound(t.errorCount, t.callCount) >= TOOL_ERROR_RATE_WARN)
-    .sort((a, b) => b.errorCount / b.callCount - a.errorCount / a.callCount);
+    .filter((t) => t.knownCount >= MIN_TOOL_CALLS)
+    .filter((t) => wilsonLowerBound(t.errorCount, t.knownCount) >= TOOL_ERROR_RATE_WARN)
+    .sort((a, b) => b.errorCount / b.knownCount - a.errorCount / a.knownCount);
   for (const t of errorProne.slice(0, 3)) {
-    const rate = Math.round((t.errorCount / t.callCount) * 100);
+    const rate = Math.round((t.errorCount / t.knownCount) * 100);
     recs.push({
-      detail: `${t.toolName} failed ${rate}% of ${t.callCount} calls. Review its arguments, documentation, or environment to reduce retries.`,
+      detail: `${t.toolName} failed ${rate}% of ${t.knownCount} calls. Review its arguments, documentation, or environment to reduce retries.`,
       id: `tool-errors:${t.toolName}`,
       severity: 'warn',
       title: `High error rate on ${t.toolName}`,
@@ -233,7 +234,7 @@ export function buildRecommendations(input: RecommendationInputs): Recommendatio
   const byServer = new Map<string, { calls: number; errors: number }>();
   for (const row of mcp) {
     const agg = byServer.get(row.mcpServer) ?? { calls: 0, errors: 0 };
-    agg.calls += row.callCount;
+    agg.calls += row.knownCount;
     agg.errors += row.errorCount;
     byServer.set(row.mcpServer, agg);
   }

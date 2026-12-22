@@ -18,9 +18,13 @@ import {
   takeDrops,
 } from './lib/drop-counter';
 import { getGitContext } from './lib/git';
+import { noteLiveSession } from './lib/live-sessions';
 import { log } from './lib/log';
-import { pausedPath } from './lib/paths';
+import { pausedPath, queuePath } from './lib/paths';
 import { openQueue, type Queue, type QueuedEvent } from './lib/queue';
+import { queueFileId } from './lib/queue-reader';
+import { isCorrupt, recoverQueue } from './lib/queue-recovery';
+import { NIL_UUID } from './lib/session-id';
 import { readStdinBounded } from './lib/stdin';
 import { markShipFinal, writeShipMarker } from './shipper';
 
@@ -203,27 +207,32 @@ export async function runHook(
 
     // Distinct outcomes for distinct stdin states — never synthesize a bogus
     // event from empty/timeout/error input. If Claude Code didn't give us a
-    // real payload, we have nothing to enqueue.
+    // real payload, we have nothing to enqueue. Everything but an empty stdin means
+    // the host fired an event that is lost here, so it is counted.
     if (stdin.kind === 'empty') {
       log('warn', 'hook.stdin.empty', { kind });
       return;
     }
     if (stdin.kind === 'timeout') {
       log('warn', 'hook.stdin.timeout', { kind });
+      recordDrop(adapter.agentType, 1);
       return;
     }
     if (stdin.kind === 'error') {
       log('error', 'hook.stdin.read_error', { kind });
+      recordDrop(adapter.agentType, 1);
       return;
     }
     if (stdin.kind === 'overflow') {
       log('warn', 'hook.stdin.overflow', { kind });
+      recordDrop(adapter.agentType, 1);
       return;
     }
 
     const payload = safeParse(stdin.text);
     if (!payload) {
       log('warn', 'hook.payload.invalid_json', { kind });
+      recordDrop(adapter.agentType, 1);
       return;
     }
 
@@ -246,10 +255,26 @@ export async function runHook(
       }
     }
 
-    let queue: ReturnType<typeof openQueue>;
+    // Taken before the open, so a recovery knows which file failed (see recoverQueue).
+    const queueFile = queueFileId(queuePath());
+    const reopenAfter = (err: unknown): Queue => {
+      if (!isCorrupt(err)) {
+        throw err;
+      }
+      recoverQueue(queuePath(), queueFile, adapter.agentType);
+      return openQueue(undefined, { deadline });
+    };
+    let queue: Queue;
     try {
-      queue = openQueue(undefined, { deadline });
+      try {
+        queue = openQueue(undefined, { deadline });
+      } catch (err) {
+        queue = reopenAfter(err);
+      }
     } catch (err) {
+      if (events.length > 0 && !hasPendingDeferred()) {
+        recordDrop(events[0]?.agent_type ?? adapter.agentType, events.length);
+      }
       log('error', 'hook.queue.open_failed', { kind, message: (err as Error).message });
       // The adapter has already read its side channel. Do NOT commit that read:
       // nothing was queued, so the next invocation must see the same data again.
@@ -263,14 +288,20 @@ export async function runHook(
     // and others dropped.
     let enqueued = 0;
     if (events.length > 0) {
+      const rows = events.map((event) => ({
+        event_id: event.event_id,
+        payload_json: JSON.stringify(event),
+        ts: event.ts,
+      }));
       try {
-        queue.enqueueBatch(
-          events.map((event) => ({
-            event_id: event.event_id,
-            payload_json: JSON.stringify(event),
-            ts: event.ts,
-          })),
-        );
+        try {
+          queue.enqueueBatch(rows);
+        } catch (err) {
+          const fresh = reopenAfter(err);
+          queue.close();
+          queue = fresh;
+          queue.enqueueBatch(rows);
+        }
         enqueued = events.length;
       } catch (err) {
         // A drop must leave a trace that does not depend on the locked queue, but only a REAL
@@ -305,6 +336,13 @@ export async function runHook(
       discardDeferred('enqueue_failed');
     }
 
+    // Tell a later `aiot import` that this session is captured live. Tool hooks skip it:
+    // they do no file work, and every session has other hooks.
+    const first = events.find((e) => !e.tool);
+    if (enqueued > 0 && first && first.session_id !== NIL_UUID) {
+      noteLiveSession(first.agent_type, first.session_id, startedAt);
+    }
+
     // For terminal events, the adapter tells us where the transcript lives; write
     // a ship marker so the shipper can upload it.
     const ended = events.find((e) => e.event_type === 'SessionEnd');
@@ -319,12 +357,13 @@ export async function runHook(
       markShipFinal(ended.session_id);
     }
 
-    // The bulk part of a SessionEnd (usage for the turns after the last Stop) comes
-    // AFTER its own event is queued and its marker written, and BEFORE the drainer
-    // spawn, so the drainer finds the turns. A kill anywhere in here leaves the
-    // durable SessionEnd and marker (the next SessionStart's catch-up spawns the
-    // drainer) and a cursor that is exact for whatever was queued.
-    if (ended) {
+    // The bulk part of a SessionEnd (usage for the turns after the last Stop) or a
+    // SubagentStop (the usage in the subagent's own transcript) comes AFTER its own
+    // event is queued and its marker written, and BEFORE the drainer spawn, so the
+    // drainer finds the turns. A kill anywhere in here leaves the durable event and
+    // marker (the next SessionStart's catch-up spawns the drainer) and a cursor that
+    // is exact for whatever was queued.
+    if (ended || events.some((e) => e.event_type === 'SubagentStop')) {
       queueTail(queue, adapter, kind, payload, startedAt);
     }
 

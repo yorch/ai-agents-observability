@@ -1,18 +1,9 @@
-import type { ModelPrice, PriceTable } from '@ai-agents-observability/schemas';
+import { type ModelPrice, type PriceTable, priceForModel } from '@ai-agents-observability/schemas';
 
-// Provider-agnostic agents (opencode, Pi, omp) route through OpenRouter and
-// friends, which name models `<provider>/<model>` — `anthropic/claude-opus-5` is
-// the same model, and the same rate, as `claude-opus-5`. Try the exact key first,
-// so a table can still price a prefixed name differently by listing it verbatim;
-// only on a miss strip one leading segment. Anything still unmatched stays
-// unknown and bills $0, which is the P8-002 signal to extend the table.
+// An unmatched model stays unknown and bills $0, which is the P8-002 signal to
+// extend the table.
 export function resolveModelPrice(model: string, priceTable: PriceTable): ModelPrice | undefined {
-  const exact = priceTable.prices[model];
-  if (exact) {
-    return exact;
-  }
-  const slash = model.indexOf('/');
-  return slash === -1 ? undefined : priceTable.prices[model.slice(slash + 1)];
+  return priceForModel(model, priceTable.prices);
 }
 
 // Cost is keyed on (agent_type, model): the caller resolves the agent's price

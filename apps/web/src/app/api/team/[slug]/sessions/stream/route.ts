@@ -7,6 +7,7 @@ import { currentUser } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { getPrisma } from '@/lib/prisma';
 import { getRequestId } from '@/lib/request-context';
+import { teamSlugFromParam } from '@/lib/team-path';
 import { listActiveTeamSessions, resolveTeamVisibility } from '@/lib/team-queries';
 
 export const dynamic = 'force-dynamic';
@@ -18,6 +19,8 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 270;
 
 const POLL_INTERVAL_MS = 3000;
+const RECHECK_EVERY_POLLS = 5; // access and opt-outs are re-read every 15s
+const AUDIT_PERIOD_MS = 60 * 60 * 1000;
 const MAX_STREAM_MS = 240_000; // 4 minutes — client reconnects via EventSource
 
 // E4: Real-time session stream for team leads. Emits Server-Sent Events with
@@ -26,13 +29,65 @@ const MAX_STREAM_MS = 240_000; // 4 minutes — client reconnects via EventSourc
 // Postgres LISTEN/NOTIFY infrastructure exists, so DB polling is the simplest
 // approach. The client reconnects automatically via EventSource.
 //
-// Audit: the stream start is audited with VIEW_SESSION (fire-and-forget — a
-// failed audit log should not kill the stream, since the stream only carries
-// aggregate metadata, not transcript content).
+// Access is re-read while the stream is open: a removed lead is cut off, and a
+// member who opts out disappears, within RECHECK_EVERY_POLLS polls.
+//
+// Audit: viewing is audited with VIEW_SESSION (fire-and-forget — a failed audit
+// log should not kill the stream, since the stream only carries aggregate
+// metadata, not transcript content). One row per viewer, team and hour: the
+// client reconnects every few minutes, and a row per reconnect buried the rest
+// of the log.
+const auditedAt = new Map<string, number>();
+
+function auditViewing(actorUserId: string, targetTeamId: string): void {
+  const now = Date.now();
+  for (const [key, ts] of auditedAt) {
+    if (now - ts >= AUDIT_PERIOD_MS) {
+      auditedAt.delete(key);
+    }
+  }
+  const key = `${actorUserId}:${targetTeamId}`;
+  if (auditedAt.has(key)) {
+    return;
+  }
+  auditedAt.set(key, now);
+  void writeAuditLog({ action: AuditAction.VIEW_SESSION, actorUserId, targetTeamId }).then((ok) => {
+    if (!ok) {
+      auditedAt.delete(key);
+    }
+  });
+}
+
+/** Test-only: forgets which viewings were audited. */
+export function __clearViewingAudits(): void {
+  auditedAt.clear();
+}
+
+/** Whose sessions the viewer may see right now, or null once they may not watch this team. */
+async function currentVisibleIds(
+  userId: string,
+  slug: string,
+): Promise<{ teamId: string; visibleIds: string[] } | null> {
+  const db = getPrisma();
+  const user = await db.user.findUnique({
+    select: { deactivatedAt: true, orgRole: true },
+    where: { id: userId },
+  });
+  if (!user || user.deactivatedAt) {
+    return null;
+  }
+  const access = await resolveTeamAccess(db, { orgRole: user.orgRole, userId }, slug, 'lead');
+  if (!access.ok) {
+    return null;
+  }
+  const { teamId } = access.value;
+  return { teamId, visibleIds: (await resolveTeamVisibility(teamId)).visibleIds };
+}
+
 export const GET = withRouteLogging(
   'team.sessions.stream',
   async (req: NextRequest, { params }: { params: Promise<{ slug: string }> }) => {
-    const { slug } = await params;
+    const slug = teamSlugFromParam((await params).slug);
 
     const user = await currentUser();
     if (!user) {
@@ -56,17 +111,12 @@ export const GET = withRouteLogging(
       });
       return new NextResponse(exists ? 'Forbidden' : 'Not found', { status: exists ? 403 : 404 });
     }
-    const team = { id: access.value.teamId };
+    const { teamId } = access.value;
+    let { visibleIds } = await resolveTeamVisibility(teamId);
+    const userId = user.id;
+    let polls = 0;
 
-    const { visibleIds } = await resolveTeamVisibility(team.id);
-    const teamId = team.id;
-
-    // Audit the stream start.
-    void writeAuditLog({
-      action: AuditAction.VIEW_SESSION,
-      actorUserId: user.id,
-      targetTeamId: teamId,
-    });
+    auditViewing(userId, teamId);
 
     const streamStart = Date.now();
     const encoder = new TextEncoder();
@@ -131,6 +181,18 @@ export const GET = withRouteLogging(
           }
 
           try {
+            polls += 1;
+            if (polls % RECHECK_EVERY_POLLS === 0) {
+              const current = await currentVisibleIds(userId, slug);
+              if (!current || current.teamId !== teamId) {
+                // Empties the table; the reconnect that follows is answered 403 or 404.
+                sendEvent({ sessions: [], ts: Date.now() });
+                closed = true;
+                controller.close();
+                return;
+              }
+              visibleIds = current.visibleIds;
+            }
             const sessions = await listActiveTeamSessions(visibleIds);
             sendEvent({ sessions, ts: Date.now() });
           } catch (err) {

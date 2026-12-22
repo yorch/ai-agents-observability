@@ -8,13 +8,15 @@ import {
 } from '@/components/team-org/SubjectQualityPanel';
 import { Card, EmptyState, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtUsdOrDash } from '@/lib/fmt';
+import { fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import {
   getDeprecationCandidates,
   getSkillQuality,
   getSubjectScoreSeries,
 } from '@/lib/subject-quality-queries';
+import { teamHref } from '@/lib/team-path';
 import {
   getTeamDailySkillVolume,
   getTeamSkillAdopterCount,
@@ -33,7 +35,7 @@ export default async function TeamSkillsPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug } = await params;
+  const { slug } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -111,7 +113,7 @@ export default async function TeamSkillsPage({
               >
                 <td className="py-2">
                   <Link
-                    href={`/team/${slug}/skills/${r.kind}/${encodeURIComponent(r.name)}`}
+                    href={teamHref(slug, 'skills', r.kind, r.name)}
                     className="font-mono text-accent hover:opacity-80"
                   >
                     /{r.name}
@@ -123,7 +125,7 @@ export default async function TeamSkillsPage({
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">{r.distinctUsers}</td>
                 <td className="py-2 text-right font-mono text-text-2">
-                  {r.avgSessionCostUsd != null ? `$${r.avgSessionCostUsd.toFixed(3)}` : '—'}
+                  {r.avgSessionCostUsd != null ? fmtUsdSession(r.avgSessionCostUsd) : '—'}
                 </td>
                 <td className="py-2 text-right font-mono text-text-2">
                   {fmtUsdOrDash(r.attributedCostUsd)}

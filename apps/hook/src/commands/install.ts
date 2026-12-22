@@ -7,8 +7,8 @@ import { isCompiledBinary, resolvedBinaryPath } from '../lib/binary-path';
 import { type InstallMode, readMode, stopLeaseHolder, writeMode } from '../lib/lease';
 import { queuePath } from '../lib/paths';
 import { type CheckboxItem, checkboxPrompt, isInteractive } from '../lib/prompt';
-import { openQueue } from '../lib/queue';
-import { openQueueReader } from '../lib/queue-reader';
+import { openQueueReader, type QueueReader } from '../lib/queue-reader';
+import { isCorrupt, openQueueReaderRecovering, salvagedMode } from '../lib/queue-recovery';
 
 const FLUSHER_LABEL = 'com.brnby.aiot.flusher';
 const SHIPPER_LABEL = 'com.brnby.aiot.shipper';
@@ -345,11 +345,17 @@ function recordedMode(): InstallMode {
   if (!existsSync(queuePath())) {
     return 'resident';
   }
-  const reader = openQueueReader(queuePath());
+  let reader: QueueReader | undefined;
   try {
+    reader = openQueueReader(queuePath());
     return readMode(reader.db);
+  } catch (err) {
+    if (!isCorrupt(err)) {
+      throw err;
+    }
+    return salvagedMode(); // recordMode below replaces the damaged file
   } finally {
-    reader.close();
+    reader?.close();
   }
 }
 
@@ -361,7 +367,7 @@ function recordedMode(): InstallMode {
  * leaves the previous install exactly as it was.
  */
 async function recordMode(mode: InstallMode): Promise<void> {
-  const queue = openQueue();
+  const queue = openQueueReaderRecovering(queuePath());
   try {
     writeMode(queue.db, mode);
     if (!(await stopLeaseHolder(queue.db))) {

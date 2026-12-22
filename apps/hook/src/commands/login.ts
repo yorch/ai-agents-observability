@@ -1,9 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { getWebBaseUrl } from '../lib/config';
-import { identityPath } from '../lib/paths';
+import { writeFileAtomic } from '../lib/config-wire';
+import { ensureTelemetryHome, identityPath } from '../lib/paths';
 
 const POLL_TIMEOUT_MS = 15 * 60 * 1_000;
 
@@ -220,8 +219,7 @@ async function runDeviceLogin(api: string): Promise<number> {
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
 function saveIdentity(token: string, userIdClaim: string): void {
-  const path = identityPath();
-  mkdirSync(dirname(path), { recursive: true });
+  ensureTelemetryHome();
   // Token storage: deliberately a 0600 plaintext JSON file rather than the OS
   // keychain. The hook ships as a `bun build --compile` single binary, where the
   // native `keytar` addon cannot be reliably linked across the four cross-compiled
@@ -229,10 +227,13 @@ function saveIdentity(token: string, userIdClaim: string): void {
   // bare secret. The 0600 file (owner-read/write only) is the same posture as
   // `~/.ssh` keys and `~/.aws/credentials`. The keytar-with-file-fallback path lives
   // in `@ai-agents-observability/auth` (keychain.ts) for non-compiled server contexts.
-  writeFileSync(path, JSON.stringify({ token, user_id_claim: userIdClaim }, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
+  // Atomic, so a daemon or hook reading it meanwhile sees the old token or the new one,
+  // and the mode holds even over an existing file with a wider one.
+  writeFileAtomic(
+    identityPath(),
+    JSON.stringify({ token, user_id_claim: userIdClaim }, null, 2),
+    0o600,
+  );
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────

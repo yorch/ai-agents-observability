@@ -46,6 +46,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const dbStub = deps.db as unknown as {
@@ -82,6 +83,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const dbStub = deps.db as unknown as {
@@ -130,6 +132,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const executeRaw = vi.fn().mockResolvedValue(0);
@@ -172,6 +175,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const dbStub = deps.db as unknown as { $queryRaw: ReturnType<typeof vi.fn> };
@@ -200,6 +204,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
 
@@ -218,5 +223,64 @@ describe('POST /v1/events', () => {
       method: 'POST',
     });
     expect(res.status).toBe(413);
+  });
+});
+
+describe('repository names in POST /v1/events', () => {
+  async function repoUpserts(existing: object[]) {
+    const deps = makeTestDeps();
+    const upsert = vi.fn().mockResolvedValue({ id: 'new-repo' });
+    Object.assign(deps.db, {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      authToken: {
+        findFirst: vi.fn().mockResolvedValue({
+          expiresAt: null,
+          id: 'tok-1',
+          kind: 'HOOK',
+          revokedAt: null,
+          user: { deactivatedAt: null },
+          userId: '00000000-0000-0000-0000-000000000001',
+        }),
+      },
+      repo: { findMany: vi.fn().mockResolvedValue(existing), upsert },
+    });
+    const git = {
+      branch: 'main',
+      commit: 'abc',
+      is_dirty: false,
+      owner: 'Acme',
+      pr_number: null,
+      remote_url: null,
+      repo: 'My_Widget',
+    };
+    const res = await createApp(makeTestConfig(), deps).request('/v1/events', {
+      body: JSON.stringify({
+        ...BATCH_FIXTURE,
+        session_context: { ...BATCH_FIXTURE.session_context, git },
+      }),
+      headers: {
+        Authorization: 'Bearer cct_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        'Content-Type': 'application/json',
+      },
+      method: 'POST',
+    });
+    expect(res.status).toBe(202);
+    return upsert;
+  }
+  const row = (githubName: string) => ({
+    firstSeenAt: new Date(0),
+    githubId: 1n,
+    githubName,
+    githubOwner: 'acme',
+    id: 'known-repo',
+  });
+
+  it('reuses the row GitHub spells differently instead of creating a second one', async () => {
+    expect(await repoUpserts([row('my_widget')])).not.toHaveBeenCalled();
+  });
+
+  it('creates a row when only a wildcard match came back', async () => {
+    expect(await repoUpserts([row('my-widget')])).toHaveBeenCalledTimes(1);
   });
 });

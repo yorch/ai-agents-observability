@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto';
 import { cookies } from 'next/headers';
 
-import { COOKIE_ACCESS, COOKIE_NEXT, COOKIE_REFRESH, COOKIE_STATE } from './cookie-names';
+import {
+  COOKIE_ACCESS,
+  COOKIE_NEXT,
+  COOKIE_REFRESH,
+  COOKIE_REFRESH_LEGACY,
+  COOKIE_STATE,
+} from './cookie-names';
 
 export { COOKIE_ACCESS, COOKIE_NEXT, COOKIE_REFRESH, COOKIE_STATE };
 
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Wide enough for sign-out to read the token it has to end, as well as refresh.
+const REFRESH_COOKIE_PATH = '/api/auth';
+const LEGACY_REFRESH_COOKIE_PATH = '/api/auth/refresh';
 
 // Only same-origin absolute paths are accepted as post-login redirects.
 // Browsers normalise `\` to `/` and strip tab/CR/LF inside URLs, so `/\evil.example`,
@@ -72,6 +82,14 @@ export function hashState(state: string): string {
   return createHash('sha256').update(state).digest('hex');
 }
 
+function expireRefreshCookie(
+  jar: Awaited<ReturnType<typeof cookies>>,
+  name: string,
+  path: string,
+): void {
+  jar.set(name, '', { httpOnly: true, maxAge: 0, path, sameSite: 'lax', secure: IS_PROD });
+}
+
 export async function setAuthCookies(access: string, refresh: string) {
   const jar = await cookies();
   jar.set(COOKIE_ACCESS, access, {
@@ -84,22 +102,18 @@ export async function setAuthCookies(access: string, refresh: string) {
   jar.set(COOKIE_REFRESH, refresh, {
     httpOnly: true,
     maxAge: 90 * 24 * 60 * 60,
-    path: '/api/auth/refresh',
+    path: REFRESH_COOKIE_PATH,
     sameSite: 'lax',
     secure: IS_PROD,
   });
+  expireRefreshCookie(jar, COOKIE_REFRESH_LEGACY, LEGACY_REFRESH_COOKIE_PATH);
 }
 
 export async function clearAuthCookies() {
   const jar = await cookies();
   jar.delete(COOKIE_ACCESS);
-  jar.set(COOKIE_REFRESH, '', {
-    httpOnly: true,
-    maxAge: 0,
-    path: '/api/auth/refresh',
-    sameSite: 'lax',
-    secure: IS_PROD,
-  });
+  expireRefreshCookie(jar, COOKIE_REFRESH, REFRESH_COOKIE_PATH);
+  expireRefreshCookie(jar, COOKIE_REFRESH_LEGACY, LEGACY_REFRESH_COOKIE_PATH);
 }
 
 export async function setStateCookie(stateHash: string) {
@@ -159,5 +173,5 @@ export async function consumeNextCookie(): Promise<string | null> {
 
 export async function getRefreshCookie(): Promise<string | undefined> {
   const jar = await cookies();
-  return jar.get(COOKIE_REFRESH)?.value;
+  return (jar.get(COOKIE_REFRESH) ?? jar.get(COOKIE_REFRESH_LEGACY))?.value;
 }

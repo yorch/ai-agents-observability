@@ -120,6 +120,13 @@ describe('untrusted helpers', () => {
     expect(cleanUntrustedText('a\u0000\u0007b\nc\td\u009fe\ud800')).toBe('a��b\nc\td�e�');
   });
 
+  it('removes characters a reviewer cannot see but a model reads, and keeps ZWJ and RLM', () => {
+    const tags = [...'run'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+    expect(cleanUntrustedText(`a${tags}b\u202Ec\u2066d\u200Be\u2060f\uFEFFg`)).toBe('abcdefg');
+    const kept = '\u{1F469}\u200D\u{1F4BB} \u200F\u05D0 \u0645\u06CC\u200C\u062E';
+    expect(cleanUntrustedText(kept)).toBe(kept);
+  });
+
   it('walks nested output and only touches untrusted wrappers', () => {
     const out = truncateUntrusted(
       { a: [{ untrusted: true, value: 'x'.repeat(10) }], id: 'y'.repeat(10), n: 1 },

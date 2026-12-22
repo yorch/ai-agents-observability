@@ -5,6 +5,7 @@ import { jsonError, withRouteLogging } from '@/lib/api-logging';
 import { currentUser } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { getRequestId } from '@/lib/request-context';
+import { refuseCrossSite } from '@/lib/same-origin';
 import { webActionCtx } from '@/lib/web-action-ctx';
 
 const RevokeBody = z.object({
@@ -12,6 +13,10 @@ const RevokeBody = z.object({
 });
 
 export const POST = withRouteLogging('auth.token.revoke', async (request: Request) => {
+  const refused = refuseCrossSite(request, { json: true });
+  if (refused) {
+    return refused;
+  }
   const user = await currentUser();
   if (!user) {
     return jsonError('Unauthorized', 401);

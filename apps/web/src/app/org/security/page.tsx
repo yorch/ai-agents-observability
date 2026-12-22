@@ -106,7 +106,7 @@ export default async function OrgSecurityPage({
           value={(transcriptViews + sessionViews).toLocaleString()}
           sub={`${transcriptViews} transcript · ${sessionViews} session`}
         />
-        <Stat label="Data exports" value={exports.toLocaleString()} sub="team + org" />
+        <Stat label="Team roster views" value={exports.toLocaleString()} sub="web + MCP" />
       </div>
 
       {/* Tool-category exposure */}

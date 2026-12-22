@@ -1,9 +1,14 @@
-import { approveConfirmation, OAuthError } from '@ai-agents-observability/oauth';
+import {
+  approveConfirmation,
+  getConfirmationForApproval,
+  OAuthError,
+} from '@ai-agents-observability/oauth';
 
 import { currentUser } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import {
   approvalPath,
+  approvalView,
   denyConfirmation,
   isSameOriginPost,
   isUuid,
@@ -80,6 +85,12 @@ export async function POST(req: Request): Promise<Response> {
   const db = getPrisma();
   try {
     if (decision === 'approve') {
+      // The page offers no Approve button for a change it cannot show in full; a form
+      // posted anyway is refused here.
+      const pending = await getConfirmationForApproval(db, { id, userId: user.id });
+      if (pending && !approvalView(pending.summary).complete) {
+        return see(approvalPath(id, 'incomplete') as string);
+      }
       await approveConfirmation(db, { approvalNonce, id, ...meta, userId: user.id });
       return see(page);
     }
