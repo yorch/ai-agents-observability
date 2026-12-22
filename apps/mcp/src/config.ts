@@ -1,4 +1,8 @@
-import { commaSeparatedList } from '@ai-agents-observability/schemas';
+import {
+  commaSeparatedList,
+  DEFAULT_ORG_MAX_RETENTION_DAYS,
+  DEFAULT_TRANSCRIPT_RETENTION_DAYS,
+} from '@ai-agents-observability/schemas';
 import { z } from 'zod';
 
 /**
@@ -94,6 +98,14 @@ const ConfigSchema = z.object({
     .default(5 * 1024 * 1024),
   mcp_rate_unauth_mcp_per_min_ip: z.coerce.number().int().min(1).default(60),
   node_env: z.enum(['development', 'production', 'test']).default('development'),
+  // The two retention settings belong to ingest, which enforces them. As in apps/web, they are
+  // read here only to say what a change would delete, so a bad one must not stop the boot.
+  org_max_retention_days: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(DEFAULT_ORG_MAX_RETENTION_DAYS)
+    .catch(DEFAULT_ORG_MAX_RETENTION_DAYS),
   port: z.coerce.number().int().min(1).max(65535).default(5000),
 
   // ── Transcript reads (read-only S3 credentials preferred) ──────────────────
@@ -107,6 +119,13 @@ const ConfigSchema = z.object({
     .default(true),
   s3_region: z.string().default('us-east-1'),
   s3_secret_access_key: z.string().min(1),
+
+  transcript_retention_days: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(DEFAULT_TRANSCRIPT_RETENTION_DAYS)
+    .catch(DEFAULT_TRANSCRIPT_RETENTION_DAYS),
 
   // ── Network trust ──────────────────────────────────────────────────────────
   // Number of reverse proxies in front of this service. REQUIRED: there is no
@@ -156,6 +175,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mcp_rate_transcript_bytes_per_10min_user: env.MCP_RATE_TRANSCRIPT_BYTES_PER_10MIN_USER,
     mcp_rate_unauth_mcp_per_min_ip: env.MCP_RATE_UNAUTH_MCP_PER_MIN_IP,
     node_env: env.NODE_ENV,
+    org_max_retention_days: env.ORG_MAX_RETENTION_DAYS,
     port: env.PORT,
     s3_access_key_id: env.S3_ACCESS_KEY_ID,
     s3_bucket: env.S3_BUCKET,
@@ -163,6 +183,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     s3_force_path_style: env.S3_FORCE_PATH_STYLE,
     s3_region: env.S3_REGION,
     s3_secret_access_key: env.S3_SECRET_ACCESS_KEY,
+    transcript_retention_days: env.TRANSCRIPT_RETENTION_DAYS,
     trusted_proxy_count: env.TRUSTED_PROXY_COUNT,
     web_public_url: env.WEB_PUBLIC_URL,
   });

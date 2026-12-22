@@ -57,13 +57,22 @@ async function countExpired(
   return Number(row?.n ?? 0);
 }
 
-/** Null when the change deletes nothing extra, or is already confirmed. */
-async function neededConfirmation(
+export type RetentionImpact = {
+  /** When the next cleanup runs; null while the cleanup job is switched off. */
+  cleanupAt: Date | null;
+  /** Stored transcripts it deletes from this team once the change is saved. */
+  count: number;
+  /** What it deletes if nothing changes. */
+  current: number;
+  teamName: string;
+};
+
+/** What a new override would delete, or null for an unknown team. */
+export async function retentionImpact(
   tx: Tx,
   now: Date,
-  input: SetTeamRetentionInput,
-  guard: NonNullable<SetTeamRetentionInput['guard']>,
-): Promise<RetentionConfirmation | null> {
+  input: { defaultDays: number; maxDays: number; retentionDays: number | null; teamId: string },
+): Promise<RetentionImpact | null> {
   const team = await tx.team.findUnique({
     select: { name: true, retentionDays: true },
     where: { id: input.teamId },
@@ -72,24 +81,43 @@ async function neededConfirmation(
     return null;
   }
   const cleanupAt = await nextCleanupAt(tx, now);
-  const base = {
-    at: cleanupAt ?? now,
+  const countAt = (days: number | null) =>
+    countExpired(tx, {
+      at: cleanupAt ?? now,
+      defaultDays: input.defaultDays,
+      maxDays: input.maxDays,
+      team: { days, id: input.teamId },
+    });
+  return {
+    cleanupAt,
+    count: await countAt(input.retentionDays),
+    current: await countAt(team.retentionDays),
+    teamName: team.name,
+  };
+}
+
+/** Null when the change deletes nothing extra, or is already confirmed. */
+async function neededConfirmation(
+  tx: Tx,
+  now: Date,
+  input: SetTeamRetentionInput,
+  guard: NonNullable<SetTeamRetentionInput['guard']>,
+): Promise<RetentionConfirmation | null> {
+  const impact = await retentionImpact(tx, now, {
     defaultDays: guard.defaultDays,
     maxDays: guard.maxDays,
-  };
-  const count = await countExpired(tx, {
-    ...base,
-    team: { days: input.retentionDays, id: input.teamId },
+    retentionDays: input.retentionDays,
+    teamId: input.teamId,
   });
-  const current = await countExpired(tx, {
-    ...base,
-    team: { days: team.retentionDays, id: input.teamId },
-  });
+  if (!impact) {
+    return null;
+  }
+  const { cleanupAt, count, current, teamName } = impact;
   const token = `${input.retentionDays ?? 'default'}:${count}`;
   if (count <= current || guard.confirm === token) {
     return null;
   }
-  return { cleanupAt, count, stale: guard.confirm !== undefined, teamName: team.name, token };
+  return { cleanupAt, count, stale: guard.confirm !== undefined, teamName, token };
 }
 
 /**

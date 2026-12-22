@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type ActionCtx, webActionPolicy } from '../src/ctx';
 import { updateJobConfig } from '../src/jobs';
-import { setTeamRetention } from '../src/retention';
+import { retentionImpact, setTeamRetention } from '../src/retention';
 import { setTeamRole } from '../src/roles';
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -105,6 +105,23 @@ describe.skipIf(!RUN)('admin write guards (real Postgres)', () => {
     // Lengthening deletes nothing more, so it saves at once.
     expect(await set(200)).not.toHaveProperty('value.confirmation');
     expect(await stored()).toBe(200);
+  });
+
+  it('says what a new retention would delete next to what is deleted anyway', async () => {
+    const at = (retentionDays: number | null) =>
+      retentionImpact(db, new Date(), { ...guard, retentionDays, teamId });
+    const same = await at(200);
+    expect(same).toMatchObject({ count: same?.current, teamName: 'Guarded team' });
+    const shorter = await at(1);
+    expect(shorter?.current).toBe(same?.current);
+    expect(shorter?.count).toBeGreaterThan(same?.count as number);
+    expect(
+      await retentionImpact(db, new Date(), {
+        ...guard,
+        retentionDays: 1,
+        teamId: crypto.randomUUID(),
+      }),
+    ).toBeNull();
   });
 
   it('refuses to overwrite a job someone else changed', async () => {

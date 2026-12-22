@@ -23,6 +23,8 @@ export type McpConfig = Pick<
   | 'mcp_rate_tool_writes_per_min_user'
   | 'mcp_rate_transcript_bytes_per_10min_user'
   | 'mcp_rate_unauth_mcp_per_min_ip'
+  | 'org_max_retention_days'
+  | 'transcript_retention_days'
   | 'trusted_proxy_count'
   | 'web_public_url'
 >;

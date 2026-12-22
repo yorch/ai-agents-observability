@@ -66,6 +66,7 @@ is missing or malformed. The full list and defaults are in `apps/mcp/src/config.
 | `S3_FORCE_PATH_STYLE` | `true` | Set `false` for virtual-host addressing. |
 | `PORT` | `5000` | Listen port inside the container. |
 | `LOG_LEVEL` | `info` | `trace` to `fatal`. |
+| `TRANSCRIPT_RETENTION_DAYS`, `ORG_MAX_RETENTION_DAYS` | `365`, `730` | The same values as ingest, which enforces them. Used here to say how many transcripts a retention change would delete. |
 | `GIT_SHA` / `COMMIT_SHA` | `dev` | Reported by `/health`. |
 
 ### Rate-limit knobs (per process)

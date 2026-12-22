@@ -369,6 +369,10 @@ async function makeCtx(p: CtxParts): Promise<ToolCtx> {
       }
       p.audit.audited = true;
     },
+    retention: {
+      defaultDays: deps.config.transcript_retention_days,
+      maxDays: deps.config.org_max_retention_days,
+    },
     sessionId: prepared.sessionId,
     signal: p.signal,
     tool: tool.name,
