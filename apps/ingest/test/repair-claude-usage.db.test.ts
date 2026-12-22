@@ -376,7 +376,11 @@ describe.skipIf(!RUN_DB_TESTS)('repair-claude-usage (against a real Timescale)',
       ...oldStyle(S, LINES),
     ]);
     await archive(S, LINES);
-    expect((await row(S)).primaryModel).toBe('claude-small');
+    // Ingest used to keep whichever model came first; sessions stored then still say so.
+    await db.session.update({
+      data: { primaryModel: 'claude-small' },
+      where: { sessionId: S },
+    });
     await run(true);
     expect(errors).toEqual([]);
     const repaired = await row(S);
