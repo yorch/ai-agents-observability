@@ -28,7 +28,7 @@ export default async function RequestGrantPage() {
         <Field label="Scope" htmlFor="scope">
           <Select id="scope" name="scope" defaultValue="SINGLE_SESSION">
             <option value="SINGLE_SESSION">A single session</option>
-            <option value="USER_SESSIONS">All sessions for one user</option>
+            <option value="USER_SESSIONS">All sessions of one person</option>
           </Select>
         </Field>
 
@@ -41,14 +41,14 @@ export default async function RequestGrantPage() {
         </Field>
 
         <Field
-          label="GitHub login (for all sessions of one user)"
+          label="Email or GitHub login (for all sessions of one person)"
           htmlFor="targetUser"
           hint="A user ID also works. For privacy, this form does not tell you whether an account or session exists. Check the spelling: an admin closes requests that match nobody."
         >
           <Input
             id="targetUser"
             name="targetUser"
-            placeholder="octocat"
+            placeholder="colleague@example.com or octocat"
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -69,7 +69,7 @@ export default async function RequestGrantPage() {
         <div className="flex gap-2">
           <Button type="submit">Submit request</Button>
           <ButtonLink variant="secondary" href="/me/grants">
-            Cancel
+            See my requests
           </ButtonLink>
         </div>
       </ActionForm>

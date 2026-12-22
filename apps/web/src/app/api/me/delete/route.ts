@@ -23,7 +23,7 @@ export const POST = withRouteLogging('me.delete', async (req: NextRequest) => {
   const outcome = await requestAccountDeletion(await webActionCtx(user.id), {
     reason: typeof body.reason === 'string' ? body.reason : null,
   });
-  if (!outcome.ok && outcome.code === 'last_admin') {
+  if (!outcome.ok && (outcome.code === 'last_admin' || outcome.code === 'conflict')) {
     return NextResponse.json({ error: outcome.message }, { status: 409 });
   }
   if (!outcome.ok) {

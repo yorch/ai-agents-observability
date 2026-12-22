@@ -1,3 +1,4 @@
+import { personLabel } from '@ai-agents-observability/access';
 import {
   getOwnSessionFeedback,
   listActiveSessionShares,
@@ -16,6 +17,7 @@ import { SessionVisuals } from '@/components/me/SessionVisuals';
 import { ShareSessionButton } from '@/components/me/ShareSessionButton';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
+import { grantReason } from '@/lib/grant-text';
 import { getSessionJudgeScores } from '@/lib/judge-queries';
 import '@/lib/queries-config';
 import { pageParams } from '@/lib/route-params';
@@ -121,9 +123,13 @@ export default async function SessionDetailPage({
     .filter((s): s is typeof s & { expiresAt: Date } => s.expiresAt !== null)
     .map((s) => ({
       expiresAt: s.expiresAt,
-      grantee: s.grantee.email ?? (s.grantee.githubLogin ? `@${s.grantee.githubLogin}` : null),
+      grantee: personLabel(s.grantee),
       id: s.id,
       ownShare: s.scope === 'SINGLE_SESSION' && s.grantedByUserId === user.id,
+      reason:
+        s.scope === 'SINGLE_SESSION' && s.grantedByUserId === user.id
+          ? null
+          : grantReason(s.justification),
       userWide: s.scope === 'USER_SESSIONS',
     }));
 

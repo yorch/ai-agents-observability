@@ -1,3 +1,5 @@
+import { personLabel } from '@ai-agents-observability/access';
+import { getGrantForSession } from '@ai-agents-observability/queries/page-queries/me';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftIcon } from '@/components/icons';
@@ -5,7 +7,9 @@ import { SessionDetailHeader } from '@/components/me/SessionDetailHeader';
 import { SessionDetailTabs } from '@/components/me/SessionDetailTabs';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
-import { canViewIndividuals, isOrgViewer, resolveOrgSessionAccess } from '@/lib/roles';
+import { fmtDateTime } from '@/lib/fmt';
+import '@/lib/queries-config';
+import { canViewIndividuals, resolveOrgSessionAccess } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
 import type {
   ModelBreakdownRow,
@@ -81,19 +85,26 @@ export default async function OrgSessionDetailPage({
     notFound();
   }
 
-  const owner = ctx.displayName ?? (ctx.ownerLogin ? `@${ctx.ownerLogin}` : 'Unknown user');
+  const owner = personLabel({ ...ctx, githubLogin: ctx.ownerLogin });
+  const grant = await getGrantForSession(user.id, { ownerUserId: ctx.ownerUserId, sessionId: id });
 
   return (
     <div className="space-y-6">
-      {/* A share recipient or grant holder may be a plain member, for whom
-          search and compare are 404s. */}
-      <div className="flex flex-wrap gap-4 empty:hidden">
-        {isOrgViewer(user.orgRole) && (
+      {/* Search and compare are for org admins; anyone else is here through a share or a grant. */}
+      <div className="flex flex-wrap gap-4">
+        {canViewIndividuals(user.orgRole) ? (
           <Link
             href="/org/search"
             className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
           >
             <ArrowLeftIcon /> Search
+          </Link>
+        ) : (
+          <Link
+            href={grant?.userWide ? `/me/grants/${grant.id}` : '/me/grants'}
+            className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
+          >
+            <ArrowLeftIcon /> {grant?.userWide ? `Sessions of ${owner}` : 'Shared with me'}
           </Link>
         )}
 
@@ -108,6 +119,15 @@ export default async function OrgSessionDetailPage({
           </Link>
         )}
       </div>
+
+      {grant && (
+        <p className="text-sm text-text-2">
+          {grant.shared
+            ? `${owner} shared this session with you until`
+            : 'You can open this session because an org admin approved your request, until'}{' '}
+          {fmtDateTime(grant.expiresAt)} UTC.
+        </p>
+      )}
 
       <SessionDetailHeader
         ownerLabel={owner}

@@ -9,6 +9,7 @@ import {
   useRef,
 } from 'react';
 import type { ActionResult } from '@/lib/action-result';
+import { useActionNotify } from './ActionNotices';
 
 /**
  * Submits `form` through `dispatch` without React's automatic form reset. React
@@ -30,7 +31,8 @@ export function submitKeepingFields(
  * outcome inline — success in `good`, rejection in `crit` — where the plain
  * `<form action={…}>` swallowed both. Children stay server-rendered. The
  * fields keep what was typed whatever the outcome; pass `resetOnSuccess` on a form
- * that adds a new thing, so it is empty for the next one.
+ * that adds a new thing, so it is empty for the next one. Inside `ActionNotices` the outcome
+ * shows there instead.
  */
 export function ActionForm({
   action,
@@ -43,8 +45,13 @@ export function ActionForm({
   className?: string;
   resetOnSuccess?: boolean;
 }) {
+  const notify = useActionNotify();
   const [state, formAction, isPending] = useActionState(
-    async (_prev: ActionResult | null, formData: FormData) => action(formData),
+    async (_prev: ActionResult | null, formData: FormData) => {
+      const result = await action(formData);
+      notify?.(result);
+      return result;
+    },
     null,
   );
   const formRef = useRef<HTMLFormElement>(null);
@@ -64,12 +71,12 @@ export function ActionForm({
       className={className}
     >
       {children}
-      {!isPending && state && !state.ok && (
+      {!notify && !isPending && state && !state.ok && (
         <p role="alert" className="basis-full text-xs text-crit">
           {state.error}
         </p>
       )}
-      {!isPending && state?.ok && (
+      {!notify && !isPending && state?.ok && (
         <p role="status" className="basis-full text-xs text-good">
           {state.message ?? 'Saved.'}
         </p>

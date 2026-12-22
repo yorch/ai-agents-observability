@@ -1,7 +1,7 @@
 import { ReportDigest } from '@/components/reports/ReportDigest';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { getOrgReport } from '@/lib/reporting-queries';
-import { requireOrgViewer } from '@/lib/roles';
+import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { getOrgCostDuration } from '@/lib/scatter-queries';
 import { daysAgo } from '@/lib/time';
 import { getOrgActivityHeatmap, getOrgConcurrency, getOrgTrends } from '@/lib/trend-queries';
@@ -20,7 +20,7 @@ export default async function OrgReportPage({
 }: {
   searchParams: Promise<{ range?: string }>;
 }) {
-  await requireOrgViewer();
+  const { orgRole } = await requireOrgViewer();
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -62,7 +62,12 @@ export default async function OrgReportPage({
         scatter={scatter}
         concurrency={concurrency}
         heatmap={heatmap}
-        drilldownHref={`/org/search?from=${report.period.start}&to=${report.period.end}`}
+        // Session search is for org admins; for a viewer the link would end in a refusal.
+        drilldownHref={
+          canViewIndividuals(orgRole)
+            ? `/org/search?from=${report.period.start}&to=${report.period.end}`
+            : undefined
+        }
         aggregateScatter
       />
     </div>

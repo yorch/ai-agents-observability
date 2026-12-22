@@ -1,5 +1,6 @@
 import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
 import { agentDisplayName, parseDayBound } from '@ai-agents-observability/schemas';
+import Link from 'next/link';
 import { FilterChips } from '@/components/FilterChips';
 import {
   Badge,
@@ -139,8 +140,12 @@ export default async function OrgSearchPage({
 
       {!canView && (
         <div className="rounded-lg border border-border p-6 text-center text-sm text-text-2">
-          Individual session search is not available for your role. You can view aggregate data on
-          the dashboard.
+          Only org admins can search individual sessions. Sessions you were given access to are
+          under{' '}
+          <Link href="/me/grants" className="text-accent underline underline-offset-2">
+            Sharing and access
+          </Link>
+          .
         </div>
       )}
 

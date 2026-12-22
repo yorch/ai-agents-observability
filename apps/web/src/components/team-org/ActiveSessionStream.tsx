@@ -1,5 +1,6 @@
 'use client';
 
+import { personLabel } from '@ai-agents-observability/access';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Cell, EmptyState, Row, Table } from '@/components/ui';
@@ -14,7 +15,9 @@ type ActiveSession = {
   costUsd: number;
   lastEventAt: string;
   ownerDisplayName: string | null;
+  ownerEmail: string | null;
   ownerLogin: string | null;
+  ownerUserId: string;
   primaryModel: string | null;
   repoName: string | null;
   sessionId: string;
@@ -179,15 +182,16 @@ export function ActiveSessionStream({ slug }: { slug: string }) {
           return (
             <Row key={s.sessionId}>
               <Cell className="text-text-2 text-xs">
-                {s.ownerLogin ? (
-                  <Link href={teamHref(slug, 'member', s.ownerLogin)} className="hover:text-text">
-                    {s.ownerDisplayName ?? `@${s.ownerLogin}`}
-                  </Link>
-                ) : (
-                  <span className={s.ownerDisplayName ? undefined : 'text-text-3'}>
-                    {s.ownerDisplayName ?? '—'}
-                  </span>
-                )}
+                <Link
+                  href={teamHref(slug, 'member', s.ownerLogin ?? s.ownerUserId)}
+                  className="hover:text-text"
+                >
+                  {personLabel({
+                    displayName: s.ownerDisplayName,
+                    email: s.ownerEmail,
+                    githubLogin: s.ownerLogin,
+                  })}
+                </Link>
               </Cell>
               <Cell className="text-text-2 text-xs">
                 <Link href={sessionPath} className="hover:text-text">

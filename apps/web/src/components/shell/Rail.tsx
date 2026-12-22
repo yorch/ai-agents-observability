@@ -17,7 +17,6 @@ import { SignOutButton } from './SignOutButton';
 type RailProps = {
   canViewOrg: boolean;
   isAdmin: boolean;
-  showGrants: boolean;
   teams: RailTeam[];
   userLabel: string;
 };
@@ -39,7 +38,7 @@ function initials(name: string): string {
   return letters.toUpperCase();
 }
 
-export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: RailProps) {
+export function Rail({ canViewOrg, isAdmin, teams, userLabel }: RailProps) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const drawerId = useId();
@@ -74,7 +73,7 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
   const activeTeam = canOpenSlug ? slug : (teams[0]?.githubSlug ?? null);
   const activeTeamName = teams.find((t) => t.githubSlug === activeTeam)?.name ?? activeTeam;
 
-  const groups = navGroupsFor(scope, { activeTeam, canViewOrg, isAdmin, showGrants });
+  const groups = navGroupsFor(scope, { activeTeam, canViewOrg, isAdmin });
 
   const scopes: { href: string; scope: Scope }[] = [
     { href: '/me', scope: 'me' },
@@ -130,7 +129,6 @@ export function Rail({ canViewOrg, isAdmin, showGrants, teams, userLabel }: Rail
         <CommandPalette
           canViewOrg={canViewOrg}
           isAdmin={isAdmin}
-          showGrants={showGrants}
           teamName={activeTeamName}
           teamSlug={activeTeam}
         />
