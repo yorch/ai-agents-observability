@@ -18,8 +18,11 @@ const OWN_NOTIFY =
 export type NotifyEdit =
   /** `text` is the new file content; null when the file is already right. */
   | { kind: 'ok'; text: string | null }
-  /** The user has their own `notify`; Codex accepts only one. */
-  | { kind: 'taken'; current: string }
+  /**
+   * The user has their own `notify`; Codex accepts only one. `text` is the file without the
+   * lines aiot left in it (a second `notify` makes the whole file invalid), null when none.
+   */
+  | { kind: 'taken'; current: string; text: string | null }
   /** Another program's `notify` calls our wrapper (Codex's computer-use helper chains this way). */
   | { kind: 'chained' };
 
@@ -27,12 +30,16 @@ function splitBom(raw: string): [bom: string, text: string] {
   return raw.startsWith('\ufeff') ? ['\ufeff', raw.slice(1)] : ['', raw];
 }
 
+/** Bun's TOML parser does not read all of TOML: dates and times fail, for one. */
 function topLevelNotify(text: string): unknown {
   let parsed: unknown;
   try {
     parsed = Bun.TOML.parse(text);
   } catch (err) {
-    throw new Error(`cannot parse it as TOML (${(err as Error).message}); not changed`);
+    throw new Error(
+      `cannot parse it as TOML (${(err as Error).message}); not changed. If Codex accepts the ` +
+        'file, it uses something the parser in aiot does not support, such as a date',
+    );
   }
   return (parsed as { notify?: unknown }).notify;
 }
@@ -49,7 +56,11 @@ export function addNotify(raw: string, wrapperPath: string): NotifyEdit {
   if (current !== undefined) {
     return mentionsWrapper(current)
       ? { kind: 'chained' }
-      : { current: JSON.stringify(current), kind: 'taken' };
+      : {
+          current: JSON.stringify(current),
+          kind: 'taken',
+          text: base === text ? null : bom + base,
+        };
   }
   // The first line of a TOML file is the one place that is top-level whatever
   // follows. JSON's string escapes are a subset of a TOML basic string's.

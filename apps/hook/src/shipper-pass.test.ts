@@ -64,7 +64,7 @@ function serve(statusFor: (id: string, requestNumber: number) => number): string
   server = Bun.serve({
     fetch(req) {
       const id = new URL(req.url).pathname.split('/').pop() ?? '';
-      if (id === 'health') {
+      if (id === 'health' || id === 'readyz') {
         return new Response('ok');
       }
       seen.push(id);
@@ -166,6 +166,35 @@ describe('an answer that says nothing about the transcript', () => {
       }
       expect(readMarker(A).attempts).toBeUndefined();
       expect(login).toBe(0);
+    });
+  }
+});
+
+describe('a 500 while /health answers', () => {
+  for (const [postgres, attempts] of [
+    ['error', undefined],
+    ['ok', 1],
+  ] as const) {
+    it(`with postgres ${postgres} in /readyz: attempts ${attempts}`, async () => {
+      const id = newSessionId();
+      mark(id);
+      server = Bun.serve({
+        fetch(req) {
+          const { pathname } = new URL(req.url);
+          if (pathname === '/health') {
+            return new Response('ok');
+          }
+          return pathname === '/readyz'
+            ? Response.json({ checks: { postgres, s3: 'ok' }, ok: postgres === 'ok' })
+            : new Response('{}', { status: 500 });
+        },
+        port: 0,
+      });
+      setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
+      for (let sweep = 0; sweep < (attempts ?? 12); sweep++) {
+        await shipPass({ mode: 'resident' });
+      }
+      expect(readMarker(id).attempts).toBe(attempts);
     });
   }
 });

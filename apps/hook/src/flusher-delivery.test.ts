@@ -168,6 +168,48 @@ describe('flusher retry budget', () => {
     });
   }
 
+  // An ingest before it answered 503 for this: every route that needs Postgres is a 500,
+  // /health is fine, and only /readyz tells. Its overall status must not decide: the last
+  // case has a database, so there the batch is still the suspect.
+  for (const c of [
+    { kept: 5, name: 'postgres down', readyz: { checks: { postgres: 'error', s3: 'ok' } } },
+    { kept: 0, name: 'only s3 down', readyz: { checks: { postgres: 'ok', s3: 'error' } } },
+    { kept: 0, name: 'no /readyz to ask', readyz: null },
+  ]) {
+    it(`500 while /health answers, ${c.name}: keeps ${c.kept} of 5 rows`, async () => {
+      const dbPath = seedQueue(5);
+      const server = Bun.serve({
+        fetch: (req) => {
+          const { pathname } = new URL(req.url);
+          if (pathname === '/health') {
+            return Response.json({ ok: true });
+          }
+          if (pathname === '/readyz') {
+            return c.readyz
+              ? Response.json({ ...c.readyz, ok: false }, { status: 503 })
+              : new Response('404 page not found', { status: 404 });
+          }
+          return Response.json({ error: 'Internal server error' }, { status: 500 });
+        },
+        port: 0,
+      });
+      process.env.INGEST_BASE_URL = `http://127.0.0.1:${server.port}`;
+      try {
+        await runUntil((s) => s.length > MAX_ATTEMPTS + 5);
+      } finally {
+        server.stop(true);
+      }
+      const db = new Database(dbPath);
+      const left = db
+        .query<{ a: number | null; c: number }, []>(
+          'SELECT COUNT(*) AS c, MAX(attempts) AS a FROM events_queue',
+        )
+        .get();
+      db.close();
+      expect(left).toEqual({ a: c.kept > 0 ? 0 : null, c: c.kept });
+    });
+  }
+
   // Whatever answers here is not ingest, however successful it looks.
   for (const [name, answer] of [
     ['an HTML 200 (captive portal)', () => new Response('<html>sign in</html>')],
@@ -213,7 +255,7 @@ describe('flusher retry budget', () => {
         if (new URL(req.url).pathname === '/health') {
           return new Response('ok');
         }
-        posts++;
+        posts += req.method === 'POST' ? 1 : 0; // not the /readyz probe
         return new Response('boom', { status: 500 });
       },
       port: 0,
@@ -421,8 +463,12 @@ describe('flusher timeouts and robustness', () => {
     let posts = 0;
     const server = Bun.serve({
       fetch: (req) => {
-        if (new URL(req.url).pathname === '/health') {
+        const { pathname } = new URL(req.url);
+        if (pathname === '/health') {
           return healthy ? new Response('ok') : new Promise<Response>(() => {});
+        }
+        if (pathname === '/readyz') {
+          return new Response('not found', { status: 404 });
         }
         posts++;
         return new Promise<Response>(() => {});

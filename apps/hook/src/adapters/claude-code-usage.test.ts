@@ -780,6 +780,21 @@ describe('claudeCodeAdapter subagent usage', () => {
     expect(drainTail('subagent-stop', subagentStop())).toEqual([]); // at its cursor
   });
 
+  // A fork or a compaction: the file starts with the parent's own lines.
+  it('leaves the parent’s copied turns to the parent’s Stop', () => {
+    batch(); // the parent's first turn is read; p1 below is the turn in progress
+    const current = blockLine('p1', 'msg_p1', `${T}1.000Z`, toolUse('toolu_p'));
+    writeFileSync(transcript, assistantLine('a1', `${T}0.000Z`, USAGE) + current);
+    writeFileSync(
+      agentFile,
+      current + blockLine('s1', 'msg_s1', `${T}2.000Z`, text, USAGE, { isSidechain: true }),
+    );
+    const fromAgent = drainTail('subagent-stop', subagentStop()).flat();
+    expect(fromAgent.map((e) => e.ts)).toEqual([`${T}2.000Z`]);
+    expect(batch()?.map((e) => [e.ts, e.turn_number])).toEqual([[`${T}1.000Z`, 2]]);
+    expect(drainTail('session-end', stopPayload())).toEqual([]); // nothing was left behind
+  });
+
   it('does not disturb the main transcript’s cursor or ordinals', () => {
     drainTail('subagent-stop', subagentStop());
     expect(batch()?.map((e) => e.turn_number)).toEqual([1]);

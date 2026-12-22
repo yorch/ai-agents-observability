@@ -624,6 +624,16 @@ describe('codex notify wiring in config.toml', () => {
     expect(exists('.codex/config.toml.aiot-backup')).toBe(false);
   });
 
+  it("repairs a file an earlier version broke by adding a second notify to the user's", () => {
+    const own = 'notify = ["/usr/bin/mine"]\nmodel = "x"\n';
+    writeFile('.codex/config.toml', `${own}notify = ["${wrapper()}"]\n`);
+    const { err, value } = captureStderr(() => cfg().apply?.(BIN));
+    expect(value).toBeNull();
+    expect(err).toContain('/usr/bin/mine');
+    expect(err).not.toContain('Nothing was changed');
+    expect(toml()).toBe(own);
+  });
+
   it('moves the line an earlier version left inside a table', () => {
     writeFile(
       '.codex/config.toml',
@@ -653,6 +663,16 @@ describe('codex notify wiring in config.toml', () => {
     expect(value).toBeNull();
     expect(err).toContain('config.toml');
     expect(toml()).toBe('model = \n');
+  });
+
+  it('says a file with a date may be fine, and how to wire it by hand', () => {
+    const before = 'since = 1979-05-27T07:32:00Z\n';
+    writeFile('.codex/config.toml', before);
+    const { err, value } = captureStderr(() => cfg().apply?.(BIN));
+    expect(value).toBeNull();
+    expect(err).toContain('does not support');
+    expect(err).toContain(`notify = ["${wrapper()}"]`);
+    expect(toml()).toBe(before);
   });
 
   it('writes through a symlinked config.toml instead of replacing the link', () => {

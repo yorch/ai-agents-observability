@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import type { Database } from 'bun:sqlite';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { log } from './log';
@@ -12,6 +13,12 @@ import { agentStateRoot } from './paths';
 // store a second copy of it, and session totals only ever add up. The server cannot
 // tell the two apart, so the hook leaves a note here and import leaves out what the
 // hooks already sent.
+//
+// The tool hooks leave no note (they do no file work), so when capture starts in the middle
+// of a turn (hooks just installed, or resumed) the first note is written by a later hook and
+// would leave the tool calls captured before it to be imported again. That hook looks for them
+// in the queue (firstQueuedToolTs). The ones already delivered by then are gone from there: a
+// resident install delivers every few seconds, so there such a turn can still be counted twice.
 //
 // One tiny file per session, never swept: agents keep their history for months, and a
 // forgotten session is one that can be double-counted. `purge-local` removes them.
@@ -43,6 +50,36 @@ export function noteLiveSession(agentType: string, sessionId: string, since: num
     if ((err as { code?: unknown }).code !== 'EEXIST') {
       log('warn', 'hook.live_session.note_failed', { message: (err as Error).message });
     }
+  }
+}
+
+/** Does this machine have a note of the session yet? */
+export function hasLiveNote(agentType: string, sessionId: string): boolean {
+  return existsSync(ledgerPath(agentType, sessionId));
+}
+
+/**
+ * When the oldest tool call of a session still in the queue was captured (epoch ms), or null.
+ * Reads the queue until it finds one, so only for a session without a note. Only tool events:
+ * the ts of a turn read from a transcript is when the turn happened, not when it was captured.
+ * Never throws.
+ */
+export function firstQueuedToolTs(db: Database, sessionId: string): number | null {
+  try {
+    const row = db
+      .query<{ ts: string }, [string]>(
+        `SELECT ts FROM events_queue
+         WHERE instr(payload_json, ?1) > 0
+           AND json_extract(payload_json, '$.session_id') = ?1
+           AND json_extract(payload_json, '$.event_type') IN ('PreToolUse', 'PostToolUse')
+         ORDER BY ts LIMIT 1`,
+      )
+      .get(sessionId);
+    const ts = row ? Date.parse(row.ts) : Number.NaN;
+    return Number.isNaN(ts) ? null : ts;
+  } catch (err) {
+    log('warn', 'hook.live_session.scan_failed', { message: (err as Error).message });
+    return null;
   }
 }
 

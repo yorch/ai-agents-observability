@@ -70,7 +70,9 @@ Rules the seam has accumulated, every one of them learned the hard way:
 - **A subagent's turns are in its own file**, `<session>/subagents/agent-<id>.jsonl`, never
   in the parent's. They become `Stop` events of the parent session with `metadata.agent_id`
   and NO `turn_number` (that ordinal is the main transcript's). Their transcripts are not
-  uploaded.
+  uploaded. A forked or compacting subagent's file starts with a copy of the parent's lines,
+  uuids included; SubagentStop skips those the parent's cursor has not reached yet, or the
+  copy would take the event id of the parent's own turn.
 - **`metadata` is provenance, never content.** An adapter's known-key list is
   "captured elsewhere, don't duplicate" — it is *not* the privacy boundary. The
   boundary is `admitsToMetadata()` (`packages/schemas/src/metadata-safety.ts`),
@@ -176,7 +178,9 @@ Claude Code JSONL, Codex rollout JSONL, OpenCode's read-only SQLite store, and t
 Pi/OMP session JSONL family. Imported events use deterministic IDs and original
 timestamps so reruns deduplicate. Live events do not (only Claude Code's turns share
 their ids with import), so importing a live-captured session would count it twice:
-`hook-entry` notes each session it captures (`lib/live-sessions.ts`, non-tool hooks only)
+`hook-entry` notes each session it captures (`lib/live-sessions.ts`, non-tool hooks only;
+when capture starts mid-turn the note goes back to the first tool call still in the queue, so
+only calls already delivered by then can be imported twice)
 and import leaves out what `ImportSource.importsBesideLive` rejects. Imports must still walk skipped history to preserve
 turn ordinals and cumulative token baselines. Never put prompt, response, or tool
 content into event metadata. Transcript sources pass through the same client-side
@@ -305,8 +309,13 @@ not module import time, so daemon restarts and tests observe config changes.
   flusher, shipper and drain rename it to `queue.db.corrupt-<ms>`, count its events (a `+`
   line, "at least", when they cannot be read), and carry the install mode over. Only
   SQLITE_CORRUPT/SQLITE_NOTADB qualify, and only if the file is still the one that failed
-  (inode taken before the open), so two processes cannot move a fresh queue. `status` reports
-  the damage and changes nothing.
+  (inode taken before the open, compared again under the lock). Every process on the machine
+  meets the damage at once, so recovery is serialised by SQLite's own lock on an empty
+  `queue.db.recovery-lock` (the OS frees it when the holder dies; a hook waits at most 500 ms)
+  and the new queue is built, mode included, as `queue.db.new` and renamed over the old one: a
+  path that is missing or half-made for a moment is one another hook creates its own queue at,
+  and that queue was then moved aside with its events. `status` reports the damage and changes
+  nothing.
   **Reporting is the LAST thing a hook does and never happens on the tool path.** Only a hook whose events
   include a `DRAIN_TRIGGERS` type (Stop, SubagentStop, SessionEnd, SessionStart) reports, after the ship
   marker, the SessionEnd tail and the drainer spawn, and only while the 950 ms deadline has time left
@@ -458,8 +467,12 @@ Each one is here because the obvious version of it is wrong.
   mode makes every deferred row and marker due at once, so the recovered drainer delivers
   the backlog in the same pass; a pass that was merely idle resets nothing. Only a response that
   can blame the payload counts toward `MAX_ATTEMPTS` (`lib/ingest.ts`): a 4xx other than
-  401/404/405/429, or a 500 or timeout while `/health` answers. 502/503/504 are a proxy in
-  front of a dead ingest and cost nothing, like a refused connection. **A 2xx is "delivered"
+  401/404/405/429, or a 500 or timeout while `/health` answers and `/readyz` does not say
+  `checks.postgres` is down. 502/503/504 are a proxy in front of a dead ingest, or ingest
+  without its database, and cost nothing, like a refused connection. Ingest answers 503 for a
+  Postgres outage itself; `/readyz` is for one that is not upgraded yet (it answered 500 to
+  everything, and `/health` makes no database call). A server or proxy without `/readyz`
+  gives no verdict, and then `/health` decides alone: production proxies do not expose it. **A 2xx is "delivered"
   only with ingest's JSON body**, and every request uses `redirect: 'manual'`: a login page's
   200 used to delete the rows. A drainer prunes 7-day-old rows only while it has a usable
   token, like the resident flusher.
