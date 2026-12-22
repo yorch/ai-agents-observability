@@ -62,6 +62,10 @@ costs the whole request, not one event.
 `ended_at` moves. `status` follows: work after the end (a prompt or a tool call, not a
 Notification) makes it ACTIVE again.
 
+**`primary_model` is the main agent's first model.** Claude Code's subagent turns carry
+`metadata.agent_id` and arrive before the parent's, so a subagent's model only stands in until
+the main agent names its own.
+
 ## Transcripts are re-shipped, and must re-store
 
 Agents ship a **growing** transcript: Claude Code on every Stop, opencode on every

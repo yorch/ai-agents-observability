@@ -3445,7 +3445,9 @@ async function seedCompanionEvents() {
     FROM (
       SELECT session_id,
              COUNT(*) AS calls,
-             COUNT(*) FILTER (WHERE tool_exit_status <> 0) AS errors
+             COUNT(*) FILTER (
+               WHERE tool_exit_status <> 0 AND tool_was_denied IS DISTINCT FROM true
+             ) AS errors
       FROM events
       WHERE event_type = 'PostToolUse' AND tool_name IS NOT NULL
       GROUP BY session_id
