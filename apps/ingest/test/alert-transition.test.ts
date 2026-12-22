@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { applyAlertTransition } from '../src/jobs/alert-transition';
 
-type OpenEvent = { id: bigint; resolvedAt: Date | null };
+type OpenEvent = { id: bigint; resolvedAt: Date | null; severity: 'critical' | 'warn' };
 
 function makeDb(initialOpen: OpenEvent | null) {
   let open = initialOpen;
@@ -15,7 +15,7 @@ function makeDb(initialOpen: OpenEvent | null) {
     alertEvent: {
       create: vi.fn(async (args: { data: unknown }) => {
         created.push(args.data);
-        open = { id: 99n, resolvedAt: null };
+        open = { id: 99n, resolvedAt: null, severity: 'warn' };
         return open;
       }),
       findFirst: vi.fn(async () => open),
@@ -49,14 +49,29 @@ describe('applyAlertTransition', () => {
   });
 
   it('does not double-fire when an open event already exists (idempotent)', async () => {
-    const withOpen = makeDb({ id: 7n, resolvedAt: null });
+    const withOpen = makeDb({ id: 7n, resolvedAt: null, severity: 'warn' });
     const outcome = await applyAlertTransition(asDb(withOpen), 'rule-1', FIRING);
     expect(outcome).toBe('noop');
     expect(withOpen._created).toHaveLength(0);
   });
 
+  it('escalates an open warning once, and never downgrades it', async () => {
+    const withOpen = makeDb({ id: 7n, resolvedAt: null, severity: 'warn' });
+    const critical = { details: { currentCost: 300 }, severity: 'critical' as const };
+    expect(await applyAlertTransition(asDb(withOpen), 'rule-1', critical)).toBe('escalated');
+    expect(withOpen.alertEvent.update).toHaveBeenCalledWith({
+      data: { details: { currentCost: 300 }, severity: 'critical' },
+      where: { id: 7n },
+    });
+
+    const already = makeDb({ id: 7n, resolvedAt: null, severity: 'critical' });
+    expect(await applyAlertTransition(asDb(already), 'rule-1', critical)).toBe('noop');
+    expect(await applyAlertTransition(asDb(already), 'rule-1', FIRING)).toBe('noop');
+    expect(already.alertEvent.update).not.toHaveBeenCalled();
+  });
+
   it('resolves the open event once when the condition clears', async () => {
-    const withOpen = makeDb({ id: 7n, resolvedAt: null });
+    const withOpen = makeDb({ id: 7n, resolvedAt: null, severity: 'warn' });
     const outcome = await applyAlertTransition(asDb(withOpen), 'rule-1', null);
     expect(outcome).toBe('resolved');
     expect(withOpen._resolved).toEqual([7n]);

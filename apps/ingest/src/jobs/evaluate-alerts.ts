@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
+import { getSpendSpike } from '@ai-agents-observability/queries/spend-spike';
 import {
   AUTONOMY_SURGE_CRITICAL,
   AUTONOMY_SURGE_MIN_SESSIONS,
@@ -32,9 +33,6 @@ import {
   SECRET_EXPOSURE_CLASSES_IN_ALERT,
   SECRET_EXPOSURE_DEFAULT_THRESHOLD,
   SECRET_EXPOSURE_WINDOW_DAYS,
-  SPEND_SPIKE_BASELINE_DAYS,
-  SPEND_SPIKE_CRITICAL_SIGMA,
-  SPEND_SPIKE_WARN_SIGMA,
   SPEND_SPIKE_WINDOW_DAYS,
   TEAM_SPEND_SPIKE_BASELINE_DAYS,
   TEAM_SPEND_SPIKE_CRITICAL_SIGMA,
@@ -85,54 +83,12 @@ function paramsObject(params: unknown): Record<string, unknown> {
 }
 
 async function evalSpendSpike(db: AlertsDb): Promise<Evaluation> {
-  const now = Date.now();
-  const windowStart = new Date(now - SPEND_SPIKE_WINDOW_DAYS * 86_400_000);
-  const baselineStart = new Date(
-    now - (SPEND_SPIKE_WINDOW_DAYS + SPEND_SPIKE_BASELINE_DAYS) * 86_400_000,
-  );
-
-  const rows = await db.$queryRaw<{ avg_cost: number; current: number; stddev_cost: number }[]>(
-    Prisma.sql`
-      WITH cur AS (
-        SELECT COALESCE(SUM(s.total_cost_usd), 0) AS current
-        FROM interactive_sessions s
-        JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-        LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-        WHERE s.started_at >= ${windowStart}
-          AND COALESCE(vp.share_metadata_with_org, true) = true
-      ),
-      base AS (
-        SELECT AVG(daily) AS avg_cost, STDDEV(daily) AS stddev_cost
-        FROM (
-          SELECT date_trunc('day', s.started_at) AS day, SUM(s.total_cost_usd) AS daily
-          FROM interactive_sessions s
-          JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-          LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-          WHERE s.started_at >= ${baselineStart} AND s.started_at < ${windowStart}
-            AND COALESCE(vp.share_metadata_with_org, true) = true
-          GROUP BY date_trunc('day', s.started_at)
-        ) d
-      )
-      SELECT cur.current, base.avg_cost, base.stddev_cost FROM cur, base
-    `,
-  );
-
-  const current = Number(rows[0]?.current ?? 0);
-  const avg = Number(rows[0]?.avg_cost ?? 0);
-  const stddev = Number(rows[0]?.stddev_cost ?? 0);
-  if (avg <= 0 || stddev <= 0 || current <= avg + SPEND_SPIKE_WARN_SIGMA * stddev) {
+  const spike = await getSpendSpike(db);
+  if (!spike) {
     return null;
   }
-  return {
-    details: {
-      avgCost: avg,
-      currentCost: current,
-      sigma: (current - avg) / stddev,
-      stddev,
-      windowDays: SPEND_SPIKE_WINDOW_DAYS,
-    },
-    severity: current > avg + SPEND_SPIKE_CRITICAL_SIGMA * stddev ? 'critical' : 'warn',
-  };
+  const { severity, ...stats } = spike;
+  return { details: { ...stats, windowDays: SPEND_SPIKE_WINDOW_DAYS }, severity };
 }
 
 async function evalHighErrorRate(db: AlertsDb): Promise<Evaluation> {
@@ -849,8 +805,8 @@ export async function runEvaluateAlerts(
   const jobName = 'evaluate-alerts';
   await withJobRun(db, jobName, logger, async () => {
     const rules = (await db.alertRule.findMany({ where: { enabled: true } })) as RuleRow[];
-    // Load notification channels once; only newly-FIRED transitions notify (no
-    // spam on still-firing or resolved). Delivery is best-effort and never throws.
+    // Load notification channels once; only a newly FIRED alert and a rise to
+    // critical notify (no spam on still-firing or resolved). Delivery is best-effort and never throws.
     const channels = await db.alertChannelConfig.findMany({ where: { enabled: true } });
     let fired = 0;
     let resolved = 0;
@@ -867,7 +823,7 @@ export async function runEvaluateAlerts(
           continue;
         }
         const outcome = await applyAlertTransition(db, rule.id, evaluation);
-        if (outcome === 'fired') {
+        if (outcome === 'fired' || outcome === 'escalated') {
           fired++;
           if (evaluation && channels.length > 0) {
             const payload = buildAlertPayload(

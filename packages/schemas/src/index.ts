@@ -3,7 +3,7 @@ export const EVENTS_API_VERSION = '1' as const;
 export { agentDisplayName, DEFAULT_AGENT_TYPE, multiAgentLabels } from './agent-display';
 export type { AgentDefinition, AgentTypeKey } from './agent-registry';
 export { ADAPTER_AGENT_TYPES, AGENT_REGISTRY, AGENT_TYPES } from './agent-registry';
-export type { AlertRuleType, AlertSeverity, BudgetThresholdParams } from './alerts';
+export type { AlertRuleType, AlertSeverity, BudgetThresholdParams, SpendSpike } from './alerts';
 export {
   AUTONOMY_SURGE_CRITICAL,
   AUTONOMY_SURGE_MIN_SESSIONS,
@@ -16,6 +16,7 @@ export {
   DISALLOWED_MODEL_CRITICAL_MULTIPLE,
   DISALLOWED_MODEL_DEFAULT_USD,
   DISALLOWED_MODEL_WINDOW_DAYS,
+  detectSpendSpike,
   ERROR_RATE_CRITICAL,
   ERROR_RATE_MIN_CALLS,
   ERROR_RATE_WARN,
@@ -37,8 +38,10 @@ export {
   SECRET_EXPOSURE_WINDOW_DAYS,
   SPEND_SPIKE_BASELINE_DAYS,
   SPEND_SPIKE_CRITICAL_SIGMA,
+  SPEND_SPIKE_MIN_BASELINE_DAYS,
   SPEND_SPIKE_WARN_SIGMA,
   SPEND_SPIKE_WINDOW_DAYS,
+  spendSpikeRange,
   TEAM_SPEND_SPIKE_BASELINE_DAYS,
   TEAM_SPEND_SPIKE_CRITICAL_SIGMA,
   TEAM_SPEND_SPIKE_MIN_BASELINE_DAYS,
@@ -164,6 +167,7 @@ export type { ModelPrice, PriceTable, RequestPricing } from './price-table';
 export { isRequestPriced, PriceTableSchema, requestCostUsd } from './price-table';
 export type { RepoConfig } from './repo-config';
 export { parseRepoConfig, RepoConfigSchema } from './repo-config';
+export { DEFAULT_ORG_MAX_RETENTION_DAYS, DEFAULT_TRANSCRIPT_RETENTION_DAYS } from './retention';
 export type {
   RubricOutcome,
   RubricQuestion,

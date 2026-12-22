@@ -9,8 +9,6 @@ import {
   type ModelPolicySnapshot,
   parseBudgetThresholdParams,
   SPEND_SPIKE_BASELINE_DAYS,
-  SPEND_SPIKE_CRITICAL_SIGMA,
-  SPEND_SPIKE_WARN_SIGMA,
   SPEND_SPIKE_WINDOW_DAYS,
   TEAM_SPEND_SPIKE_BASELINE_DAYS,
   TEAM_SPEND_SPIKE_CRITICAL_SIGMA,
@@ -28,6 +26,7 @@ import {
 } from './effectiveness-queries';
 import { searchTranscriptMatches } from './search-queries';
 import { type FrictionBand, frictionBandWhere } from './sessions-queries';
+import { getSpendSpike } from './spend-spike';
 import { daysAgo } from './time';
 import { labelToolRows } from './tool-usage';
 
@@ -1578,62 +1577,19 @@ export async function getDailyToolVolume(since: Date): Promise<DailyToolVolumeRo
   }));
 }
 
-/** Anomaly detection: cost spikes (>2σ over trailing 14-day baseline) and error spikes. */
+/** Anomaly detection: cost spikes (see detectSpendSpike) and error spikes. */
 export async function getAnomalies(): Promise<AnomalyRow[]> {
   const prisma = getPrisma();
   const anomalies: AnomalyRow[] = [];
 
-  // Cost spike detection: compare the recent window vs the prior baseline window.
   const now = new Date();
-  const last7 = new Date(now.getTime() - SPEND_SPIKE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const baselineStart = new Date(
-    now.getTime() - (SPEND_SPIKE_WINDOW_DAYS + SPEND_SPIKE_BASELINE_DAYS) * 24 * 60 * 60 * 1000,
-  );
-
-  const [currentPeriod, baseline] = await Promise.all([
-    prisma.session.aggregate({
-      _sum: { totalCostUsd: true },
-      where: {
-        // The baseline this is compared against is a guarded raw query. Leaving
-        // the current window unguarded means a CI fleet's spend registers as an
-        // anomaly against a human-only baseline.
-        runKind: 'INTERACTIVE',
-        startedAt: { gte: last7 },
-        user: {
-          deactivatedAt: null,
-          OR: [{ visibilityPolicy: { shareMetadataWithOrg: true } }, { visibilityPolicy: null }],
-        },
-      },
-    }),
-    prisma.$queryRaw<{ avg_cost: number; stddev_cost: number }[]>(Prisma.sql`
-      SELECT
-        AVG(daily_cost)    AS avg_cost,
-        STDDEV(daily_cost) AS stddev_cost
-      FROM (
-        SELECT
-          date_trunc('day', s.started_at)  AS day,
-          SUM(s.total_cost_usd)            AS daily_cost
-        FROM interactive_sessions s
-        JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-        LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-        WHERE s.started_at >= ${baselineStart}
-          AND s.started_at < ${last7}
-          AND COALESCE(vp.share_metadata_with_org, true) = true
-        GROUP BY date_trunc('day', s.started_at)
-      ) daily
-    `),
-  ]);
-
-  const currentCost = Number(currentPeriod._sum.totalCostUsd ?? 0);
-  const avgCost = Number(baseline[0]?.avg_cost ?? 0);
-  const stddev = Number(baseline[0]?.stddev_cost ?? 0);
-
-  if (avgCost > 0 && stddev > 0 && currentCost > avgCost + SPEND_SPIKE_WARN_SIGMA * stddev) {
+  const spike = await getSpendSpike(prisma, now);
+  if (spike) {
     anomalies.push({
       kind: 'spend_spike',
       label: 'Spend spike',
-      message: `Last ${SPEND_SPIKE_WINDOW_DAYS}-day cost ($${currentCost.toFixed(2)}) is more than ${SPEND_SPIKE_WARN_SIGMA}σ above the ${SPEND_SPIKE_BASELINE_DAYS}-day baseline ($${avgCost.toFixed(2)} ± $${stddev.toFixed(2)}/day).`,
-      severity: currentCost > avgCost + SPEND_SPIKE_CRITICAL_SIGMA * stddev ? 'critical' : 'warn',
+      message: `Spend averaged $${spike.currentCost.toFixed(2)}/day over the last ${SPEND_SPIKE_WINDOW_DAYS} days, ${spike.sigma.toFixed(1)}σ above the ${SPEND_SPIKE_BASELINE_DAYS}-day baseline ($${spike.avgCost.toFixed(2)} ± $${spike.stddev.toFixed(2)}/day).`,
+      severity: spike.severity,
     });
   }
 
