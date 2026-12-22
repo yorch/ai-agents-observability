@@ -450,10 +450,34 @@ describe('credential formats', () => {
     ['code assignment', `const apiKey = '${body.slice(0, 20)}'`, 'env-secret'],
     ['amqp', 'amqp://user:pa55word@host/v', 'connection-string'],
     ['rediss', 'rediss://:pa55word@host:6379', 'connection-string'],
+    ['basic auth header', `Authorization: Basic ${btoa('bob:hunter2')}`, 'generic-api-key'],
+    ['basic auth in JSON', `{"Authorization":"Basic ${btoa('bob:hunter2')}"}`, 'generic-api-key'],
+    [
+      'Slack webhook',
+      `https://hooks.slack.com/services/${'T0000/B0000'}/${body.slice(0, 24)}`,
+      'slack-token',
+    ],
+    ['Google client secret', `GOCSPX-${body.slice(0, 28)}`, 'generic-api-key'],
+    ['URL-encoded key', `key%3Dsk-${body}`, 'generic-api-key'],
+    ['key after an escape', String.raw`out\nsk-${body}`, 'generic-api-key'],
+    ['coloured key', `\u001b[32msk-${body}`, 'generic-api-key'],
+    ['env password without a digit', 'PASSWORD=hunterhunter', 'env-secret'],
+    ['PGPASSWORD', 'PGPASSWORD=hunterhunter psql -h db', 'env-secret'],
+    ['quoted env password', `MYSQL_ROOT_PASSWD='hunterhunter x'`, 'env-secret'],
+    ['db_pwd', 'db_pwd=hunter22/x', 'env-secret'],
+    ['curl -u', 'curl -s -u bob:hunterhunter https://h/x', 'env-secret'],
+    ['curl, combined and quoted', 'curl -sSu "bob:hunterhunter" https://h/x', 'env-secret'],
+    ['curl --user, next line', 'curl https://h/x \\\n  --user bob:hunterhunter', 'env-secret'],
+    ['--password', 'mysql --user=bob --password hunterhunter db', 'env-secret'],
+    ['--password=', 'mysql --password=hunterhunter db', 'env-secret'],
+    ['--db-password quoted', 'tool --db-password "hunterhunter b"', 'env-secret'],
+    ['env reference with a default', `API_KEY=${'$'}{KEY:-hunterhunter}`, 'env-secret'],
     ['driver suffix', 'postgresql+asyncpg://u:pa55word@h/db', 'connection-string'],
   ];
   const secretOf = (text: string) =>
-    text.match(/hunter2|Sup3rS3cret|pa55word|aB3dE5fG7hJ9|abcdefghijkl|ABCDEFGHIJ/)?.[0] as string;
+    text.match(
+      /hunterhunter|hunter2|Ym9iOmh1bnRlcjI|Sup3rS3cret|pa55word|aB3dE5fG7hJ9|abcdefghijkl|ABCDEFGHIJ/,
+    )?.[0] as string;
 
   it.each(cases)('%s, alone and inside a transcript line', (_name, sample, flag) => {
     const plain = redact(sample);
@@ -584,6 +608,26 @@ describe('ordinary transcript content is left alone', () => {
     'https://github.com/org/repo/pull/123#discussion_r1234567890',
     'The bearer of this letter is authorized',
     'Task: sk-learn and risk-assessment-for-the-quarter',
+    'task-abcdefghijklmnopqrstuvwxyz and disk-abcdefghijklmnopqrst1234',
+    'PWD=/home/user1/project2',
+    'OLDPWD=/srv/app1\npwd: ~/work2/x',
+    '{"pwd":"/home/user1/project2","PWD":"C:\\\\Users\\\\bob"}',
+    'PRIMARY_KEY=session_id',
+    'API_KEY=process.env.API_KEY',
+    'const API_KEY=process.env.API_KEY;',
+    'API_KEY=os.environ.get("API_KEY")',
+    `API_KEY=${'$'}API_KEY DB_PASSWORD="${'$'}{DB_PASSWORD}" X_TOKEN=${'$'}(gh auth token)`,
+    `PASSWORD=${'$'}PASSWORD`,
+    'home/dev/Projects/webApp/components/SessionVisualsQueryJob',
+    '/usr/local/lib/python3/dist/packages/Flask/JSONProvider',
+    '/var/lib/jenkins/workspace/BuildMyPkgX1/frontend/dist40',
+    'docker run -u 1000:1000 img; curl https://h/x',
+    'curl https://h/x\ndocker run -u node:staff img',
+    `curl -u ${'$'}USER:${'$'}PASS https://h/x`,
+    'curl -u <user>:<password> https://h/x',
+    'use --password to set it; --password DB_PASSWORD; --password string   the password',
+    'echo x | docker login --password-stdin',
+    'Basic authentication is a basic understanding of Basic principles',
   ])('%s', (text) => {
     expect(redact(text)).toEqual({ flags: [], text });
   });
@@ -591,9 +635,12 @@ describe('ordinary transcript content is left alone', () => {
 
 describe('time grows linearly', () => {
   const inputs: Record<string, (n: number) => string> = {
+    'basic auth': (n) => 'Basic QUFB'.repeat(n / 10),
     'begin-key': (n) => '-----BEGIN PRIVATE KEY-----'.repeat(n / 27),
     'colon run': (n) => `postgres://${':'.repeat(n)}`,
     'connection string': (n) => 'postgres://a:'.repeat(n / 13),
+    'curl user': (n) => `curl ${' -u a:b'.repeat(n / 7)}`,
+    'curl user run': (n) => `curl -${'u'.repeat(n / 2)} -u ${'a'.repeat(n / 2)}`,
     'env assignment': (n) => 'A_KEY="\\"'.repeat(n / 9),
     'field name': (n) => 'password'.repeat(n / 8),
     'field quotes': (n) => 'password:"\\'.repeat(n / 11),
@@ -601,6 +648,7 @@ describe('time grows linearly', () => {
     'json of short strings': (n) => JSON.stringify(Array(Math.floor(n / 13)).fill('abcdefghij')),
     'jwt dots': (n) => 'eyJ.'.repeat(n / 4),
     'jwt run': (n) => 'eyJ'.repeat(n / 3),
+    'long path': (n) => 'dir/Name'.repeat(n / 8),
     'nested json': (n) => {
       let text = '"x"';
       while (text.length < n / 4) {
@@ -608,6 +656,10 @@ describe('time grows linearly', () => {
       }
       return text;
     },
+    'option dashes': (n) => '--a-'.repeat(n / 4),
+    'option quotes': (n) => '--password "\\'.repeat(n / 13),
+    'password env': (n) => 'PASSWORD="\\'.repeat(n / 11),
+    'slack webhook': (n) => 'https://hooks.slack.com/services/'.repeat(n / 33),
     spaces: (n) => `password${' '.repeat(n)}`,
   };
   it.each(Object.keys(inputs))('%s', (name) => {
