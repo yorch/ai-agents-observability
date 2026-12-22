@@ -92,9 +92,16 @@ describe('claudeCodeAdapter tool outcomes', () => {
     expect(conformanceErrors(event)).toEqual([]);
   });
 
-  it('is 1 when the error names no exit code, and flags an interrupt', () => {
-    const event = map('post-tool-use-failure', { error: 'aborted', is_interrupt: true });
-    expect(event.tool).toMatchObject({ exit_status: 1, was_interrupted: true });
+  it('is 1 when the error names no exit code', () => {
+    const event = map('post-tool-use-failure', { error: 'File not found' });
+    expect(event.tool).toMatchObject({ exit_status: 1, was_interrupted: false });
+  });
+
+  it('counts an interrupt as an interrupt, not as a failure', () => {
+    for (const error of ['aborted', 'Exit code 137\nkilled']) {
+      const event = map('post-tool-use-failure', { error, is_interrupt: true });
+      expect(event.tool).toMatchObject({ exit_status: null, was_interrupted: true });
+    }
   });
 
   it('is 0 for a success and unknown before the call ran', () => {

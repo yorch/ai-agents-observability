@@ -8,9 +8,6 @@ import {
   toolOutcomeKnownSql,
 } from '@ai-agents-observability/db';
 import {
-  ERROR_RATE_CRITICAL,
-  ERROR_RATE_MIN_CALLS,
-  ERROR_RATE_WARN,
   ERROR_RATE_WINDOW_DAYS,
   estimateRoutingSavings,
   isCheapCategory,
@@ -32,6 +29,7 @@ import {
   MIN_BUCKET_SCORED,
   mapTrendRows,
 } from './effectiveness-queries';
+import { getHighErrorRate, toolOutcomesCte } from './error-rate';
 import { searchTranscriptMatches } from './search-queries';
 import { type FrictionBand, frictionBandWhere } from './sessions-queries';
 import { getSpendSpike } from './spend-spike';
@@ -660,31 +658,6 @@ export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDis
   }
 
   return { friction, scoredSessions, shapeMix };
-}
-
-/**
- * `outcomes(key, known_calls, failed_calls)`: how many tool calls ended in a known
- * way, and how many of those failed, for org-visible users.
- *
- * `sessions.tool_error_count / tool_call_count` cannot give this: neither counter
- * says whether the agent reports outcomes at all, so an agent that never does reads
- * as a perfect 0% error rate. Completed rows are enough here (no need for
- * `toolCallsSql`), because a call with only a `PreToolUse` has no known outcome.
- */
-function toolOutcomesCte(key: 'agent_type' | 'user_id', since: Date): Prisma.Sql {
-  return Prisma.sql`outcomes AS (
-      SELECT ${Prisma.raw(`e.${key}`)} AS key,
-             COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('e')}) AS known_calls,
-             COUNT(*) FILTER (WHERE ${toolFailedSql('e')})       AS failed_calls
-      FROM interactive_events e
-      JOIN users eu ON eu.id = e.user_id AND eu.deactivated_at IS NULL
-      LEFT JOIN visibility_policies evp ON evp.user_id = eu.id
-      WHERE e.ts >= ${since}
-        AND e.event_type = 'PostToolUse'
-        AND e.tool_name IS NOT NULL
-        AND COALESCE(evp.share_metadata_with_org, true) = true
-      GROUP BY 1
-    )`;
 }
 
 export type AgentComparisonRow = {
@@ -1646,28 +1619,14 @@ export async function getAnomalies(): Promise<AnomalyRow[]> {
     });
   }
 
-  // High error rate over its own (independently-tunable) window.
-  const errorWindowStart = new Date(now.getTime() - ERROR_RATE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const errorStats = await prisma.session.aggregate({
-    _sum: { toolCallCount: true, toolErrorCount: true },
-    where: {
-      runKind: 'INTERACTIVE',
-      startedAt: { gte: errorWindowStart },
-      user: {
-        deactivatedAt: null,
-        OR: [{ visibilityPolicy: { shareMetadataWithOrg: true } }, { visibilityPolicy: null }],
-      },
-    },
-  });
-
-  const totalCalls = Number(errorStats._sum.toolCallCount ?? 0);
-  const totalErrors = Number(errorStats._sum.toolErrorCount ?? 0);
-  if (totalCalls >= ERROR_RATE_MIN_CALLS && totalErrors / totalCalls > ERROR_RATE_WARN) {
+  const errorRate = await getHighErrorRate(prisma, now);
+  if (errorRate) {
+    const { calls, errors } = errorRate;
     anomalies.push({
       kind: 'error_spike',
       label: 'High tool error rate',
-      message: `${((totalErrors / totalCalls) * 100).toFixed(1)}% of tool calls failed in the last ${ERROR_RATE_WINDOW_DAYS} days (${totalErrors} errors / ${totalCalls} calls).`,
-      severity: totalErrors / totalCalls > ERROR_RATE_CRITICAL ? 'critical' : 'warn',
+      message: `${(errorRate.errorRate * 100).toFixed(1)}% of tool calls failed in the last ${ERROR_RATE_WINDOW_DAYS} days (${errors} errors / ${calls} calls with a known outcome).`,
+      severity: errorRate.severity,
     });
   }
 

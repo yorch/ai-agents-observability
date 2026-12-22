@@ -6,14 +6,22 @@ function tokens(value: number): string {
   return value.toLocaleString();
 }
 
+/** Turn 0 is usage without a turn number: one row per model, so the model tells them apart. */
+function pointLabel(point: SessionVisualPoint, points: SessionVisualPoint[]): string {
+  const name = point.subagent ? 'Subagents' : `T${point.turn}`;
+  const same = points.filter((p) => p.subagent === point.subagent && p.turn === point.turn);
+  return same.length > 1 && point.model ? `${name} (${point.model})` : name;
+}
+
 /**
  * Numeric session observability, deliberately separate from the transcript
  * and judge surfaces. It shows only aggregates already present in telemetry.
  */
-export function SessionVisuals({ points }: { points: SessionVisualPoint[] }) {
-  if (points.length === 0) {
+export function SessionVisuals({ points: rows }: { points: SessionVisualPoint[] }) {
+  if (rows.length === 0) {
     return null;
   }
+  const points = rows.map((point) => ({ ...point, label: pointLabel(point, rows) }));
 
   const modelTotals = new Map<string, number>();
   const modelTokens = new Map<string, number>();
@@ -67,7 +75,7 @@ export function SessionVisuals({ points }: { points: SessionVisualPoint[] }) {
           caption="Bars show incremental cost; the table provides the cumulative total."
         >
           <BarChart
-            data={points.map((point) => ({ label: `T${point.turn}`, values: [point.costUsd] }))}
+            data={points.map((point) => ({ label: point.label, values: [point.costUsd] }))}
             format={fmtUsdSession}
             series={['Cost']}
           />
@@ -83,8 +91,8 @@ export function SessionVisuals({ points }: { points: SessionVisualPoint[] }) {
                 .slice(0, points.indexOf(point))
                 .reduce((sum, item) => sum + item.costUsd, 0);
               return (
-                <Row key={point.turn}>
-                  <Cell>T{point.turn}</Cell>
+                <Row key={point.label}>
+                  <Cell>{point.label}</Cell>
                   <Cell num>{fmtUsdSession(point.costUsd)}</Cell>
                   <Cell num>{fmtUsdSession(before + point.costUsd)}</Cell>
                 </Row>
@@ -121,8 +129,8 @@ export function SessionVisuals({ points }: { points: SessionVisualPoint[] }) {
               ]}
             >
               {points.map((point) => (
-                <Row key={point.turn}>
-                  <Cell>T{point.turn}</Cell>
+                <Row key={point.label}>
+                  <Cell>{point.label}</Cell>
                   <Cell num>{tokens(point.inputTokens)}</Cell>
                   <Cell num>{tokens(point.cacheReadTokens)}</Cell>
                   <Cell num>{tokens(point.cacheCreationTokens)}</Cell>
@@ -137,7 +145,7 @@ export function SessionVisuals({ points }: { points: SessionVisualPoint[] }) {
             <BarChart
               integer
               data={points.map((point) => ({
-                label: `T${point.turn}`,
+                label: point.label,
                 values: [point.toolCalls - point.toolErrors, point.toolErrors],
               }))}
               format={(value) => value.toLocaleString()}
@@ -169,7 +177,7 @@ export function SessionVisuals({ points }: { points: SessionVisualPoint[] }) {
             <BarChart
               integer
               data={points.map((point) => ({
-                label: `T${point.turn}`,
+                label: point.label,
                 values: [point.subagentCalls],
               }))}
               format={(value) => value.toLocaleString()}

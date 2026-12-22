@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 
 import { hashToken } from '@ai-agents-observability/auth';
 import { createClient, type PrismaClient } from '@ai-agents-observability/db';
+import { getHighErrorRate } from '@ai-agents-observability/queries/error-rate';
 import type { Hono } from 'hono';
 import type { Logger } from 'pino';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -280,6 +281,86 @@ describe.skipIf(!RUN_DB_TESTS)('ingest request path (against a real Timescale)',
       expect(errors).toEqual([]);
       expect(await ended()).toBe(at(121).getTime());
       expect((await row(open))?.endedAt).toBeNull();
+    });
+  });
+
+  describe('primary model', () => {
+    const MIN = 60_000;
+    const t0 = Date.now() - 60 * MIN;
+    const turn = (min: number, model: string, agentId?: string) =>
+      event({
+        event_type: 'Stop',
+        llm: {
+          cache_creation_tokens: 0,
+          cache_read_tokens: 0,
+          cost_usd: 0,
+          input_tokens: 10,
+          model,
+          output_tokens: 1,
+        },
+        metadata: agentId ? { agent_id: agentId } : {},
+        ts: new Date(t0 + min * MIN),
+      });
+    const model = async () => (await row(sid))?.primaryModel;
+
+    it("is the main agent's, though a subagent's turn arrives first in the batch", async () => {
+      await post(ALICE, [turn(1, 'claude-haiku-4-5', 'a1'), turn(2, 'claude-opus-4-8')]);
+      expect(await model()).toBe('claude-opus-4-8');
+    });
+
+    it("is a subagent's until a later batch brings the main agent's", async () => {
+      await post(ALICE, [turn(1, 'claude-haiku-4-5', 'a1')]);
+      expect(await model()).toBe('claude-haiku-4-5');
+      await post(ALICE, [turn(2, 'claude-sonnet-4-6', 'a2')]);
+      expect(await model()).toBe('claude-haiku-4-5');
+      // The main agent uses the subagent's model too, but later.
+      await post(ALICE, [turn(3, 'claude-opus-4-8'), turn(4, 'claude-haiku-4-5')]);
+      expect(await model()).toBe('claude-opus-4-8');
+    });
+
+    it("keeps the main agent's first model", async () => {
+      await post(ALICE, [turn(1, 'claude-opus-4-8')]);
+      await post(ALICE, [turn(2, 'claude-opus-4-8', 'a1'), turn(3, 'claude-haiku-4-5', 'a2')]);
+      await post(ALICE, [turn(4, 'claude-sonnet-4-6')]);
+      expect(await model()).toBe('claude-opus-4-8');
+    });
+  });
+
+  describe('high_error_rate', () => {
+    it('divides by calls with a known outcome and leaves denials out', async () => {
+      const call = (n: number, exit: number | null, denied = false) =>
+        Array.from({ length: n }, () =>
+          event({
+            event_type: 'PostToolUse',
+            tool: {
+              category: 'exec',
+              exit_status: exit,
+              input_bytes: 1,
+              input_hash: null,
+              mcp_server: null,
+              mcp_tool: null,
+              name: 'Bash',
+              output_bytes: 1,
+              was_denied: denied,
+              was_interrupted: false,
+            },
+          }),
+        );
+      // 20 of 100 known calls failed. Neither the 300 unknown calls nor the 50 denials count.
+      await post(ALICE, [...call(80, 0), ...call(20, 1)]);
+      await post(ALICE, call(300, null));
+      await post(ALICE, call(50, 1, true));
+      expect(await getHighErrorRate(db)).toEqual({
+        calls: 100,
+        errorRate: 0.2,
+        errors: 20,
+        severity: 'warn',
+      });
+      expect(await row(sid)).toMatchObject({
+        permissionDenyCount: 50,
+        toolCallCount: 450,
+        toolErrorCount: 20,
+      });
     });
   });
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
+import { getHighErrorRate } from '@ai-agents-observability/queries/error-rate';
 import { getSpendSpike } from '@ai-agents-observability/queries/spend-spike';
 import {
   AUTONOMY_SURGE_CRITICAL,
@@ -13,10 +14,6 @@ import {
   DISALLOWED_MODEL_CRITICAL_MULTIPLE,
   DISALLOWED_MODEL_DEFAULT_USD,
   DISALLOWED_MODEL_WINDOW_DAYS,
-  ERROR_RATE_CRITICAL,
-  ERROR_RATE_MIN_CALLS,
-  ERROR_RATE_WARN,
-  ERROR_RATE_WINDOW_DAYS,
   LOW_OVERSIGHT_MODES,
   MCP_STEPUP_DENIED_BURST_DEFAULT_LOOKBACK_HOURS,
   MCP_STEPUP_DENIED_BURST_DEFAULT_THRESHOLD,
@@ -92,25 +89,12 @@ async function evalSpendSpike(db: AlertsDb): Promise<Evaluation> {
 }
 
 async function evalHighErrorRate(db: AlertsDb): Promise<Evaluation> {
-  const windowStart = new Date(Date.now() - ERROR_RATE_WINDOW_DAYS * 86_400_000);
-  const rows = await db.$queryRaw<{ calls: number; errors: number }[]>(Prisma.sql`
-    SELECT COALESCE(SUM(s.tool_call_count), 0) AS calls,
-           COALESCE(SUM(s.tool_error_count), 0) AS errors
-    FROM interactive_sessions s
-    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
-    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    WHERE s.started_at >= ${windowStart}
-      AND COALESCE(vp.share_metadata_with_org, true) = true
-  `);
-  const calls = Number(rows[0]?.calls ?? 0);
-  const errors = Number(rows[0]?.errors ?? 0);
-  if (calls < ERROR_RATE_MIN_CALLS || errors / calls <= ERROR_RATE_WARN) {
+  const high = await getHighErrorRate(db);
+  if (!high) {
     return null;
   }
-  return {
-    details: { calls, errorRate: errors / calls, errors },
-    severity: errors / calls > ERROR_RATE_CRITICAL ? 'critical' : 'warn',
-  };
+  const { severity, ...details } = high;
+  return { details, severity };
 }
 
 // How many model names an unknown-model alert names before deferring to
