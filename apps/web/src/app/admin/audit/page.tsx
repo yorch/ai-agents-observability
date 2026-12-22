@@ -1,6 +1,8 @@
 import { personLabel } from '@ai-agents-observability/access';
 import {
   ADMIN_AUDIT_ACTIONS,
+  ADMIN_AUDIT_GROUPS,
+  type AdminAuditGroup,
   listAdminAudit,
 } from '@ai-agents-observability/queries/page-queries/admin-ops';
 import {
@@ -17,8 +19,9 @@ import {
   Select,
   Table,
 } from '@/components/ui';
-import { AUDIT_LABELS, auditActionOption } from '@/lib/audit-view';
+import { auditActionOption, describeAdminAudit } from '@/lib/audit-view';
 import { fmtDateTime } from '@/lib/fmt';
+import { displayClientName } from '@/lib/oauth-consent';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
 import { intParam, textParam, uuidParam } from '@/lib/route-params';
@@ -29,6 +32,11 @@ export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 25;
 
+const GROUPS: { all: string; id: AdminAuditGroup; label: string }[] = [
+  { all: 'All admin changes', id: 'changes', label: 'Admin changes' },
+  { all: 'All agent connections', id: 'connections', label: 'Agent connections' },
+];
+
 export default async function AdminAuditPage({
   searchParams,
 }: {
@@ -37,12 +45,16 @@ export default async function AdminAuditPage({
   await requireOrgAdmin();
 
   const params = await searchParams;
-  const action = ADMIN_AUDIT_ACTIONS.find((a) => a === params.action);
+  const action =
+    ADMIN_AUDIT_ACTIONS.find((a) => a === params.action) ??
+    GROUPS.find((g) => g.id === params.action)?.id;
   const actorId = uuidParam(params.actor);
+  const client = textParam(params.client);
   const page = intParam(textParam(params.page)) ?? 1;
-  const { actors, rows, total } = await listAdminAudit({
+  const { actors, clients, people, rows, total } = await listAdminAudit({
     action,
     actorId,
+    client,
     page,
     pageSize: PAGE_SIZE,
   });
@@ -55,16 +67,21 @@ export default async function AdminAuditPage({
     if (actorId) {
       query.set('actor', actorId);
     }
+    if (client) {
+      query.set('client', client);
+    }
     query.set('page', String(p));
     return `/admin/audit?${query}`;
   };
+
+  const filtered = Boolean(action || actorId || client);
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Admin"
         title="Audit log"
-        description="Changes made by admins: roles, access grants, retention, jobs, alerts and model policy."
+        description="Changes made by admins (roles, access grants, retention, jobs, alerts and model policy) and the agent clients people connected, including refused approvals and reused tokens."
       />
 
       <FilterPanel label="Filter the audit log">
@@ -72,10 +89,15 @@ export default async function AdminAuditPage({
           <Field label="What" htmlFor="action">
             <Select id="action" name="action" size="sm" defaultValue={action ?? ''}>
               <option value="">Everything</option>
-              {ADMIN_AUDIT_ACTIONS.map((a) => (
-                <option key={a} value={a}>
-                  {auditActionOption(a)}
-                </option>
+              {GROUPS.map((g) => (
+                <optgroup key={g.id} label={g.label}>
+                  <option value={g.id}>{g.all}</option>
+                  {ADMIN_AUDIT_GROUPS[g.id].map((a) => (
+                    <option key={a} value={a}>
+                      {auditActionOption(a)}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </Select>
           </Field>
@@ -89,10 +111,20 @@ export default async function AdminAuditPage({
               ))}
             </Select>
           </Field>
+          <Field label="Agent client" htmlFor="client">
+            <Select id="client" name="client" size="sm" defaultValue={client ?? ''}>
+              <option value="">Any, or none</option>
+              {clients.map((name) => (
+                <option key={name} value={name}>
+                  {displayClientName(name)}
+                </option>
+              ))}
+            </Select>
+          </Field>
           <Button size="sm" type="submit">
             Apply
           </Button>
-          {(action || actorId) && (
+          {filtered && (
             <ButtonLink size="sm" variant="secondary" href="/admin/audit">
               Clear filters
             </ButtonLink>
@@ -104,9 +136,9 @@ export default async function AdminAuditPage({
         <EmptyState>
           {total > 0
             ? 'Nothing on this page.'
-            : action || actorId
+            : filtered
               ? 'No entries match these filters.'
-              : 'No admin changes recorded yet.'}
+              : 'No admin changes or agent connections recorded yet.'}
         </EmptyState>
       ) : (
         <Card>
@@ -119,31 +151,25 @@ export default async function AdminAuditPage({
               { label: 'Details (before and after)' },
             ]}
           >
-            {rows.map((row) => (
-              <Row key={row.id.toString()}>
-                <Cell className="whitespace-nowrap text-text-2">{fmtDateTime(row.ts)}</Cell>
-                <Cell className="text-text">
-                  {row.actor
-                    ? personLabel(row.actor)
-                    : row.action === 'ADMIN_JOB_TRIGGERED'
-                      ? 'Ingest admin API'
-                      : 'System'}
-                </Cell>
-                <Cell className="text-text-2">{AUDIT_LABELS[row.action]}</Cell>
-                <Cell className="text-xs text-text-2">
-                  {row.targetUser
-                    ? personLabel(row.targetUser)
-                    : row.targetSessionId
-                      ? `session ${row.targetSessionId.slice(0, 8)}`
-                      : null}
-                  {row.targetTeam && <span className="block">team {row.targetTeam.name}</span>}
-                  {!row.targetUser && !row.targetSessionId && !row.targetTeam && '—'}
-                </Cell>
-                <Cell className="max-w-md break-words text-xs text-text-2">
-                  {row.justification ?? '—'}
-                </Cell>
-              </Row>
-            ))}
+            {rows.map((row) => {
+              const view = describeAdminAudit(row, people);
+              return (
+                <Row key={row.id}>
+                  <Cell className="whitespace-nowrap text-text-2">{fmtDateTime(row.ts)}</Cell>
+                  <Cell className="text-text">
+                    {view.who}
+                    {view.via && (
+                      <p className="text-xs text-text-3">via {displayClientName(view.via)}</p>
+                    )}
+                  </Cell>
+                  <Cell className="text-text-2">{view.what}</Cell>
+                  <Cell className="text-xs text-text-2">{view.about}</Cell>
+                  <Cell className="max-w-md break-words text-xs text-text-2">
+                    {view.details ?? '—'}
+                  </Cell>
+                </Row>
+              );
+            })}
           </Table>
         </Card>
       )}

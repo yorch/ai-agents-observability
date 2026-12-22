@@ -689,6 +689,9 @@ describe('alert channels (outbound data sinks)', () => {
     // The approver sees the full address and that the destination is new (review F3).
     expect(JSON.stringify(p.diff)).toContain('secret.person@example.net');
     expect(p.will_change).toContain('NEW alert destination');
+    // An address has no fingerprint to check.
+    expect(p.will_change).toContain('check the address');
+    expect(p.will_change).not.toContain('fingerprint');
     expect(code(await apply(e, 'admin_add_alert_channel', args, p.confirm_token))).toBe(
       'approval_required',
     );
@@ -796,6 +799,7 @@ describe('alert channels (outbound data sinks)', () => {
       b.match(/fingerprint ([0-9a-f]{8})/)?.[1],
     );
     expect(pMine.will_change).toContain('NEW alert destination');
+    expect(pMine.will_change).toContain('fingerprint');
     // stable: the same URL yields the same fingerprint
     const again = await previewOk(e, 'admin_add_alert_channel', {
       target: mine,
@@ -923,6 +927,32 @@ describe('jobs', () => {
   });
 });
 
+describe('what a job run does is in the approval', () => {
+  it.each([
+    ['sweep-retention', 'permanently deletes the transcripts'],
+    ['send-report-digest', 'every enabled alert channel'],
+    ['evaluate-alerts', 'every enabled channel'],
+  ])('%s needs web approval and says it', async (job, text) => {
+    const e = await ready(ALL);
+    row(e, 'jobConfig', (r) => r.jobName === 'index-transcripts').jobName = job;
+    const { p } = await flow(e, 'admin_trigger_job', { job });
+    expect(p).toMatchObject({ approval_required: true, tier: 2 });
+    expect(p.will_change).toContain(text);
+  });
+
+  it('switching the digest on needs web approval and says what it sends', async () => {
+    const e = await ready(ALL);
+    const digest = row(e, 'jobConfig', (r) => r.jobName === 'index-transcripts');
+    Object.assign(digest, { enabled: false, jobName: 'send-report-digest' });
+    const on = await flow(e, 'admin_update_job_config', {
+      enabled: true,
+      job: 'send-report-digest',
+    });
+    expect(on.p.tier).toBe(2);
+    expect(on.p.will_change).toContain('sends the weekly totals');
+  });
+});
+
 // ── model policy ─────────────────────────────────────────────────────────────
 
 describe('admin_set_model_policy', () => {
@@ -969,6 +999,55 @@ describe('admin_set_model_policy', () => {
     });
     expect(cheap.res.structured).toMatchObject({ status: 'applied' });
     expect(e.h.db.audits('MODEL_POLICY_CHANGED')).toHaveLength(3);
+  });
+
+  it.each([
+    [{ kind: 'tier_override', model: 'm-x' }, 'tier: is required with kind tier_override'],
+    [{ kind: 'allowed_models' }, 'models: is required with kind allowed_models'],
+    [
+      { categories: ['fs_read'], kind: 'allowed_models', models: ['m-a'] },
+      'categories: not used with kind allowed_models, which takes models',
+    ],
+    [{ models: ['m-a'] }, 'kind: '],
+    [{ kind: 'nope' }, 'kind: must be tier_override, allowed_models or cheap_categories'],
+    [{ categories: ['file_read'], kind: 'cheap_categories' }, 'fs_read'],
+    [{ kind: 'allowed_models', models: ['m-a', 'two words'] }, 'models: entry 2 is not a model id'],
+    [
+      { kind: 'allowed_models', models: Array.from({ length: 101 }, (_, i) => `m-${i}`) },
+      'models: at most 100 models',
+    ],
+    [{ kind: 'tier_override', model: ' ', tier: null }, 'model: must be a model id'],
+  ])('refuses %j in the preview and says why', async (args, message) => {
+    const e = await ready(T1);
+    const res = await preview(e, 'admin_set_model_policy', { agent_type: 'CLAUDE_CODE', ...args });
+    expect(code(res)).toBe('invalid_input');
+    expect(res.text).toContain(message);
+    expect(res.text).not.toContain('two words');
+    expect(e.h.db.rows('oAuthConfirmation')).toHaveLength(0);
+  });
+
+  it('warns about a model id the price table does not have, and still accepts it', async () => {
+    q.loadModelPrices.mockResolvedValue({ 'm-a': { input_per_mtok: 1, output_per_mtok: 2 } });
+    const e = await ready(T1);
+    const list = await flow(e, 'admin_set_model_policy', {
+      agent_type: 'CLAUDE_CODE',
+      kind: 'allowed_models',
+      models: ['m-a', 'm-typo'],
+    });
+    expect(list.p.will_change).toContain('not in the price table');
+    expect(list.p.diff.find((d) => d.field === 'not_in_price_table')?.after).toEqual({
+      untrusted: true,
+      value: 'm-typo',
+    });
+    expect(list.res.structured).toMatchObject({ status: 'applied' });
+
+    const known = await flow(e, 'admin_set_model_policy', {
+      agent_type: 'CLAUDE_CODE',
+      kind: 'tier_override',
+      model: 'm-a',
+      tier: 'economy',
+    });
+    expect(known.p.will_change).not.toContain('price table');
   });
 
   it('refuses an agent without an adapter', async () => {

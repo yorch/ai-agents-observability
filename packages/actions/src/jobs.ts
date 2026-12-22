@@ -28,13 +28,17 @@ export const ALERT_EVALUATION_JOB = 'evaluate-alerts';
 /**
  * Jobs whose schedule is a privilege decision: enabling `judge-sessions` starts
  * paid model reads of developer transcripts; touching `sweep-retention` can stop
- * transcripts ageing out.
+ * transcripts ageing out; `send-report-digest` posts to every alert channel.
  */
 export const SENSITIVE_JOBS: ReadonlySet<string> = new Set([
   'judge-sessions',
   'sweep-retention',
+  'send-report-digest',
   ALERT_EVALUATION_JOB,
 ]);
+
+/** Posts the weekly totals to every enabled alert channel. */
+export const REPORT_DIGEST_JOB = 'send-report-digest';
 
 export type JobMutation =
   | { kind: 'config'; jobName: string; enabled: boolean; wasEnabled?: boolean | undefined }
@@ -52,6 +56,11 @@ export function classifyJobMutation(m: JobMutation): 1 | 2 {
   if (m.jobName === ALERT_EVALUATION_JOB) {
     return 2;
   }
+  // The digest posts to every enabled channel: a run does it now, enabling it every week.
+  if (m.jobName === REPORT_DIGEST_JOB) {
+    return m.kind === 'trigger' || (m.enabled && m.wasEnabled !== true) ? 2 : 1;
+  }
+
   if (m.kind === 'trigger') {
     return m.jobName === 'sweep-retention' ? 2 : 1;
   }

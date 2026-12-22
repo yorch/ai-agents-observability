@@ -86,6 +86,84 @@ type AgentSection = {
   }[];
 };
 
+/** Tiers and the override form, one row per model. */
+function TierTable({ agentType, rows }: { agentType: string; rows: AgentSection['rows'] }) {
+  return (
+    <Table
+      columns={[
+        { label: 'Model' },
+        { label: 'Derived' },
+        { label: 'Effective' },
+        { align: 'right', label: 'Input /Mtok' },
+        { align: 'right', label: 'Output /Mtok' },
+        { label: 'Tier override' },
+      ]}
+    >
+      {rows.map((row) => (
+        <Row key={row.model}>
+          <Cell className="font-mono text-xs text-text">{row.model}</Cell>
+          <Cell>
+            <TierBadge tier={row.derived} />
+          </Cell>
+          <Cell>
+            <TierBadge tier={row.effective} />
+          </Cell>
+          <Cell num className="text-xs text-text-2">
+            {rate(row.inputRate)}
+          </Cell>
+          <Cell num className="text-xs text-text-2">
+            {rate(row.outputRate)}
+          </Cell>
+          <Cell>
+            <ActionForm
+              action={setModelTierOverride}
+              className="inline-flex flex-wrap items-center gap-2"
+            >
+              <input type="hidden" name="agentType" value={agentType} />
+              <input type="hidden" name="model" value={row.model} />
+              <Select
+                size="sm"
+                name="tier"
+                defaultValue={row.override ?? ''}
+                aria-label={`Tier override for ${row.model}`}
+              >
+                <option value="">(derived)</option>
+                {MODEL_TIERS.map((tier) => (
+                  <option key={tier} value={tier}>
+                    {tier}
+                  </option>
+                ))}
+              </Select>
+              <Button size="sm" type="submit">
+                Save
+              </Button>
+            </ActionForm>
+          </Cell>
+        </Row>
+      ))}
+    </Table>
+  );
+}
+
+/** What an admin changed by hand, readable without opening the full table. */
+function OverrideList({ rows }: { rows: AgentSection['rows'] }) {
+  const overridden = rows.filter((r) => r.override !== null);
+  if (overridden.length === 0) {
+    return <p className="text-sm text-text-2">No tier overrides.</p>;
+  }
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-text-2">
+      <li>Tier overrides:</li>
+      {overridden.map((r) => (
+        <li key={r.model} className="flex items-center gap-2">
+          <span className="font-mono text-xs text-text">{r.model}</span>
+          <TierBadge tier={r.override} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 async function loadSection(
   agentType: string,
   overrides: StoredModelPolicy | undefined,
@@ -165,59 +243,18 @@ export default async function ModelPolicyAdminPage() {
                 : 'No priced models in this table, so there is no tier to derive. An agent billed on a seat allowance ships an intentionally empty table; the allow-list and cheap categories below still apply.'}
             </CardEmpty>
           ) : (
-            <Table
-              columns={[
-                { label: 'Model' },
-                { label: 'Derived' },
-                { label: 'Effective' },
-                { align: 'right', label: 'Input /Mtok' },
-                { align: 'right', label: 'Output /Mtok' },
-                { label: 'Tier override' },
-              ]}
-            >
-              {section.rows.map((row) => (
-                <Row key={row.model}>
-                  <Cell className="font-mono text-xs text-text">{row.model}</Cell>
-                  <Cell>
-                    <TierBadge tier={row.derived} />
-                  </Cell>
-                  <Cell>
-                    <TierBadge tier={row.effective} />
-                  </Cell>
-                  <Cell num className="text-xs text-text-2">
-                    {rate(row.inputRate)}
-                  </Cell>
-                  <Cell num className="text-xs text-text-2">
-                    {rate(row.outputRate)}
-                  </Cell>
-                  <Cell>
-                    <ActionForm
-                      action={setModelTierOverride}
-                      className="inline-flex flex-wrap items-center gap-2"
-                    >
-                      <input type="hidden" name="agentType" value={section.agentType} />
-                      <input type="hidden" name="model" value={row.model} />
-                      <Select
-                        size="sm"
-                        name="tier"
-                        defaultValue={row.override ?? ''}
-                        aria-label={`Tier override for ${row.model}`}
-                      >
-                        <option value="">(derived)</option>
-                        {MODEL_TIERS.map((tier) => (
-                          <option key={tier} value={tier}>
-                            {tier}
-                          </option>
-                        ))}
-                      </Select>
-                      <Button size="sm" type="submit">
-                        Save
-                      </Button>
-                    </ActionForm>
-                  </Cell>
-                </Row>
-              ))}
-            </Table>
+            <div className="space-y-3">
+              <OverrideList rows={section.rows} />
+              {/* Closed: some agents have hundreds of priced models. */}
+              <details>
+                <summary className="w-fit cursor-pointer text-sm text-text-2 hover:text-text">
+                  Show and change the tiers of {section.rows.length} model(s)
+                </summary>
+                <div className="mt-3">
+                  <TierTable agentType={section.agentType} rows={section.rows} />
+                </div>
+              </details>
+            </div>
           )}
 
           <div className="grid gap-6 border-t border-border-subtle pt-4 md:grid-cols-2">

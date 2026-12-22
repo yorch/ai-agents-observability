@@ -93,6 +93,7 @@ enables it on `/admin/jobs`. It then runs once a week. It computes a
 seven-day aggregate (interactive session count and telemetry-derived spend) and
 delivers it through enabled alert channels (webhook, Slack webhook, or SMTP
 email), reusing the existing retry and delivery audit log. The default time
-is 08:00 UTC and can be changed from `/admin/jobs`; a manual run sends at once. Deactivated
+is 08:00 UTC and can be changed from `/admin/jobs`; a manual run sends at once. Enabling it and
+running it both ask for a confirmation; from an MCP client they need an approval in the web app. Deactivated
 people and people who do not share metadata with the organization are not counted. The notification links to the
 organization report and contains no member identifiers or transcript content.

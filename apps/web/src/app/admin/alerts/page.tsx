@@ -6,9 +6,11 @@ import {
 import { getAlertsAdminData } from '@ai-agents-observability/queries/page-queries/admin';
 import {
   type AlertRuleType,
+  alertAuditPath,
   BUDGET_THRESHOLD_WINDOW_DAYS,
   parseBudgetThresholdParams,
 } from '@ai-agents-observability/schemas';
+import Link from 'next/link';
 import {
   ActionForm,
   Badge,
@@ -186,6 +188,17 @@ export default async function AlertsAdminPage() {
                 </div>
                 <p className="text-xs text-text-3">
                   {RULE_DESCRIPTIONS[r.ruleType as AlertRuleType]}
+                  {alertAuditPath(r.ruleType) && (
+                    <>
+                      {' '}
+                      <Link
+                        href={alertAuditPath(r.ruleType) ?? ''}
+                        className="text-accent underline underline-offset-2"
+                      >
+                        See who and which client in the audit log
+                      </Link>
+                    </>
+                  )}
                 </p>
                 {isBudget && (
                   <ActionForm

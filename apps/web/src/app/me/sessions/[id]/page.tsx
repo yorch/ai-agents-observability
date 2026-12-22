@@ -1,4 +1,5 @@
 import { personLabel } from '@ai-agents-observability/access';
+import { grantReason } from '@ai-agents-observability/actions';
 import {
   getOwnSessionFeedback,
   listActiveSessionShares,
@@ -17,7 +18,6 @@ import { SessionVisuals } from '@/components/me/SessionVisuals';
 import { ShareSessionButton } from '@/components/me/ShareSessionButton';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
-import { grantReason } from '@/lib/grant-text';
 import { getSessionJudgeScores } from '@/lib/judge-queries';
 import '@/lib/queries-config';
 import { sessionRef, titleFrom } from '@/lib/page-title';

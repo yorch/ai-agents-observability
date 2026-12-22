@@ -4,6 +4,7 @@ import { personLabel } from '@ai-agents-observability/access';
 import {
   approveAllPending as approveAllPendingDomain,
   approveGrant as approveGrantDomain,
+  grantJustification,
   requestGrant as requestGrantDomain,
   revokeGrant as revokeGrantDomain,
 } from '@ai-agents-observability/actions';
@@ -55,14 +56,8 @@ export const requestGrant = withActionResult(async (formData) => {
   if (!target.ok) {
     return target;
   }
-  const reason = String(formData.get('justification') ?? '').trim();
   const outcome = await requestGrantDomain(await webActionCtx(user.id), {
-    // The login or email goes on the record as typed: the requester, whose own list
-    // names nobody before the approval, and the approving admin can both tell who was meant.
-    justification:
-      target.login && reason
-        ? `[${target.login.includes('@') ? '' : '@'}${target.login}] ${reason}`
-        : reason,
+    justification: grantJustification(target.login, String(formData.get('justification') ?? '')),
     scope: scope as GrantScope,
     targetSessionId: target.targetSessionId,
     targetUserId: target.targetUserId,
@@ -106,9 +101,14 @@ export const approveAllPending = withActionResult(async (formData) => {
   });
   const result = toActionResult(outcome, (v) => {
     const approved = `Approved ${v.approved} ${v.approved === 1 ? 'request' : 'requests'}.`;
-    return v.skippedOwn > 0
-      ? `${approved} Skipped ${v.skippedOwn} of your own: another admin must approve them.`
-      : approved;
+    return [
+      approved,
+      v.skippedMissingTarget > 0 &&
+        `Closed ${v.skippedMissingTarget} that matched no account, without giving access.`,
+      v.skippedOwn > 0 && `Skipped ${v.skippedOwn} of your own: another admin must approve them.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
   });
   revalidatePath('/admin/access-grants');
   return result;

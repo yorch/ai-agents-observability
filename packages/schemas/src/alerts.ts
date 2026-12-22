@@ -19,6 +19,21 @@ export type AlertRuleType =
   | 'mcp_token_reuse'
   | 'mcp_stepup_denied_burst';
 
+/**
+ * The admin audit log page that shows the rows an alert was raised from, or null for a rule that
+ * is not raised from audit rows. A path on web without a person in it: alerts go to channels.
+ */
+export function alertAuditPath(ruleType: string): string | null {
+  switch (ruleType) {
+    case 'mcp_token_reuse':
+      return '/admin/audit?action=MCP_TOKEN_REUSE_DETECTED';
+    case 'mcp_stepup_denied_burst':
+      return '/admin/audit?action=MCP_STEPUP_DENIED';
+    default:
+      return null;
+  }
+}
+
 export type AlertSeverity = 'warn' | 'critical';
 
 // Spend-spike: compare the recent window's average day with the prior baseline window's

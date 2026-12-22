@@ -3,6 +3,7 @@ import {
   getJobRunHistory,
   type JobRunEntry,
 } from '@ai-agents-observability/queries/page-queries/admin-ops';
+import { JOB_DESCRIPTIONS } from '@ai-agents-observability/schemas';
 import {
   ActionForm,
   Badge,
@@ -16,7 +17,7 @@ import {
   Select,
   Table,
 } from '@/components/ui';
-import { JOB_DESCRIPTIONS, plainJobError } from '@/lib/admin-descriptions';
+import { plainJobError } from '@/lib/admin-descriptions';
 import { CONFIGURABLE_JOBS } from '@/lib/configurable-jobs';
 import { fmtDateTime, fmtUsd } from '@/lib/fmt';
 import { getJudgeSpend } from '@/lib/judge-queries';

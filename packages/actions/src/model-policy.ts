@@ -53,16 +53,40 @@ export function parseModelList(raw: string | readonly string[] | null | undefine
 // Model ids as price tables and providers spell them: no spaces or punctuation beyond these.
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
 
-/** Why the list cannot be saved as typed, or null. Nothing is dropped silently. */
-function listProblem(entries: readonly string[], noun: string): string | null {
+export type ModelListIssue =
+  | { kind: 'too_many' }
+  /** `index` counts the parsed entries from 0. */
+  | { index: number; kind: 'not_an_id' | 'too_long' };
+
+/** What keeps a parsed list from being saved. MCP words it itself: it must not echo an entry. */
+export function modelListIssue(
+  entries: readonly string[],
+  opts: { ids: boolean },
+): ModelListIssue | null {
   if (entries.length > MAX_ENTRIES) {
-    return `Too many ${noun}: ${entries.length} (at most ${MAX_ENTRIES}). Nothing was saved.`;
+    return { kind: 'too_many' };
   }
-  const long = entries.find((e) => e.length > MAX_ENTRY_LENGTH);
-  if (long) {
-    return `"${long.slice(0, 40)}…" is longer than ${MAX_ENTRY_LENGTH} characters. Nothing was saved.`;
+  const long = entries.findIndex((e) => e.length > MAX_ENTRY_LENGTH);
+  if (long >= 0) {
+    return { index: long, kind: 'too_long' };
   }
-  return null;
+  const invalid = opts.ids ? entries.findIndex((e) => !MODEL_ID.test(e)) : -1;
+  return invalid >= 0 ? { index: invalid, kind: 'not_an_id' } : null;
+}
+
+/** Why the list cannot be saved as typed, or null. Nothing is dropped silently. */
+function listProblem(entries: readonly string[], noun: 'categories' | 'models'): string | null {
+  const issue = modelListIssue(entries, { ids: noun === 'models' });
+  switch (issue?.kind) {
+    case undefined:
+      return null;
+    case 'too_many':
+      return `Too many ${noun}: ${entries.length} (at most ${MAX_ENTRIES}). Nothing was saved.`;
+    case 'too_long':
+      return `"${entries[issue.index]?.slice(0, 40)}…" is longer than ${MAX_ENTRY_LENGTH} characters. Nothing was saved.`;
+    case 'not_an_id':
+      return `"${entries[issue.index]}" is not a model id. Nothing was saved.`;
+  }
 }
 
 export type ModelPolicyWriteValue = { message: string };
@@ -153,10 +177,7 @@ export async function setAllowedModels(
     return unknownAgent(input.agentType);
   }
   const allowedModels = parseModelList(input.models);
-  const invalid = allowedModels.find((m) => !MODEL_ID.test(m));
-  const problem =
-    listProblem(allowedModels, 'models') ??
-    (invalid ? `"${invalid}" is not a model id. Nothing was saved.` : null);
+  const problem = listProblem(allowedModels, 'models');
   if (problem) {
     return actionFail('invalid_input', problem);
   }
