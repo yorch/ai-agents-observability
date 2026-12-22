@@ -140,7 +140,11 @@ export async function runSweepRetention(
       },
       'Retention sweep complete',
     );
-    return itemOutcome(failed + orphanFailures, expired.length + orphanFailures, 'transcripts');
+    return itemOutcome(
+      failed + orphanFailures,
+      expired.length + orphans + orphanFailures,
+      'transcripts',
+    );
   });
 }
 
