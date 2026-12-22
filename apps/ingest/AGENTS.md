@@ -228,7 +228,9 @@ that removing either guard alone still blocks a third party's transcript.
 
 **A configurable job is due when it has not run since its last scheduled time**, not when
 the clock shows that minute, so a restart delays a run instead of losing the day. Jobs due
-in the same tick run one after the other in schedule order. `startScheduler()` returns a
+in the same tick run one after the other in schedule order. The fixed-interval jobs (`fixed()`
+in the scheduler) are due by their last recorded start too, so frequent restarts cannot
+starve them. `startScheduler()` returns a
 handle whose `stop()` waits for running jobs; runs killed anyway are closed as `error` at
 the next boot.
 
