@@ -1,7 +1,6 @@
 import { personLabel } from '@ai-agents-observability/access';
 import {
   ADMIN_AUDIT_ACTIONS,
-  type AdminAuditAction,
   listAdminAudit,
 } from '@ai-agents-observability/queries/page-queries/admin-ops';
 import {
@@ -18,6 +17,7 @@ import {
   Select,
   Table,
 } from '@/components/ui';
+import { AUDIT_LABELS, auditActionOption } from '@/lib/audit-view';
 import { fmtDateTime } from '@/lib/fmt';
 import '@/lib/queries-config';
 import { requireOrgAdmin } from '@/lib/roles';
@@ -28,22 +28,6 @@ export const metadata = { title: 'Audit log · Admin' };
 export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 25;
-
-const ACTION_LABELS: Record<AdminAuditAction, string> = {
-  ADMIN_JOB_CONFIG_CHANGED: 'Job schedule changed',
-  ADMIN_JOB_TRIGGERED: 'Job run requested',
-  ALERT_ACKNOWLEDGED: 'Alert acknowledged',
-  ALERT_CHANNEL_CHANGED: 'Alert channel changed',
-  ALERT_RULE_CHANGED: 'Alert rule changed',
-  ALERT_SILENCED: 'Alert rule silenced',
-  GRANT_APPROVED: 'Access approved',
-  GRANT_DENIED: 'Access refused',
-  GRANT_REQUESTED: 'Access requested',
-  GRANT_REVOKED: 'Access revoked',
-  MODEL_POLICY_CHANGED: 'Model policy changed',
-  RETENTION_OVERRIDE_CHANGED: 'Retention changed',
-  ROLE_GRANT: 'Role changed',
-};
 
 export default async function AdminAuditPage({
   searchParams,
@@ -90,7 +74,7 @@ export default async function AdminAuditPage({
               <option value="">Everything</option>
               {ADMIN_AUDIT_ACTIONS.map((a) => (
                 <option key={a} value={a}>
-                  {ACTION_LABELS[a]}
+                  {auditActionOption(a)}
                 </option>
               ))}
             </Select>
@@ -145,7 +129,7 @@ export default async function AdminAuditPage({
                       ? 'Ingest admin API'
                       : 'System'}
                 </Cell>
-                <Cell className="text-text-2">{ACTION_LABELS[row.action as AdminAuditAction]}</Cell>
+                <Cell className="text-text-2">{AUDIT_LABELS[row.action]}</Cell>
                 <Cell className="text-xs text-text-2">
                   {row.targetUser
                     ? personLabel(row.targetUser)
