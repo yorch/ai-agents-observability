@@ -23,23 +23,26 @@ const PAGE = 500;
 // in flight — cuts the wall-clock of a large backlog without hammering S3.
 const DOWNLOAD_CONCURRENCY = 8;
 
-type BackfillRow = { session_id: string; started_at: Date; transcript_s3_key: string };
+type BackfillRow = {
+  redaction_flags: string[];
+  session_id: string;
+  started_at: Date;
+  transcript_s3_key: string;
+};
 
 /**
- * Operator-triggered one-shot: backfills `sessions.redaction_flags` for
- * sessions whose transcript was archived before that column existed.
- * Redaction always ran at ingest time — only the per-session flag summary is
- * missing — so this scans the stored (already-redacted) transcript text for
+ * Operator-triggered one-shot: corrects `sessions.redaction_flags` for sessions
+ * whose transcript was archived before that column existed, or while ingest
+ * recorded only its own pass and missed what the client had already redacted.
+ * Redaction always ran — only the per-session flag summary is
+ * missing or partial — so this scans the stored (already-redacted) transcript text for
  * `[REDACTED:<class>]` markers left behind by the pipeline (via the shared
  * scanRedactionMarkers from packages/redaction), rather than re-running
  * redaction against it.
  *
  * Drains the whole eligible backlog in a single invocation via a keyset walk
- * over `(started_at, session_id)`. A plain `LIMIT` on `cardinality = 0` would
- * NOT drain: sessions that scan clean keep `redaction_flags` empty and so stay
- * in the candidate set, meaning a block of clean sessions would refill the same
- * page every run and the job would never reach the older un-backfilled ones.
- * Advancing the cursor past every row we look at — flagged or not — guarantees
+ * over `(started_at, session_id)`. Every stored transcript is a candidate, also
+ * one with flags, because those can be partial. Advancing the cursor past every row we look at — flagged or not — guarantees
  * forward progress and termination while capping memory at `PAGE` rows.
  */
 export async function runBackfillRedaction(
@@ -79,7 +82,7 @@ export async function runBackfillRedaction(
         scanned++;
 
         const flags = [...found].sort();
-        if (flags.length > 0) {
+        if (flags.some((f) => !row.redaction_flags.includes(f))) {
           // run-kind-exempt: redaction backfill. It writes the marker-scan
           // result for a row already identified by session_id (from the
           // candidate walk below) — every transcript was redacted at ingest
@@ -88,7 +91,7 @@ export async function runBackfillRedaction(
           // permanently-wrong "nothing was redacted" summary.
           await db.$executeRaw(Prisma.sql`
             UPDATE sessions
-            SET redaction_flags = ${flags}::text[]
+            SET redaction_flags = ${[...new Set([...row.redaction_flags, ...flags])].sort()}::text[]
             WHERE session_id = ${row.session_id}::uuid
           `);
           flagged++;
@@ -105,14 +108,13 @@ export async function runBackfillRedaction(
 
     for (;;) {
       // run-kind-exempt: candidate walk for the backfill above — every session
-      // with an already-stored (already-redacted) transcript and no flag
-      // summary yet is a candidate, independent of run kind, since redaction
+      // with an already-stored (already-redacted) transcript is a candidate,
+      // independent of run kind, since redaction
       // itself was never run-kind-gated.
       const rows = await db.$queryRaw<BackfillRow[]>(Prisma.sql`
-        SELECT s.session_id, s.started_at, s.transcript_s3_key
+        SELECT s.session_id, s.started_at, s.transcript_s3_key, s.redaction_flags
         FROM sessions s
         WHERE s.transcript_s3_key IS NOT NULL
-          AND cardinality(s.redaction_flags) = 0
           ${
             cursor
               ? Prisma.sql`AND (s.started_at, s.session_id) < (${cursor.ts}, ${cursor.id}::uuid)`

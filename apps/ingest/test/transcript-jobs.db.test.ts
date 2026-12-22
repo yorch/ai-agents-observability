@@ -6,6 +6,7 @@ import { createClient, type PrismaClient } from '@ai-agents-observability/db';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { runBackfillRedaction } from '../src/jobs/backfill-redaction';
 import { runIndexTranscripts } from '../src/jobs/index-transcripts';
 import { withJobRun } from '../src/jobs/job-run';
 import { runSweepRetention } from '../src/jobs/sweep-retention';
@@ -188,6 +189,24 @@ describe.skipIf(!RUN_DB_TESTS)('transcript jobs (against a real Postgres)', () =
     expect(objects.has(KEY_A)).toBe(false);
     expect(await rows(A)).toHaveLength(0);
     expect(await rows(B)).toHaveLength(0);
+  });
+
+  it('backfill-redaction completes the flags of old sessions, also partial ones', async () => {
+    put(KEY_A, [said('[REDACTED:github-token] and [REDACTED:email]')]);
+    put(KEY_B, [said('[REDACTED:jwt]')]);
+    await upload(A, KEY_A, new Date());
+    await upload(B, KEY_B, new Date());
+    await db.session.update({ data: { redactionFlags: ['email'] }, where: { sessionId: A } });
+    await runBackfillRedaction(db, s3, 'b');
+    const flags = await db.session.findMany({
+      orderBy: { sessionId: 'asc' },
+      select: { redactionFlags: true, sessionId: true },
+      where: { userId: USER },
+    });
+    expect(Object.fromEntries(flags.map((f) => [f.sessionId, f.redactionFlags]))).toEqual({
+      [A]: ['email', 'github-token'],
+      [B]: ['jwt'],
+    });
   });
 
   it('the orphan sweep spares an object that may still be recorded on its session', async () => {

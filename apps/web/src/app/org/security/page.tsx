@@ -199,7 +199,7 @@ export default async function OrgSecurityPage({
       {/* Secret exposure by class */}
       <Card
         title="Secret exposure by class"
-        caption="Sessions whose shipped transcript matched a redaction class before it hit storage. Forward-looking only — historical transcripts are not backfilled."
+        caption="Sessions whose shipped transcript matched a redaction class before it hit storage."
         contentClassName="space-y-3"
       >
         <p className="text-xs text-text-2">
@@ -209,9 +209,8 @@ export default async function OrgSecurityPage({
         </p>
         {redaction.classes.length === 0 ? (
           <CardEmpty>
-            No redaction classes recorded in this period. Capture began when the{' '}
-            <code className="font-mono text-text-2">redaction_flags</code> column was added;
-            historical transcripts are not backfilled.
+            No secrets were redacted in this period. Sessions from before an upgrade may be missing:
+            ask your operator to run the backfill-redaction job.
           </CardEmpty>
         ) : (
           <Table columns={[{ label: 'Class' }, { align: 'right', label: 'Sessions' }]}>
