@@ -12,11 +12,14 @@ import { PageHeader } from '@/components/ui';
 import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
+import { sessionRef, titleFrom } from '@/lib/page-title';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
 import { pageParams } from '@/lib/route-params';
 
-export const metadata = { title: 'Granted sessions · My agents' };
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  return titleFrom(`Granted sessions ${await sessionRef(params)}`, 'My agents');
+}
 
 export const dynamic = 'force-dynamic';
 
