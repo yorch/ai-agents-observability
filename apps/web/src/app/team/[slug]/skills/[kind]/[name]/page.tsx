@@ -91,7 +91,7 @@ export default async function TeamSkillDetailPage({
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {[
           { label: 'Invocations', value: (stat?.callCount ?? 0).toLocaleString() },
-          { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
+          { label: 'Developers', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
             value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',

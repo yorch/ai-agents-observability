@@ -74,8 +74,8 @@ export function RoutingRecommendations({
         // evidence that routing is efficient.
         <EmptyState>
           {belowConfidenceThreshold.length > 0
-            ? `${belowConfidenceThreshold.length === 1 ? 'One model' : `${belowConfidenceThreshold.length} models`} ran retrieval-only work on a downgradeable tier this period, but on too little spend to project a saving from — no recommendation is made below ${fmtUsd(MIN_ROUTING_CHEAP_SPEND_USD)} or ${MIN_ROUTING_CHEAP_CALLS} calls. This is not evidence that routing is efficient.`
-            : 'No downgradeable model spend on retrieval-only tool categories in this period.'}
+            ? `Too little data for a recommendation. ${belowConfidenceThreshold.length} ${belowConfidenceThreshold.length === 1 ? 'combination' : 'combinations'} of agent and model ran turns that only read or searched and could use a cheaper model, but each below ${fmtUsd(MIN_ROUTING_CHEAP_SPEND_USD)} or ${MIN_ROUTING_CHEAP_CALLS} calls. That does not show that model choice is efficient.`
+            : 'No turn that only read or searched ran on a model with a cheaper alternative in this period.'}
         </EmptyState>
       ) : (
         <div className="space-y-3">
@@ -142,7 +142,7 @@ export function RoutingRecommendations({
 
       {unpricedModels.length > 0 && (
         <Card
-          caption="Material retrieval spend we could not price, so no recommendation was made"
+          caption="Material retrieval cost we could not price, so no recommendation was made"
           contentClassName="text-xs text-text-2"
           title="Unpriced models"
         >

@@ -5,7 +5,8 @@ import { OversightPanel } from '@/components/me/OversightPanel';
 import { ShapeDistributionChart } from '@/components/me/ShapeDistributionChart';
 import { TopTools } from '@/components/me/TopTools';
 import { CohortFrictionTrendChart } from '@/components/team-org/CohortFrictionTrendChart';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
+import { TeamOverlapNote } from '@/components/team-org/TeamOverlapNote';
 import { Card, CardEmpty, EmptyState, Stat } from '@/components/ui';
 import { cx } from '@/components/ui/cx';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
@@ -82,15 +83,19 @@ export default async function TeamOverviewPage({
   } = computeRoutingRecommendations(routing, range, policies);
 
   const hasData = summary.sessionCount > 0;
+  const versus = `vs previous ${range} days`;
 
   return (
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Trailing ${range} days`}
+        description="How the team works with AI coding agents"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Overview"
       />
+
+      <TeamOverlapNote />
 
       {/* Summary cards */}
       <div
@@ -104,24 +109,32 @@ export default async function TeamOverviewPage({
           label="Sessions"
           value={summary.sessionCount.toString()}
           delta={deltas.sessionCount}
+          sub={versus}
         />
         <Stat
           label="Cost"
           value={fmtUsd(summary.totalCostUsd)}
           delta={deltas.totalCostUsd}
           deltaInverted
+          sub={versus}
         />
-        <Stat label="Hours" value={summary.totalHours.toFixed(1)} delta={deltas.totalHours} />
+        <Stat
+          label="Hours"
+          value={summary.totalHours.toFixed(1)}
+          delta={deltas.totalHours}
+          sub={`session time, ${versus}`}
+        />
         <Stat
           label="Active members"
           value={summary.activeMembers.toString()}
-          sub={`of ${totalCount} on roster`}
+          sub={`of ${totalCount}, ${versus}`}
           delta={deltas.activeMembers}
         />
         <Stat
           label="Cache hit rate"
           value={`${summary.cacheHitRate.toFixed(1)}%`}
           delta={deltas.cacheHitRate}
+          sub={`input reused at a lower price, ${versus}`}
         />
       </div>
 
@@ -133,10 +146,13 @@ export default async function TeamOverviewPage({
         <>
           <OversightPanel data={oversight} scope="team" />
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-            <Card title="Team routing opportunities" caption={`Trailing ${range} days`}>
+            <Card
+              title="Cheaper models for simple work"
+              caption="Turns that only read or searched, on a model that costs more than they need."
+            >
               {routingRecs.length === 0 ? (
                 <div className="space-y-3">
-                  <CardEmpty>No high-confidence routing opportunities in this period.</CardEmpty>
+                  <CardEmpty>Nothing worth changing in this period.</CardEmpty>
                   <CostAttributionNote coverage={coverage} />
                 </div>
               ) : (
@@ -146,7 +162,7 @@ export default async function TeamOverviewPage({
                     <span className="font-mono text-good">
                       {fmtUsd(estimatedMonthlySavingLow)}–{fmtUsd(estimatedMonthlySavingHigh)} / mo
                     </span>{' '}
-                    by routing retrieval-heavy turns to a cheaper model.
+                    by sending those turns to a cheaper model.
                   </p>
                   {routingRecs.slice(0, 3).map((r) => (
                     <div
@@ -155,7 +171,7 @@ export default async function TeamOverviewPage({
                     >
                       <p className="text-sm text-text">
                         <span className="font-mono">{r.model}</span> ·{' '}
-                        {fmtUsd(r.cheapCategorySpend)} retrieval spend
+                        {fmtUsd(r.cheapCategorySpend)} on reads and searches
                       </p>
                       <p className="text-xs text-text-3">
                         {r.cheapCategoryCalls.toLocaleString()} calls · confidence {r.confidence}
@@ -167,24 +183,21 @@ export default async function TeamOverviewPage({
               )}
             </Card>
             <Card
-              title="Team cache efficiency guidance"
-              caption={`Current hit rate: ${summary.cacheHitRate.toFixed(1)}%`}
+              title="Cache use"
+              caption={`${summary.cacheHitRate.toFixed(1)}% of input was reused from the cache, at a lower price.`}
             >
               {summary.cacheHitRate < 20 ? (
                 <p className="text-sm text-text-2">
-                  Cache reuse is low for this team. Encourage longer-running sessions and stable
-                  prompt/context scaffolds to reduce repeated full-price input tokens.
+                  Low. Input is paid for at full price again and again. Longer sessions, and
+                  instructions that do not change between turns, raise it.
                 </p>
               ) : summary.cacheHitRate < 40 ? (
                 <p className="text-sm text-text-2">
-                  Cache reuse is moderate. A small push toward fewer restarts and consistent context
-                  can move this into the 40–60% efficient range.
+                  Moderate. Fewer restarts and stable instructions can bring it to the 40–60% that
+                  is usual for good reuse.
                 </p>
               ) : (
-                <p className="text-sm text-text-2">
-                  Cache reuse is in the healthy range. Keep current session continuity habits to
-                  sustain savings.
-                </p>
+                <p className="text-sm text-text-2">Good. Nothing to change.</p>
               )}
             </Card>
           </div>
@@ -196,7 +209,7 @@ export default async function TeamOverviewPage({
             <FrictionDistributionChart distribution={effectiveness} />
             <ShapeDistributionChart histogram={effectiveness.shapeMix} />
           </div>
-          <CohortFrictionTrendChart points={frictionTrend} title="Team friction trend (weekly)" />
+          <CohortFrictionTrendChart points={frictionTrend} title="Friction trend" />
         </>
       )}
     </div>

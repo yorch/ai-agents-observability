@@ -72,7 +72,7 @@ export function AgentComparisonTable({ rows }: { rows: AgentComparisonRow[] }) {
               <span className="text-warn">Cost unknown, not zero</span> for{' '}
               {unmeasured.map((a) => agentDisplayName(a)).join(', ')}: no token usage reaches us
               from {unmeasured.length === 1 ? 'its adapter' : 'their adapters'}, so there is nothing
-              to compute spend from. Compare on prompts and sessions instead — a dash is not a
+              to compute cost from. Compare on prompts and sessions instead — a dash is not a
               cheaper agent.
             </p>
           )}

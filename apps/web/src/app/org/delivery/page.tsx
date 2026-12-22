@@ -38,7 +38,8 @@ export default async function OrgDeliveryPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`PR throughput, cycle time, and cost · trailing ${range} days`}
+        description="Pull requests: how many, how fast, and what agent work on them cost"
+        population="all pull requests in the connected repos"
         range={range}
         title="Delivery"
       />
@@ -46,7 +47,7 @@ export default async function OrgDeliveryPage({
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat
-          label={`PRs opened (${range}d)`}
+          label="PRs opened"
           value={stats.totalPRs.toString()}
           sub={`${stats.mergedPRs} merged`}
         />
@@ -125,7 +126,7 @@ export default async function OrgDeliveryPage({
 
       {/* Review health */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">Review health ({range}d)</h2>
+        <h2 className="font-display text-sm font-semibold text-text">Review health</h2>
         {reviews.reviewedPrs === 0 ? (
           <CardEmpty>
             No submitted reviews recorded in this period. Review data arrives via the
@@ -154,9 +155,7 @@ export default async function OrgDeliveryPage({
 
       {/* CI check health */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Failing CI checks ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Failing CI checks</h2>
         {checkHealth.length === 0 ? (
           <CardEmpty>
             No failing check runs recorded in this period. Per-run outcomes arrive via the check_run
@@ -200,9 +199,7 @@ export default async function OrgDeliveryPage({
 
       {/* Top repos by PR activity */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Top repos by merged PRs ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Top repos by merged PRs</h2>
         {topRepos.length === 0 ? (
           <CardEmpty>No merged PRs in this period.</CardEmpty>
         ) : (
@@ -210,7 +207,7 @@ export default async function OrgDeliveryPage({
             columns={[
               { label: 'Repo' },
               { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Median TTM' },
+              { align: 'right', label: 'Median time to merge' },
               { align: 'right', label: 'Avg cost / PR' },
             ]}
           >
@@ -233,8 +230,7 @@ export default async function OrgDeliveryPage({
       </Card>
 
       <p className="text-xs text-text-3 text-center pt-2">
-        PR cost reflects sessions from users who share metadata with the org. TTM = time from PR
-        open to merge.
+        PR cost covers every session linked to the pull request. It is a total and names nobody.
       </p>
     </div>
   );

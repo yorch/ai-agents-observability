@@ -52,7 +52,7 @@ export default async function OrgReportPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description="Aggregate activity, ready for a leadership readout."
+        description="A summary to share. Totals only, no names"
         range={range}
         title="Report"
       />

@@ -86,7 +86,7 @@ export default async function OrgSecurityPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`AI-agent data-flow & access posture · trailing ${range} days · visibility-scoped, no individual content`}
+        description="What access agents used, and where data could go. Counts only, no content"
         range={range}
         title="Security"
       />
@@ -101,7 +101,7 @@ export default async function OrgSecurityPage({
         <Stat
           label="External services (MCP)"
           value={egress.length.toString()}
-          sub={`${totalEgressCalls.toLocaleString()} egress calls`}
+          sub={`${totalEgressCalls.toLocaleString()} calls`}
         />
         <Stat
           label="Privileged views"
@@ -114,7 +114,7 @@ export default async function OrgSecurityPage({
       {/* Tool-category exposure */}
       <Card
         title="Tool-category exposure"
-        caption="What kinds of powerful access the agents used, and how widely. Includes sub-agent spawns; uncategorised calls excluded."
+        caption="What kinds of access agents used, and how widely. Includes calls that start a subagent; leaves out calls with no category."
         contentClassName="space-y-3"
       >
         {categories.length === 0 ? (
@@ -127,7 +127,7 @@ export default async function OrgSecurityPage({
       {/* Per-repo exposure */}
       <Card
         title="Exposure by repo"
-        caption="Repos ranked by code-execution and network egress — where a data-exposure review starts."
+        caption="Repos with the most code execution and network calls. Start a review of data exposure here."
         contentClassName="space-y-3"
       >
         {repoExposure.length === 0 ? (
@@ -162,7 +162,7 @@ export default async function OrgSecurityPage({
       {/* External egress */}
       <Card
         title="External egress (MCP servers)"
-        caption="Each MCP server is an external service the agents reached — an egress inventory for security review."
+        caption="Every MCP server is a service outside the agent that data can go to."
         contentClassName="space-y-3"
       >
         {egress.length === 0 ? (
@@ -172,7 +172,7 @@ export default async function OrgSecurityPage({
             columns={[
               { label: 'Server' },
               { align: 'right', label: 'Calls' },
-              { align: 'right', label: 'Users' },
+              { align: 'right', label: 'Developers' },
               { align: 'right', label: 'Repos' },
               { align: 'right', label: 'Data out' },
             ]}
@@ -314,7 +314,7 @@ function CategoryTable({ rows }: { rows: CategoryExposureRow[] }) {
         { label: 'Risk' },
         { label: 'Volume' },
         { align: 'right', label: 'Calls' },
-        { align: 'right', label: 'Users' },
+        { align: 'right', label: 'Developers' },
         { align: 'right', label: 'Repos' },
       ]}
     >

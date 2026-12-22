@@ -21,7 +21,7 @@ export function WeeklyDigestTable({
           columns={[
             { label: 'Week' },
             { align: 'right', label: 'Sessions' },
-            { align: 'right', label: 'Spend' },
+            { align: 'right', label: 'Cost' },
             { label: 'Peak day' },
           ]}
         >

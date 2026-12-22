@@ -40,7 +40,7 @@ export default async function OrgAdoptionPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Who uses AI coding agents, and how often · last ${range} days · developers who share activity with the org`}
+        description="Who uses AI coding agents, and how often"
         range={range}
         title="Adoption"
       />

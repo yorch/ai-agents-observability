@@ -284,3 +284,72 @@ html {
     }
   }
 }
+
+/* ── Print ────────────────────────────────────────────────────────────────── */
+/* Paper is the light theme whatever the screen shows: these are the values of
+   `html.light`, repeated because a media query cannot borrow another rule's
+   (test/print-styles.test.ts keeps the two equal). Controls and navigation are
+   left out by `print:hidden` on the shell, and by the element rules below. */
+@media print {
+  :root {
+    color-scheme: light;
+    --c-bg: #f6f6f9;
+    --c-surface: #ffffff;
+    --c-surface-2: #f0f0f5;
+    --c-surface-3: #e7e7ee;
+    --c-border: #e2e2ea;
+    --c-border-subtle: #edeef3;
+    --c-border-strong: #d2d2dd;
+    --c-text: #14141c;
+    --c-text-2: #5f6071;
+    --c-text-3: #66677a;
+    --c-accent: #466b00;
+    --c-accent-muted: rgba(70, 107, 0, 0.55);
+    --c-accent-soft: rgba(70, 107, 0, 0.14);
+    --c-accent-dim: rgba(70, 107, 0, 0.08);
+    --c-accent-line: rgba(70, 107, 0, 0.32);
+    --c-good: #06724f;
+    --c-good-soft: rgba(6, 114, 79, 0.1);
+    --c-good-line: rgba(6, 114, 79, 0.32);
+    --c-warn: #8a5a00;
+    --c-warn-soft: rgba(138, 90, 0, 0.1);
+    --c-warn-line: rgba(138, 90, 0, 0.32);
+    --c-crit: #b83137;
+    --c-crit-soft: rgba(184, 49, 55, 0.1);
+    --c-crit-line: rgba(184, 49, 55, 0.32);
+    --c-merged: #7c3fbe;
+    --c-merged-soft: rgba(124, 63, 190, 0.1);
+    --c-merged-line: rgba(124, 63, 190, 0.32);
+    --c-grid: rgba(20, 20, 28, 0.08);
+  }
+
+  /* Bars, heat cells and status tints are backgrounds, which browsers drop. */
+  * {
+    print-color-adjust: exact;
+  }
+
+  /* `fieldset` is the range picker; a closed `details` prints as a lone label. */
+  main :is(button, fieldset, form, input, select, textarea, details:not([open])) {
+    display: none;
+  }
+
+  /* A row or a chart cut in half by a page edge cannot be read. */
+  tr,
+  svg,
+  [data-chart] {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  thead {
+    display: table-header-group;
+  }
+
+  /* Paper does not scroll. */
+  .scroll-cue-x {
+    overflow: visible;
+  }
+}

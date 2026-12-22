@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { CostAttributionNote } from '@/components/CostAttributionNote';
 import { DailyTrendBars } from '@/components/team-org/DailyTrendBars';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import {
   DeprecationCandidates,
   SubjectQualityPanel,
@@ -47,7 +47,7 @@ export default async function TeamSkillsPage({
   const { teamId, teamName } = await requireTeamLead(slug);
   const since = daysAgo(range);
 
-  const { visibleIds } = await resolveTeamVisibility(teamId);
+  const { totalCount, visibleIds } = await resolveTeamVisibility(teamId);
   const [skills, funnel, adopters, trend, quality, deprecation, coverage] = await Promise.all([
     getTeamSkillUsage(visibleIds, since),
     getTeamSkillAdoptionFunnel(visibleIds, since),
@@ -71,7 +71,8 @@ export default async function TeamSkillsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Skills · trailing ${range} days`}
+        description="Which skills and slash commands the team uses, and what follows"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Skills"
       />
@@ -85,7 +86,7 @@ export default async function TeamSkillsPage({
       <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
 
       <SubjectQualityPanel
-        caption={`How sessions that invoked each skill compare with matched sessions that did not, over the trailing ${range} days.`}
+        caption={`How sessions that invoked each skill compare with matched sessions that did not, over the last ${range} days.`}
         rows={quality}
         series={qualitySeries}
         subjectNoun="Skill"
@@ -102,7 +103,7 @@ export default async function TeamSkillsPage({
               { label: 'Name' },
               { label: 'Type' },
               { align: 'right', label: 'Invocations', mono: true },
-              { align: 'right', label: 'Users', mono: true },
+              { align: 'right', label: 'Developers', mono: true },
               // The pre-P14-004 proxy, kept beside the real numbers rather than
               // replaced — retiring it is someone's decision to take.
               { align: 'right', label: 'Avg session $', mono: true },
@@ -149,11 +150,11 @@ export default async function TeamSkillsPage({
 
       {funnel.length > 0 && (
         <Card>
-          <SectionHeader>Adoption — new vs returning users</SectionHeader>
+          <SectionHeader>Adoption — new and returning developers</SectionHeader>
           <Table
             columns={[
               { label: 'Skill' },
-              { align: 'right', label: 'Active users', mono: true },
+              { align: 'right', label: 'Active developers', mono: true },
               { align: 'right', label: 'New', mono: true },
               { align: 'right', label: 'Returning', mono: true },
             ]}

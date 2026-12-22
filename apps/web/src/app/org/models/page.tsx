@@ -233,7 +233,7 @@ export default async function OrgModelsPage({
     <div className="space-y-8">
       <PageHeader
         breadcrumb="Org"
-        description={`Model cost optimization · trailing ${range} days · model spend, cache efficiency, and routing guidance`}
+        description="What each model costs, and where a cheaper one would do"
         range={range}
         title="Models"
       />
@@ -241,14 +241,15 @@ export default async function OrgModelsPage({
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat
-          label="LLM spend"
+          label="Cost"
           value={totalCostUsd > 0 ? fmtUsd(totalCostUsd) : '—'}
-          sub={`last ${range}d`}
+          sub="all models, this period"
         />
         <Stat
           label="Cache hit rate"
           value={totalInput > 0 ? `${(orgCacheEfficiency * 100).toFixed(1)}%` : '—'}
-          note="target: 40–60%"
+          sub="input reused at a lower price"
+          note="good: 40–60%"
           accent={orgCacheEfficiency < 0.2 ? 'crit' : orgCacheEfficiency < 0.4 ? 'warn' : 'good'}
         />
         <Stat
@@ -260,7 +261,11 @@ export default async function OrgModelsPage({
               : "vs. each model's input price"
           }
         />
-        <Stat label="Active models" value={models.length > 0 ? models.length.toString() : '—'} />
+        <Stat
+          label="Models used"
+          value={models.length > 0 ? models.length.toString() : '—'}
+          sub="as the main model of a session"
+        />
       </div>
 
       {models.length === 0 ? (
@@ -280,8 +285,8 @@ export default async function OrgModelsPage({
 
           {/* Did the recommendations work? (P13-006, supersedes P10-006) */}
           <ProjectionRealization
-            caption="Every routing recommendation is recorded when it is shown, then compared against the retrieval spend that actually followed — with an outcome guard, so a saving that came with more friction, tool errors or reverts is flagged rather than celebrated."
-            emptyText="No routing recommendations have been recorded yet. They are compared with actual spend once the period they cover has closed."
+            caption="Each recommendation is recorded when it is shown and later compared with the real cost. A saving that came with more friction, tool errors or reverts is flagged."
+            emptyText="No routing recommendations have been recorded yet. They are compared with actual cost once the period they cover has closed."
             realizations={realizations}
             title="Recommendations vs what happened"
           />
@@ -291,7 +296,7 @@ export default async function OrgModelsPage({
 
           {/* Model breakdown table */}
           <div className="space-y-3">
-            <SectionHeader>Spend by model</SectionHeader>
+            <SectionHeader>Cost by model</SectionHeader>
             <Table
               columns={[
                 { label: 'Model' },

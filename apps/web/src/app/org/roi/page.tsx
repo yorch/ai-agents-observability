@@ -95,7 +95,8 @@ export default async function OrgRoiPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Agent spend joined to delivery outcomes · trailing ${range} days`}
+        description="What agent work on pull requests cost, and what it delivered"
+        population="all pull requests in the connected repos"
         range={range}
         title="ROI"
       />
@@ -103,19 +104,19 @@ export default async function OrgRoiPage({
       {/* Headline ROI cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat
-          label={`Agent spend (${range}d)`}
+          label="Cost"
           value={fmtUsd(summary.totalSpendUsd)}
           sub={`${summary.mergedPrs} PRs merged`}
         />
         <Stat
           label="Cost / merged PR"
           value={summary.costPerMergedPr > 0 ? fmtUsd(summary.costPerMergedPr) : '—'}
-          sub="merged-PR spend ÷ merged PRs"
+          sub="average cost of a merged PR"
         />
         <Stat
-          label="Reverted spend"
+          label="Reverted cost"
           value={fmtUsd(summary.revertedSpendUsd)}
-          sub={`${fmtPct(summary.revertedSpendShare)} of spend · ${summary.revertedPrs} PRs`}
+          sub={`${fmtPct(summary.revertedSpendShare)} of cost · ${summary.revertedPrs} PRs`}
           accent={summary.revertedSpendShare > HIGH_REVERT_RATE ? 'crit' : undefined}
         />
         <Stat
@@ -153,8 +154,8 @@ export default async function OrgRoiPage({
             {ciCostMultiplier && ciCostMultiplier > 1 && (
               <p className="text-sm text-text-2">
                 PRs that hit a failing check before merging cost{' '}
-                <span className="font-semibold text-warn">{ciCostMultiplier.toFixed(1)}×</span> more
-                agent spend on average than clean-CI merges.
+                <span className="font-semibold text-warn">{ciCostMultiplier.toFixed(1)}×</span> as
+                much on average as PRs that passed every time.
               </p>
             )}
           </>
@@ -163,9 +164,7 @@ export default async function OrgRoiPage({
 
       {/* Spend by Jira ticket */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Spend by Jira ticket ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Cost by Jira ticket</h2>
         {jiraSpend.length === 0 ? (
           <CardEmpty>
             No PRs or sessions with a Jira key in this period. Jira keys are extracted from branch
@@ -179,8 +178,8 @@ export default async function OrgRoiPage({
               { align: 'right', label: 'PRs' },
               { align: 'right', label: 'Merged' },
               { align: 'right', label: 'Sessions' },
-              { align: 'right', label: 'Session spend' },
-              { align: 'right', label: 'PR spend' },
+              { align: 'right', label: 'Session cost' },
+              { align: 'right', label: 'PR cost' },
             ]}
           >
             {jiraSpend.map((j) => (
@@ -215,20 +214,18 @@ export default async function OrgRoiPage({
           </Table>
         )}
         <p className="text-xs text-text-3">
-          Session spend counts every session on the ticket's branch — including work that never
-          reached a PR. PR spend is the rollup of sessions linked to the ticket's PRs. Ticket
+          Session cost counts every session on the ticket's branch — including work that never
+          reached a PR. PR cost is the rollup of sessions linked to the ticket's PRs. Ticket
           status/summary appear once the Jira sync job is configured.
         </p>
       </Card>
 
       {/* Spend by project */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Spend by Jira project ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Cost by Jira project</h2>
         {projectSpend.length === 0 ? (
           <CardEmpty>
-            No tickets with a Jira key in this period. Project spend groups tickets by their key
+            No tickets with a Jira key in this period. Project cost groups tickets by their key
             prefix (PLAT-123 → PLAT).
           </CardEmpty>
         ) : (
@@ -237,7 +234,7 @@ export default async function OrgRoiPage({
               { label: 'Project' },
               { align: 'right', label: 'Tickets' },
               { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Session spend' },
+              { align: 'right', label: 'Session cost' },
             ]}
           >
             {projectSpend.map((p) => (
@@ -267,7 +264,7 @@ export default async function OrgRoiPage({
 
       {/* Spend by epic */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">Spend by epic ({range}d)</h2>
+        <h2 className="font-display text-sm font-semibold text-text">Cost by epic</h2>
         {epicSpend.length === 0 ? (
           <CardEmpty>
             No epic-level data recorded yet. Epics require the Jira sync job (JIRA_BASE_URL +
@@ -279,7 +276,7 @@ export default async function OrgRoiPage({
               { label: 'Epic' },
               { align: 'right', label: 'Tickets' },
               { align: 'right', label: 'Merged PRs' },
-              { align: 'right', label: 'Session spend' },
+              { align: 'right', label: 'Session cost' },
             ]}
           >
             {epicSpend.map((e) => (
@@ -309,12 +306,10 @@ export default async function OrgRoiPage({
 
       {/* Cost per story point */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Cost per story point ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Cost per story point</h2>
         {storyPoints.totalStoryPoints === 0 ? (
           <p className="text-sm text-text-3">
-            No estimated tickets with agent spend in this window. Story points come from the Jira
+            No estimated tickets with agent cost in this window. Story points come from the Jira
             sync (JIRA_BASE_URL + JIRA_API_TOKEN); tickets without an estimate are excluded.
           </p>
         ) : (
@@ -323,7 +318,7 @@ export default async function OrgRoiPage({
               <Stat
                 label="Cost / story point"
                 value={storyPoints.costPerPoint !== null ? fmtUsd(storyPoints.costPerPoint) : '—'}
-                sub="agent spend ÷ estimated points"
+                sub="agent cost ÷ estimated points"
               />
               <Stat
                 label="Story points delivered"
@@ -331,14 +326,14 @@ export default async function OrgRoiPage({
                 sub={`${storyPoints.ticketCount} estimated tickets`}
               />
               <Stat
-                label="Attributed spend"
+                label="Attributed cost"
                 value={fmtUsd(storyPoints.sessionCostUsd)}
                 sub="on estimated tickets"
               />
             </div>
             <p className="text-xs text-text-3">
               A defensible effort-normalized cost — unlike lines-of-code metrics, it uses the team's
-              own sprint estimates. Only tickets carrying both a point estimate and agent spend
+              own sprint estimates. Only tickets carrying both a point estimate and agent cost
               count.
             </p>
           </>
@@ -351,9 +346,7 @@ export default async function OrgRoiPage({
           delivered, so it stands in for the full proxy-availability check. */}
       {(hasRealValue || businessValue > 0) && (
         <Card contentClassName="space-y-3">
-          <h2 className="font-display text-sm font-semibold text-text">
-            Business value delivered ({range}d)
-          </h2>
+          <h2 className="font-display text-sm font-semibold text-text">Business value delivered</h2>
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
             <Stat
               label="Value delivered"
@@ -365,20 +358,20 @@ export default async function OrgRoiPage({
               }
             />
             <Stat
-              label="Agent spend"
+              label="Cost"
               value={fmtUsd(valueSpendUsd)}
               sub={hasRealValue ? 'on valued tickets' : 'on estimated tickets'}
             />
             <Stat
               label="Net value"
               value={fmtUsd(valueDeliveredUsd - valueSpendUsd)}
-              sub="value − agent spend"
+              sub="value − agent cost"
               accent={valueDeliveredUsd - valueSpendUsd >= 0 ? 'good' : 'crit'}
             />
             <Stat
               label="Return multiple"
               value={valueSpendUsd > 0 ? `${valueReturnMultiple.toFixed(1)}×` : '—'}
-              sub="value ÷ agent spend"
+              sub="value ÷ agent cost"
               accent={valueSpendUsd > 0 ? (valueReturnMultiple >= 1 ? 'good' : 'warn') : undefined}
             />
           </div>
@@ -386,14 +379,14 @@ export default async function OrgRoiPage({
             {hasRealValue ? (
               <>
                 Value comes from the synced Jira value field (<code>JIRA_VALUE_FIELD</code>) — a
-                true external join, summed per ticket over tickets that also had agent spend in this
+                true external join, summed per ticket over tickets that also had agent cost in this
                 window.
               </>
             ) : (
               <>
                 Value is delivered story points × the configured <code>VALUE_PER_STORY_POINT</code>{' '}
                 rate ({fmtUsd(valuePerPoint ?? 0)}/pt) — a directional business-value proxy, only as
-                good as your per-point valuation. Compares that against agent spend on the same
+                good as your per-point valuation. Compares that against agent cost on the same
                 estimated tickets.
               </>
             )}
@@ -402,7 +395,7 @@ export default async function OrgRoiPage({
       )}
 
       {/* Bug vs feature spend */}
-      <Card title={`Bug vs feature spend (${range}d)`} contentClassName="space-y-3">
+      <Card title="Bug vs feature cost" contentClassName="space-y-3">
         {classified.length === 0 ? (
           <p className="text-sm text-text-3">
             No classified tickets in this window. Issue types come from the Jira sync (JIRA_BASE_URL
@@ -412,7 +405,7 @@ export default async function OrgRoiPage({
           <>
             <div className="grid grid-cols-2 gap-4">
               <Stat
-                label="Bug-work spend"
+                label="Bug-work cost"
                 value={fmtUsd(bugSpend)}
                 sub="sessions on Bug/Defect-type tickets"
                 accent={bugShare !== null && bugShare > 0.3 ? 'warn' : undefined}
@@ -420,14 +413,14 @@ export default async function OrgRoiPage({
               <Stat
                 label="Bug-work share"
                 value={bugShare !== null ? fmtPct(bugShare) : '—'}
-                sub="of classified ticket spend"
+                sub="of classified ticket cost"
               />
             </div>
             <Table
               columns={[
                 { label: 'Issue type' },
                 { align: 'right', label: 'Tickets' },
-                { align: 'right', label: 'Session spend' },
+                { align: 'right', label: 'Session cost' },
               ]}
             >
               {issueTypes.map((t) => (
@@ -443,16 +436,14 @@ export default async function OrgRoiPage({
           </>
         )}
         <p className="text-xs text-text-3">
-          This measures agent spend on bug-type tickets — a rework signal — not which PR caused
-          which defect. Unclassified rows are tickets the Jira sync hasn't resolved.
+          This measures agent cost on bug-type tickets — a rework signal — not which PR caused which
+          defect. Unclassified rows are tickets the Jira sync hasn't resolved.
         </p>
       </Card>
 
       {/* Merged-work provenance */}
       <Card contentClassName="space-y-3">
-        <h2 className="font-display text-sm font-semibold text-text">
-          Merged-work provenance ({range}d)
-        </h2>
+        <h2 className="font-display text-sm font-semibold text-text">Merged-work provenance</h2>
         <div className="grid grid-cols-2 gap-4">
           <Stat
             label="Agent-touched commits"
@@ -472,7 +463,7 @@ export default async function OrgRoiPage({
       </Card>
 
       {/* ROI by repo */}
-      <Card title={`ROI by repo (${range}d)`} contentClassName="space-y-3">
+      <Card title="ROI by repo" contentClassName="space-y-3">
         {repoRoi.length === 0 ? (
           <CardEmpty>No merged PRs in this period.</CardEmpty>
         ) : (
@@ -480,7 +471,7 @@ export default async function OrgRoiPage({
             columns={[
               { label: 'Repo' },
               { align: 'right', label: 'Merged' },
-              { align: 'right', label: 'Spend' },
+              { align: 'right', label: 'Cost' },
               { align: 'right', label: 'Cost / PR' },
               { align: 'right', label: 'Revert rate' },
               { align: 'right', label: 'CI-clean' },
@@ -519,8 +510,8 @@ export default async function OrgRoiPage({
       </Card>
 
       <p className="text-xs text-text-3 text-center pt-2">
-        Spend is the agent cost rolled up to each PR from its contributing sessions. Reverted spend
-        is cost that went into PRs later reverted — a rework signal, not necessarily waste.
+        Cost is the agent cost rolled up to each PR from its contributing sessions. Reverted cost is
+        cost that went into PRs later reverted — a rework signal, not necessarily waste.
       </p>
     </div>
   );

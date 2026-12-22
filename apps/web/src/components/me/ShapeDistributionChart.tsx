@@ -15,7 +15,10 @@ export function ShapeDistributionChart({ histogram }: { histogram: Record<string
   const total = entries.reduce((sum, [, count]) => sum + count, 0);
 
   return (
-    <Card title="Session shapes">
+    <Card
+      title="Session shapes"
+      caption="What kind of work each session looked like, from the tools it used."
+    >
       {total === 0 ? (
         <CardEmpty>No classified sessions in this period.</CardEmpty>
       ) : (
@@ -37,9 +40,11 @@ export function ShapeDistributionChart({ histogram }: { histogram: Record<string
                 <span className="flex items-center gap-2 text-text">
                   <span className={`inline-block h-2 w-2 rounded-full ${shapeBg(label)}`} />
                   {label}
-                  <span className="text-text-3">— {SHAPE_DESC[label] ?? ''}</span>
+                  <span className="text-text-3">{SHAPE_DESC[label] ?? ''}</span>
                 </span>
-                <span className="text-text-2">{Math.round((count / total) * 100)}%</span>
+                <span className="text-text-2">
+                  {count.toLocaleString()} · {Math.round((count / total) * 100)}%
+                </span>
               </li>
             ))}
           </ul>

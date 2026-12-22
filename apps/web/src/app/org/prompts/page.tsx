@@ -1,5 +1,5 @@
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Badge, Card, CardEmpty, Cell, EmptyState, Row, Table } from '@/components/ui';
+import { Badge, Card, CardEmpty, Cell, EmptyState, Method, Row, Table } from '@/components/ui';
 import { frictionBadge } from '@/lib/effectiveness';
 import { fmtUsd } from '@/lib/fmt';
 import { MIN_CLUSTER_SESSIONS, MIN_CLUSTER_USERS } from '@/lib/knowledge-queries';
@@ -31,7 +31,7 @@ export default async function OrgPromptsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`User prompts clustered by intent · trailing ${range} days · aggregate cost and friction per cluster`}
+        description="What people ask agents to do, grouped by intent"
         range={range}
         title="Prompts"
       />
@@ -46,13 +46,13 @@ export default async function OrgPromptsPage({
         <>
           <Card
             contentClassName="space-y-4"
-            title="Intents by session reach"
+            title="Intents by share of sessions"
             caption={`Share of the ${totalSessions.toLocaleString()} indexed sessions whose prompts matched each intent.`}
           >
             {visible.length === 0 ? (
               <CardEmpty>
-                No intent cleared the small-n threshold ({MIN_CLUSTER_SESSIONS}+ sessions across{' '}
-                {MIN_CLUSTER_USERS}+ developers) in this period.
+                No intent has {MIN_CLUSTER_SESSIONS} sessions from {MIN_CLUSTER_USERS} developers in
+                this period.
               </CardEmpty>
             ) : (
               <div className="space-y-2.5">
@@ -74,9 +74,9 @@ export default async function OrgPromptsPage({
                   { label: 'Intent' },
                   { align: 'right', label: 'Sessions' },
                   { align: 'right', label: 'Prompts' },
-                  { align: 'right', label: 'Devs' },
+                  { align: 'right', label: 'Developers' },
                   { align: 'right', label: 'Total cost' },
-                  { align: 'right', label: 'Avg cost/session' },
+                  { align: 'right', label: 'Cost / session' },
                   { align: 'right', label: 'Avg friction' },
                 ]}
               >
@@ -87,19 +87,20 @@ export default async function OrgPromptsPage({
             </Card>
           )}
 
-          <p className="text-xs text-text-3">
-            Intents are matched by a fixed keyword taxonomy over user prompts — directional, not
-            exact. A session can appear in multiple intent clusters (e.g. "write a test" matches
-            both
-            <span className="font-mono"> implement</span> and
-            <span className="font-mono"> test</span>), so cost figures overlap and do not partition
-            org spend. Counts are aggregate and visibility-scoped to org-metadata sharers; intents
-            touched by fewer than {MIN_CLUSTER_SESSIONS} sessions or {MIN_CLUSTER_USERS} developers
-            are suppressed
-            {suppressed > 0 ? ` (${suppressed} hidden this window)` : ''}. No conversation content
-            is shown — drill-down into any individual transcript still goes through the audited
-            search and session paths.
-          </p>
+          <Method>
+            <p>
+              Prompts are matched to intents by a fixed list of keywords, so the result shows a
+              direction, not an exact count. A session can match more than one (&ldquo;write a
+              test&rdquo; matches both implement and test), so the costs overlap and do not add up
+              to the total.
+            </p>
+            <p>
+              Only developers who share activity with the org are counted. A row needs{' '}
+              {MIN_CLUSTER_SESSIONS} sessions from {MIN_CLUSTER_USERS} developers
+              {suppressed > 0 ? `; ${suppressed} with fewer are left out here` : ''}. No prompt text
+              is shown.
+            </p>
+          </Method>
         </>
       )}
     </div>
@@ -113,7 +114,7 @@ function IntentBar({ intent, total }: { intent: PromptIntentRow; total: number }
       <div className="flex items-baseline justify-between text-sm">
         <span className="text-text">{intent.label}</span>
         <span className="text-xs text-text-2">
-          {intent.sessionCount.toLocaleString()} sessions · {intent.userCount} devs ·{' '}
+          {intent.sessionCount.toLocaleString()} sessions · {intent.userCount} developers ·{' '}
           {(share * 100).toFixed(0)}%
         </span>
       </div>

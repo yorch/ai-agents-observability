@@ -1,4 +1,4 @@
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import { Card, SectionHeader, Stat } from '@/components/ui';
 import { fmtPct } from '@/lib/fmt';
 import { teamTitle } from '@/lib/page-title';
@@ -40,19 +40,28 @@ export default async function TeamAdoptionPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Adoption · trailing ${range} days`}
+        description="Who on the team uses AI coding agents, and how often"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Adoption"
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Stat label="Total members" value={totalCount.toString()} />
-        <Stat label={`Active (${range}d)`} value={activeCount.toString()} />
-        <Stat label="Adoption rate" value={`${Math.round(adoptionRate * 100)}%`} />
+        <Stat label="Members" value={totalCount.toString()} sub="on the team" />
+        <Stat
+          label="Active members"
+          value={activeCount.toString()}
+          sub="with at least one session they share"
+        />
+        <Stat
+          label="Adoption rate"
+          value={`${Math.round(adoptionRate * 100)}%`}
+          sub="active members, of all members"
+        />
       </div>
 
       <Card>
-        <SectionHeader>Session frequency distribution</SectionHeader>
+        <SectionHeader>Session frequency</SectionHeader>
         <div className="space-y-3">
           {distribution.map((b) => (
             <div key={b.bucket}>
@@ -73,8 +82,9 @@ export default async function TeamAdoptionPage({
           ))}
         </div>
         <p className="mt-4 text-xs text-text-3">
-          Based on {visibleIds.length} of {totalCount} members who share metadata. Buckets: Inactive
-          = 0 sessions, Light = 1–4, Moderate = 5–19, Active = 20–49, Power = 50+.
+          Sessions per member in the period: Inactive 0, Light 1–4, Moderate 5–19, Active 20–49,
+          Power 50 or more. Only the {visibleIds.length} of {totalCount} members who share are
+          counted.
         </p>
       </Card>
     </div>

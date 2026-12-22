@@ -1,5 +1,5 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import { Card, cx, EmptyState, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtDurationOrDash, fmtUsdOrDash, fmtUsdSession } from '@/lib/fmt';
@@ -36,7 +36,7 @@ export default async function TeamToolsPage({
   const { teamId, teamName } = await requireTeamLead(slug);
   const since = daysAgo(range);
 
-  const { visibleIds } = await resolveTeamVisibility(teamId);
+  const { totalCount, visibleIds } = await resolveTeamVisibility(teamId);
   const [tools, categories, uniqueTools, skills, coverage] = await Promise.all([
     getTeamToolStats(visibleIds, since),
     getTeamToolCategoryBreakdown(visibleIds, since),
@@ -55,15 +55,24 @@ export default async function TeamToolsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Tool & skill usage · trailing ${range} days`}
+        description="What agents do for the team: the tools and skills they call"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Tools"
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Stat label="Tool calls" value={totalCalls.toLocaleString()} />
-        <Stat label="Unique tools" value={uniqueTools.toLocaleString()} />
-        <Stat label="Denial rate" value={`${(denyRate * 100).toFixed(1)}%`} />
+        <Stat label="Tool calls" value={totalCalls.toLocaleString()} sub="in this period" />
+        <Stat
+          label="Unique tools"
+          value={uniqueTools.toLocaleString()}
+          sub="called at least once"
+        />
+        <Stat
+          label="Denial rate"
+          value={`${(denyRate * 100).toFixed(1)}%`}
+          sub="tool calls that were refused"
+        />
       </div>
 
       {categories.length > 0 && (
@@ -86,15 +95,15 @@ export default async function TeamToolsPage({
       )}
 
       {tools.length > 0 ? (
-        <Card title="Top tools" caption="Top 20 by calls">
+        <Card title="Top tools" caption="The 20 most used.">
           <Table
             columns={[
               { label: 'Tool' },
-              { align: 'right', label: 'Calls', mono: true },
+              { align: 'right', label: 'Tool calls', mono: true },
               { align: 'right', label: 'Denied', mono: true },
               { align: 'right', label: 'Deny %', mono: true },
               { align: 'right', label: 'Avg duration', mono: true },
-              { align: 'right', label: 'Users', mono: true },
+              { align: 'right', label: 'Developers', mono: true },
               // P14-004: two lenses on the same dollars, never a total.
               { align: 'right', label: 'Turn share', mono: true },
               { align: 'right', label: 'Downstream', mono: true },
@@ -144,7 +153,7 @@ export default async function TeamToolsPage({
               { label: 'Name' },
               { label: 'Type' },
               { align: 'right', label: 'Invocations', mono: true },
-              { align: 'right', label: 'Users', mono: true },
+              { align: 'right', label: 'Developers', mono: true },
               // The pre-P14-004 session proxy, kept beside the real numbers.
               { align: 'right', label: 'Avg session $', mono: true },
               { align: 'right', label: 'Turn share', mono: true },

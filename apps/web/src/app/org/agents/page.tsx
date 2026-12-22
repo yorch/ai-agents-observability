@@ -40,17 +40,17 @@ export default async function OrgAgentsPage({
     <div className="space-y-8">
       <PageHeader
         breadcrumb="Org"
-        description={`Trailing ${range} days · agent comparison and sub-agent usage`}
+        description="The coding agents side by side, and the subagents they start"
         range={range}
         title="Agents"
       />
 
       <AgentComparisonTable rows={agentComparison} />
 
-      <h2 className="pt-2 text-sm font-semibold text-text-2">Sub-agent usage</h2>
+      <h2 className="pt-2 text-sm font-semibold text-text-2">Subagent usage</h2>
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label={`Agent spawns (${range}d)`} value={totalSpawns.toLocaleString()} />
+        <Stat label="Subagent starts" value={totalSpawns.toLocaleString()} />
         <Stat label="Agent types" value={distinctTypes.toString()} />
         {/* P14-004. Two lenses on the same dollars, never a total — hence two
             tiles with distinct labels rather than one "cost" figure. */}
@@ -69,7 +69,7 @@ export default async function OrgAgentsPage({
       <CostAttributionNote coverage={coverage} />
 
       {agents.length === 0 ? (
-        <EmptyState>No sub-agent activity recorded in the last {range} days.</EmptyState>
+        <EmptyState>No subagent activity recorded in the last {range} days.</EmptyState>
       ) : (
         <AgentsTable agents={agents} totalSpawns={totalSpawns} />
       )}

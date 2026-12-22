@@ -1,4 +1,4 @@
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
 import { TeamPrRollupTable } from '@/components/team-org/TeamPrRollupTable';
 import { Stat } from '@/components/ui';
 import { fmtHoursShort, fmtUsd } from '@/lib/fmt';
@@ -32,7 +32,7 @@ export default async function TeamPrsPage({
   const { teamId, teamName } = await requireTeamLead(slug);
   const since = daysAgo(range);
 
-  const { visibleIds } = await resolveTeamVisibility(teamId);
+  const { totalCount, visibleIds } = await resolveTeamVisibility(teamId);
   const [prs, delivery] = await Promise.all([
     getTeamPrRollups(since, visibleIds),
     getTeamPRDeliveryStats(visibleIds, since),
@@ -42,7 +42,8 @@ export default async function TeamPrsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description={`Trailing ${range} days`}
+        description="Pull requests with agent work by the team"
+        population={teamPopulation(visibleIds.length, totalCount)}
         range={range}
         title="Pull requests"
       />

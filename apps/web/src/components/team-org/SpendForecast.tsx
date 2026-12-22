@@ -80,13 +80,13 @@ export function SpendForecast({
 
   return (
     <Card
-      title="Spend forecast"
-      caption="Run-rate projection from recent spend — a planning estimate, not a guarantee. Each projection is recorded when it is shown and checked once its period closes."
+      title="Cost forecast"
+      caption="Run-rate projection from recent cost — a planning estimate, not a guarantee. Each projection is recorded when it is shown and checked once its period closes."
       contentClassName="space-y-4"
     >
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
         <Stat
-          label="Projected 30-day spend"
+          label="Projected 30-day cost"
           value={fmtRange(rolling30dClaim)}
           sub="trailing run rate vs month-to-date pace"
         />
@@ -117,7 +117,7 @@ export function SpendForecast({
       {teamClaims.length > 0 && (
         <div className="space-y-1.5">
           <p className="text-xs font-medium uppercase tracking-widest text-text-3">
-            Projected 30-day spend by team
+            Projected 30-day cost by team
           </p>
           <div className="space-y-1">
             {teamClaims.map((t) => (

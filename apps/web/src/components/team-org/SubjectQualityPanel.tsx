@@ -1,6 +1,6 @@
 import { skillSubjectId } from '@ai-agents-observability/schemas';
 import type { ReactNode } from 'react';
-import { Badge, Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
+import { Badge, Card, CardEmpty, Cell, Method, Row, Table } from '@/components/ui';
 import { Sparkline } from '@/components/ui/chart/Sparkline';
 import { fmtDate, fmtPctOrDash } from '@/lib/fmt';
 import { fmtPValue } from '@/lib/stats';
@@ -128,13 +128,12 @@ export function SubjectQualityPanel({
         <Table
           columns={[
             { label: subjectNoun },
-            { align: 'right', label: 'Invocations (scored sessions)', mono: true },
-            { align: 'right', label: 'Users', mono: true },
-            { align: 'right', label: 'Downstream errors', mono: true },
-            { label: 'Error-rate trend' },
-            { align: 'right', label: 'Median friction (with)', mono: true },
-            { align: 'right', label: 'Median friction (matched)', mono: true },
-            { label: 'Outcome comparison' },
+            { align: 'right', label: 'Uses', mono: true },
+            { align: 'right', label: 'Developers', mono: true },
+            { align: 'right', label: 'Errors after', mono: true },
+            { label: 'Error trend' },
+            { label: 'Friction with / without', mono: true },
+            { label: 'Pull request outcomes' },
           ]}
         >
           {rows.map((r) => {
@@ -174,16 +173,15 @@ export function SubjectQualityPanel({
                   )}
                 </Cell>
                 <Cell className="text-text-2">{trendCell(series, r)}</Cell>
-                <Cell num className="text-text-2">
-                  {frictionCell(r.with)}
-                  <span className="ml-1 text-xs text-text-3">n={r.with.sessionCount}</span>
-                </Cell>
-                <Cell num className="text-text-2">
-                  {frictionCell(r.without)}
-                  <span className="ml-1 text-xs text-text-3">n={r.without.sessionCount}</span>
+                <Cell className="whitespace-nowrap font-mono text-text-2">
+                  {frictionCell(r.with)} / {frictionCell(r.without)}
+                  <span className="block text-xs text-text-3">
+                    {r.with.sessionCount.toLocaleString()} /{' '}
+                    {r.without.sessionCount.toLocaleString()} sessions
+                  </span>
                 </Cell>
                 <Cell>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-col items-start gap-1.5">
                     {comparisons.map((c) =>
                       c.measurable && c.pValue !== null ? (
                         <Badge
@@ -195,7 +193,7 @@ export function SubjectQualityPanel({
                         </Badge>
                       ) : (
                         <Badge key={c.outcome} tone="neutral">
-                          {OUTCOME_LABEL[c.outcome]} not yet measurable
+                          {OUTCOME_LABEL[c.outcome]}: too few sessions
                         </Badge>
                       ),
                     )}
@@ -206,23 +204,28 @@ export function SubjectQualityPanel({
           })}
         </Table>
 
-        <p className="mt-3 text-xs text-text-3">
-          Association, not causation. The comparison pool for each {noun} is restricted to sessions
-          of the same shape, so {article} {noun} used mostly on debugging work is compared against
-          debugging sessions — but shape is a partial control only. Task difficulty, repository and
-          self-selection all survive it, and {article} {noun} reached for on hard problems will look
-          worse than one reached for on easy ones. Read a difference here as a place to go and look,
-          never as a verdict on the {noun}. Invocation counts include only sessions that have been
-          scored, so they can be lower than the usage tables elsewhere on this page.
+        <p className="mt-3 text-xs text-text-2">
+          A difference is a reason to look closer, not proof that the {noun} caused it.
         </p>
-        <p className="mt-2 text-xs text-text-3">
-          Comparisons need at least {SUBJECT_MIN_SESSIONS_PER_ARM} sessions on each side and error
-          rates at least {SUBJECT_MIN_CALLS} calls; below that they read &ldquo;not yet
-          measurable&rdquo; rather than reporting an underpowered number. Significance is a
-          two-tailed Fisher&rsquo;s exact test at &alpha;&nbsp;=&nbsp;{SUBJECT_SIGNIFICANCE_ALPHA}.
-          &ldquo;Downstream errors&rdquo; counts failed tool calls made after the first invocation
-          in the same session.
-        </p>
+        <Method className="mt-2">
+          <p>
+            <span className="text-text">Friction with / without</span> is the median friction score
+            (0 smooth, 1 stuck) of sessions that used {article} {noun}, next to sessions of the same
+            shape that did not. <span className="text-text">Errors after</span> is the share of tool
+            calls that failed later in the same session.
+          </p>
+          <p>
+            Matching by shape compares debugging work with debugging work. It does not cover how
+            hard the task was, the repository, or who chose to use the {noun}: one that people reach
+            for on hard problems looks worse than one for easy problems.
+          </p>
+          <p>
+            A comparison needs at least {SUBJECT_MIN_SESSIONS_PER_ARM} sessions on each side, and an
+            error rate at least {SUBJECT_MIN_CALLS} calls. Pull request outcomes use a two-tailed
+            Fisher&rsquo;s exact test at &alpha;&nbsp;=&nbsp;{SUBJECT_SIGNIFICANCE_ALPHA}. Uses
+            count scored sessions only, so they can be lower than in other tables on this page.
+          </p>
+        </Method>
       </div>
     </Card>
   );
@@ -243,7 +246,7 @@ export function DeprecationCandidates({
   if (candidates.length === 0) {
     return (
       <Card
-        caption={`Used before this window, not once inside it. Reported, not acted on — whether to retire one is a human decision.`}
+        caption="Used before this period, but not in it. Nothing is turned off: whether to retire one is your decision."
         title="Deprecation candidates"
       >
         <CardEmpty>No deprecation candidates in this period.</CardEmpty>
@@ -252,7 +255,7 @@ export function DeprecationCandidates({
   }
   return (
     <Card
-      caption={`Used before this window, not once inside it. Reported, not acted on — whether to retire one is a human decision.`}
+      caption="Used before this period, but not in it. Nothing is turned off: whether to retire one is your decision."
       flush
       title="Deprecation candidates"
     >
@@ -261,7 +264,7 @@ export function DeprecationCandidates({
           columns={[
             { label: 'Name' },
             { label: 'Type' },
-            { align: 'right', label: `Invocations before ${windowDays}d`, mono: true },
+            { align: 'right', label: `Uses before the last ${windowDays} days`, mono: true },
             { align: 'right', label: 'Last used' },
           ]}
         >

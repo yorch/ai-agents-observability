@@ -94,9 +94,9 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
     return (
       <Card
         title="Routing simulator"
-        caption="What if you routed a fraction of one model's retrieval spend to a cheaper model?"
+        caption="What if you routed a fraction of one model's retrieval cost to a cheaper model?"
       >
-        <CardEmpty>No models with retrieval spend in this period.</CardEmpty>
+        <CardEmpty>No models with retrieval cost in this period.</CardEmpty>
       </Card>
     );
   }
@@ -106,7 +106,7 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
     // land under a selection it was not computed for.
     <Card
       title="Routing simulator"
-      caption="What if you routed a fraction of one model's retrieval spend to a cheaper model? Uses the per-agent price table and observed retrieval-category spend."
+      caption="What if you routed a fraction of one model's retrieval cost to a cheaper model? Uses the per-agent price table and observed retrieval-category spend."
     >
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -222,7 +222,7 @@ export function RoutingSimulator({ agents, range }: SimulatorProps) {
                 value={fmtUsd(result.result.estimatedMonthlySavingUsd)}
                 accent="good"
               />
-              <SimStat label="Rerouted spend" value={fmtUsd(result.result.reroutedSourceCostUsd)} />
+              <SimStat label="Rerouted cost" value={fmtUsd(result.result.reroutedSourceCostUsd)} />
               <SimStat label="Target cost" value={fmtUsd(result.result.projectedTargetCostUsd)} />
             </div>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

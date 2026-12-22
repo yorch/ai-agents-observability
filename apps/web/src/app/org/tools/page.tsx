@@ -99,17 +99,22 @@ export default async function OrgToolsPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Tools & skills · trailing ${range} days · across the org`}
+        description="What agents do: the tools and skills they call"
         range={range}
         title="Tools"
       />
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label="Tool calls" value={totalCalls.toLocaleString()} sub={`last ${range}d`} />
-        <Stat label="Unique tools" value={uniqueTools.toLocaleString()} />
+        <Stat label="Tool calls" value={totalCalls.toLocaleString()} sub="in this period" />
+        <Stat
+          label="Unique tools"
+          value={uniqueTools.toLocaleString()}
+          sub="called at least once"
+        />
         <Stat
           label="Denial rate"
+          sub="tool calls that were refused"
           value={totalCalls > 0 ? `${(overallDenyRate * 100).toFixed(1)}%` : '—'}
           accent={overallDenyRate > 0.05 ? 'warn' : undefined}
         />
@@ -118,13 +123,13 @@ export default async function OrgToolsPage({
 
       {/* Daily volume trend */}
       {dailyVolume.length > 0 && (
-        <Card title={`Daily tool call volume (${range}d)`}>
+        <Card title="Daily tool calls">
           <DailyVolumeBars volume={dailyVolume} />
         </Card>
       )}
 
       {/* Top tools table */}
-      <Card title={`Top 20 tools (${range}d)`} contentClassName="space-y-3">
+      <Card title="Top 20 tools" contentClassName="space-y-3">
         {tools.length === 0 ? (
           <CardEmpty>No tool activity in this period.</CardEmpty>
         ) : (
@@ -139,7 +144,7 @@ export default async function OrgToolsPage({
         {/* Category breakdown */}
         <Card
           title="By category"
-          caption="Top-level calls only; sub-agent spawns excluded; uncategorised calls counted as Other"
+          caption="Without the calls that start a subagent. Calls with no category count as Other."
           contentClassName="space-y-3"
         >
           {categories.length === 0 ? (
@@ -260,11 +265,11 @@ function ToolsTable({ tools }: { tools: ToolStatRow[] }) {
       columns={[
         { label: 'Tool' },
         { label: 'Category' },
-        { align: 'right', label: 'Calls' },
+        { align: 'right', label: 'Tool calls' },
         { align: 'right', label: 'Denied' },
         { align: 'right', label: 'Deny %' },
         { align: 'right', label: 'Avg duration' },
-        { align: 'right', label: 'Users' },
+        { align: 'right', label: 'Developers' },
         // P14-004: two lenses on the same dollars, labelled apart so neither
         // reads as this tool's total spend — which their sum is not.
         { align: 'right', label: 'Turn share' },
@@ -410,7 +415,7 @@ function SkillsTable({ adoption, skills }: { adoption: SkillAdoptionRow[]; skill
         { label: 'Name' },
         { label: 'Type' },
         { align: 'right', label: 'Invocations' },
-        { align: 'right', label: 'Users' },
+        { align: 'right', label: 'Developers' },
         // The pre-P14-004 proxy, kept next to the real numbers rather than
         // replaced: it is the mean cost of whole sessions that used this skill,
         // credited entirely to it. Retiring it is someone's decision to take.
@@ -645,7 +650,9 @@ function SkillRoiTable({ rows }: { rows: SkillRoiRow[] }) {
           })}
         </div>
       </ChartHover>
-      <p className="text-xs text-text-3">pass = success ÷ (success + failure); pending excluded</p>
+      <p className="text-xs text-text-3">
+        Pass rate: sessions whose CI passed, of those where it passed or failed.
+      </p>
       <details className="text-sm text-text-2">
         <summary className="cursor-pointer text-text-3">View CI outcomes</summary>
         <Table

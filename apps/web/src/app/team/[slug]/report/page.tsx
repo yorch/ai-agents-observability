@@ -1,5 +1,6 @@
 import { ReportDigest } from '@/components/reports/ReportDigest';
-import { PageHeader } from '@/components/team-org/PageHeader';
+import { PageHeader, teamPopulation } from '@/components/team-org/PageHeader';
+import { TeamOverlapNote } from '@/components/team-org/TeamOverlapNote';
 import { teamTitle } from '@/lib/page-title';
 import { getTeamReport } from '@/lib/reporting-queries';
 import { requireTeamLead } from '@/lib/roles';
@@ -62,10 +63,12 @@ export default async function TeamReportPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb={teamName}
-        description="Aggregate activity only; team privacy settings are applied."
+        description="A summary to share. Totals only, no names"
+        population={teamPopulation(visibility.visibleIds.length, visibility.totalCount)}
         range={range}
         title="Report"
       />
+      <TeamOverlapNote />
       <ReportDigest
         trendPeriod={{ end: until, start: since }}
         apiHref={`${teamApiHref(slug, 'report')}?range=${range}`}

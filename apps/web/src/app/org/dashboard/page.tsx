@@ -6,6 +6,7 @@ import { CohortFrictionTable } from '@/components/team-org/CohortFrictionTable';
 import { CohortFrictionTrendChart } from '@/components/team-org/CohortFrictionTrendChart';
 import { DateRangePicker } from '@/components/team-org/DateRangePicker';
 import { ModelGovernanceTable } from '@/components/team-org/ModelGovernanceTable';
+import { ORG_POPULATION } from '@/components/team-org/PageHeader';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
 import { SpendForecast } from '@/components/team-org/SpendForecast';
 import {
@@ -226,7 +227,7 @@ export default async function OrgDashboardPage({
       <PageHeader
         action={<DateRangePicker range={range} />}
         breadcrumb="Org"
-        description={`Trailing ${range} days · aggregate view`}
+        description={`What the org gets from AI coding agents, and what it costs · Last ${range} days · ${ORG_POPULATION}`}
         title="Dashboard"
       />
 
@@ -261,26 +262,26 @@ export default async function OrgDashboardPage({
           value={fmtUsd(summary.totalCostUsd)}
           delta={deltas.totalCostUsd}
           deltaInverted
-          sub={`vs previous ${range}d`}
+          sub={`vs previous ${range} days`}
         />
         <Stat
           label="Sessions"
           value={summary.sessionCount.toString()}
           delta={deltas.sessionCount}
-          sub={`vs previous ${range}d`}
+          sub={`vs previous ${range} days`}
         />
         <Stat
-          label="Active users"
+          label="Active developers"
           value={summary.activeUsers.toString()}
           delta={deltas.activeUsers}
-          sub={`vs previous ${range}d`}
+          sub={`vs previous ${range} days`}
         />
         <Stat label="Teams" value={summary.teamCount.toString()} />
         <Stat
           label="Cache hit rate"
           value={`${summary.cacheHitRate.toFixed(1)}%`}
           delta={deltas.cacheHitRate}
-          sub={`vs previous ${range}d`}
+          sub={`vs previous ${range} days`}
         />
       </div>
 
@@ -327,9 +328,9 @@ export default async function OrgDashboardPage({
 
       {/* …and how the closed months actually came out. */}
       <ProjectionRealization
-        caption="Each month's spend projection is recorded when it is shown, then compared against what the month actually cost. Months with too few sessions behind them read as not yet measurable rather than as a delta."
+        caption="Each month's cost projection is recorded when it is shown, then compared against what the month actually cost. A month with too few sessions is marked as not measurable."
         realizations={monthRealizations}
-        title="Spend forecast vs actual"
+        title="Cost forecast vs actual"
       />
 
       {/* Adoption funnel */}
@@ -337,14 +338,18 @@ export default async function OrgDashboardPage({
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Cost by team */}
-        <Card title="Cost by team (top 10)" contentClassName="space-y-3">
+        <Card
+          title="Cost by team (top 10)"
+          caption="A person who is in two teams counts in both, so the teams can add up to more than the total."
+          contentClassName="space-y-3"
+        >
           {teamCost.length === 0 ? (
             <CardEmpty>No team activity in this period.</CardEmpty>
           ) : (
             <Table
               columns={[
                 { label: 'Team' },
-                { align: 'right', label: 'Users' },
+                { align: 'right', label: 'Developers' },
                 { align: 'right', label: 'Sessions' },
                 { align: 'right', label: 'Cost' },
               ]}
@@ -430,7 +435,7 @@ export default async function OrgDashboardPage({
         </Card>
 
         {/* Top tools */}
-        <TopTools title="Top tools (org-wide)" tools={tools} />
+        <TopTools title="Top tools" tools={tools} />
       </div>
 
       {/* Per-team model governance (admin-only) */}
@@ -438,14 +443,11 @@ export default async function OrgDashboardPage({
 
       {/* Effectiveness — aggregate only, visibility-scoped */}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-        <FrictionDistributionChart
-          distribution={effectiveness}
-          title="Friction distribution (org)"
-        />
+        <FrictionDistributionChart distribution={effectiveness} title="Friction distribution" />
         <ShapeDistributionChart histogram={effectiveness.shapeMix} />
       </div>
 
-      <CohortFrictionTrendChart points={frictionTrend} title="Org friction trend (weekly)" />
+      <CohortFrictionTrendChart points={frictionTrend} title="Friction trend" />
 
       <CohortFrictionTable rows={cohortFriction} />
 

@@ -102,7 +102,7 @@ export default async function OrgSkillDetailPage({
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {[
           { label: 'Invocations', value: (stat?.callCount ?? 0).toLocaleString() },
-          { label: 'Distinct users', value: (stat?.distinctUsers ?? 0).toString() },
+          { label: 'Developers', value: (stat?.distinctUsers ?? 0).toString() },
           {
             label: 'Avg session cost',
             value: stat?.avgSessionCostUsd != null ? fmtUsdSession(stat.avgSessionCostUsd) : '—',
@@ -122,7 +122,7 @@ export default async function OrgSkillDetailPage({
       <DailyTrendBars points={trend.map((r) => ({ count: r.invocationCount, day: r.day }))} />
 
       <SubjectQualityPanel
-        caption={`Sessions that invoked /${name} against matched sessions that did not, over the trailing ${range} days.`}
+        caption={`Sessions that invoked /${name} against matched sessions that did not, over the last ${range} days.`}
         rows={subjectQuality}
         series={qualitySeries}
         subjectNoun="Skill"

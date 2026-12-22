@@ -1,6 +1,6 @@
 import { JiraLink } from '@/components/JiraLink';
 import { PageHeader } from '@/components/team-org/PageHeader';
-import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
+import { Card, CardEmpty, Cell, Method, Row, Table } from '@/components/ui';
 import { getJiraBase } from '@/lib/config';
 import { fmtDate, fmtPct, fmtUsd } from '@/lib/fmt';
 import { getDefectAttributions, getOutcomesByFrictionBand } from '@/lib/quality-queries';
@@ -56,7 +56,8 @@ export default async function OrgQualityPage({
     <div className="space-y-6">
       <PageHeader
         breadcrumb="Org"
-        description={`Session characteristics joined to PR outcomes · trailing ${range} days`}
+        description="How the way people work with agents relates to what happens to their pull requests"
+        population="all pull requests in the connected repos"
         range={range}
         title="Quality"
       />
@@ -64,7 +65,7 @@ export default async function OrgQualityPage({
       {/* Outcome rates by friction band */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">
-          PR outcomes by session friction ({range}d)
+          PR outcomes by session friction
         </h2>
         {totalPrs === 0 ? (
           <CardEmpty>
@@ -122,26 +123,27 @@ export default async function OrgQualityPage({
             })}
           </Table>
         )}
-        <p className="text-xs text-text-3">
-          Merged PRs bucketed by the mean friction score of their contributing sessions (same
-          thresholds as the session friction bands). Association, not causation — bands under{' '}
-          {MIN_SAMPLE} PRs are muted. Bug-linked requires the Jira sync; revert and CI rates work
-          without it.
-          {pValues.size > 0 && (
-            <>
-              {' '}
-              Medium/high rates show the two-tailed Fisher&apos;s-exact p-value vs the low-friction
-              band; <span className="text-warn">*</span> marks p &lt; {SIGNIFICANCE_ALPHA}. Avg cost
-              is not tested (no variance data).
-            </>
-          )}
+        <p className="text-xs text-text-2">
+          Do pull requests go wrong more often when the sessions behind them got stuck? A difference
+          is a reason to look closer, not proof of a cause.
         </p>
+        <Method>
+          <p>
+            Merged PRs are grouped by the average friction score of their sessions, with the same
+            limits as the friction bands. Groups under {MIN_SAMPLE} PRs are greyed out.
+          </p>
+          <p>
+            The p-value compares a rate with the low-friction group (two-tailed Fisher&rsquo;s exact
+            test); <span className="text-warn">*</span> marks p &lt; {SIGNIFICANCE_ALPHA}. Average
+            cost is not tested. Bug links need the Jira sync; reverts and CI do not.
+          </p>
+        </Method>
       </Card>
 
       {/* Defect attribution */}
       <Card contentClassName="space-y-3">
         <h2 className="font-display text-sm font-semibold text-text">
-          Bugs linked to tracked work ({range}d)
+          Bugs linked to tracked work
         </h2>
         {defects.length === 0 ? (
           <p className="text-sm text-text-3">
@@ -156,7 +158,7 @@ export default async function OrgQualityPage({
               { label: 'Link' },
               { label: 'Origin ticket' },
               { align: 'right', label: 'Origin merged PRs' },
-              { align: 'right', label: 'Origin spend' },
+              { align: 'right', label: 'Origin cost' },
               { align: 'right', label: 'Bug created' },
             ]}
           >

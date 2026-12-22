@@ -13,14 +13,18 @@ export function AdoptionFunnel({
   };
 }) {
   const rows = [
-    { delta: null, label: 'Total users (ever)', value: everUsers },
-    { delta: active30dDelta, label: 'Active last 30d', value: active30d },
-    { delta: null, label: 'Active last 7d', value: active7d },
+    { delta: null, label: 'Developers, all time', value: everUsers },
+    { delta: active30dDelta, label: 'Active in the last 30 days', value: active30d },
+    { delta: null, label: 'Active in the last 7 days', value: active7d },
     { delta: null, label: 'New this month', value: newThisMonth },
   ];
 
   return (
-    <Card title="Adoption funnel" contentClassName="space-y-3">
+    <Card
+      title="Adoption funnel"
+      caption="Developers with at least one session. These periods do not follow the range picker."
+      contentClassName="space-y-3"
+    >
       <div className="space-y-2">
         {rows.map(({ label, value, delta }) => (
           <div key={label} className="flex justify-between">

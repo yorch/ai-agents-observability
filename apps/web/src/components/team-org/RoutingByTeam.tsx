@@ -30,7 +30,7 @@ export function RoutingByTeam({ rows }: RoutingByTeamProps) {
 
       {rows.length === 0 ? (
         <EmptyState>
-          No team has premium-model spend on retrieval-only tool categories in this period.
+          No team has premium-model cost on retrieval-only tool categories in this period.
         </EmptyState>
       ) : (
         <Table

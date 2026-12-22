@@ -85,7 +85,7 @@ export default async function InstallPage({
           Pick the binary for your platform from the{' '}
           <a
             href={`${REPO_URL}/releases/latest`}
-            className="text-accent hover:underline"
+            className="text-accent underline underline-offset-2 hover:no-underline"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -204,7 +204,7 @@ aiot login`}
           Details:{' '}
           <a
             href={`${REPO_URL}/blob/main/docs/getting-started.md#choose-how-delivery-runs`}
-            className="text-accent hover:underline"
+            className="text-accent underline underline-offset-2 hover:no-underline"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -219,7 +219,7 @@ aiot login`}
           for each agent, see the{' '}
           <a
             href={`${REPO_URL}/blob/main/docs/getting-started.md`}
-            className="text-accent hover:underline"
+            className="text-accent underline underline-offset-2 hover:no-underline"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -264,7 +264,7 @@ aiot import --agent ${selected.flag} --since 2026-01-01`}
         <p className="text-sm text-text-2">
           Run <code className="font-mono text-xs">aiot status</code> to check everything is healthy.
           Then start a session in your agent. After it ends, refresh your{' '}
-          <Link href="/me" className="text-accent hover:underline">
+          <Link href="/me" className="text-accent underline underline-offset-2 hover:no-underline">
             My Agents
           </Link>{' '}
           page — you should see the session appear within a few seconds (in on-demand mode, once the
@@ -290,7 +290,10 @@ aiot import --agent ${selected.flag} --since 2026-01-01`}
         </div>
         <p className="text-xs text-text-3">
           You can also manage privacy settings from the{' '}
-          <Link href="/me/settings/privacy" className="text-accent hover:underline">
+          <Link
+            href="/me/settings/privacy"
+            className="text-accent underline underline-offset-2 hover:no-underline"
+          >
             Privacy
           </Link>{' '}
           page.

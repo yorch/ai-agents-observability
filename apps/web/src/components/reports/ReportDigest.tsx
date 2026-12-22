@@ -49,7 +49,7 @@ export function ReportDigest({
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 print:hidden">
         <ButtonLink href={`${apiHref}&format=md`} size="sm" variant="secondary">
           Download Markdown
         </ButtonLink>
