@@ -123,7 +123,7 @@ jobs:
       # `ci` job serialise transactions and cannot show any of this. The schema was
       # applied above by `db:deploy`, so Layer 2 / Timescale SQL is exercised too.
       # These suites delete rows: the service container is the only valid target.
-      - name: Test (auth, oauth, actions, queries, mcp, github-app DB-gated)
+      - name: Test (auth, oauth, actions, queries, mcp, github-app, scripts DB-gated)
         run: |
           bun run --cwd packages/auth test:db
           bun run --cwd packages/oauth test:db
@@ -131,3 +131,4 @@ jobs:
           bun run --cwd packages/queries test:db
           bun run --cwd apps/mcp test:db
           bun run --cwd apps/github-app test:db
+          RUN_DB_TESTS=1 bun test scripts/create-password-user.test.ts

@@ -124,6 +124,12 @@ prod-watchtower-up: prod-check
 prod-full-up: prod-check
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml -f docker-compose.traefik.yml -f docker-compose.watchtower.yml up -d --remove-orphans
 
+# Create or update an email/password user, or set an org role. The stack must be running.
+# Example: just prod-user --email you@example.com --role org-admin
+[positional-arguments]
+prod-user *args:
+    @APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml run --rm --no-deps migrations bun run create-password-user.ts "$@"
+
 # Stop production while preserving data.
 prod-down:
     APP_ENV_FILE="{{ prod_env }}" docker compose --env-file "{{ prod_env }}" -f docker-compose.infra.yml -f docker-compose.prod.yml down --remove-orphans

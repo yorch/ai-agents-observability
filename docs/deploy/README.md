@@ -44,7 +44,8 @@ APP_ENV_FILE=.env.production docker compose --env-file .env.production \
   -f docker-compose.infra.yml -f docker-compose.prod.yml up -d
 ```
 
-See [The production env file](#the-production-env-file) for what each step does.
+See [The production env file](#the-production-env-file) for what each step does. Next, create the
+[first user and first admin](#first-user-and-first-admin).
 
 Compose v2.30 or newer is required for raw service env files, which preserve literal
 `$` characters in application secrets. Values Compose interpolates into the model
@@ -121,6 +122,67 @@ curl -fsSL https://raw.githubusercontent.com/yorch/ai-agents-observability/main/
 ```
 
 After install, `aiot install` runs delivery as two resident background services (the default) or, with `--mode on-demand`, as a short-lived drainer started by agent hooks, with no service registered. See [hook-binary.md](./hook-binary.md).
+
+## First user and first admin
+
+A new install has no accounts, and nobody is an org admin until you name one. Do this once the
+stack is running.
+
+**With `just`:**
+
+```bash
+just prod-user --email you@example.com --role org-admin
+```
+
+It asks for a password, creates the account and makes it an org admin. Then open the dashboard
+and sign in.
+
+**Without `just`** (the `migrations` image carries the script):
+
+```bash
+APP_ENV_FILE=.env.production docker compose --env-file .env.production \
+  -f docker-compose.infra.yml -f docker-compose.prod.yml \
+  run --rm --no-deps migrations \
+  bun run create-password-user.ts --email you@example.com --role org-admin
+```
+
+If you built the images yourself (`just prod-source-up`), use this form and add
+`-f docker-compose.self-hosted.yml` after `docker-compose.prod.yml`, so that your own image is
+used.
+
+**From a source checkout** (needs `DATABASE_URL`, which bun reads from `.env`):
+
+```bash
+bun run scripts/create-password-user.ts --email you@example.com --role org-admin
+```
+
+**On Kubernetes or with the server binaries:** see [kubernetes.md](./kubernetes.md#first-user-and-first-admin)
+and [binaries.md](./binaries.md#first-user-and-first-admin).
+
+**If you sign in with GitHub,** sign in once so that your account exists, then run the same command
+with `--github-login <login> --role org-admin` and no `--email`.
+
+The same command adds more email users (leave `--role` out for an ordinary member) and resets a
+password. To create the account from a script, pipe the password in; `--password` also works but
+leaves it in the shell history. After the first admin, change roles in the dashboard under
+**Admin → Org roles**. The command refuses to demote the only org admin.
+
+Teams come from GitHub. They appear when a member signs in with GitHub, or when ingest runs its
+team sync job with `GITHUB_SYNC_TOKEN` set. Accounts that only use email and password have no teams.
+
+## HTTPS is required
+
+Open the dashboard over HTTPS. In production the sign-in cookies are marked `Secure`, and browsers
+do not store those for a plain `http://` address, so signing in there leads back to the login page.
+The page shows a warning when this happens. The one exception is `http://localhost` on the same
+machine, which an SSH tunnel also gives you:
+
+```bash
+ssh -L 3000:localhost:3000 your-server   # then open http://localhost:3000
+```
+
+Put a reverse proxy with a certificate in front of web (the [Traefik overlay](#1-pre-built-images--docker-compose-default)
+does this), and set `APP_BASE_URL` to the `https://` address.
 
 ## The production env file
 
