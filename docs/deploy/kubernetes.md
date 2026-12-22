@@ -270,6 +270,8 @@ kubectl logs job/ai-agents-observability-migrations -n ai-agents-observability
 
 ### From a chart up to 3.3.0
 
+Follow [the upgrade checklist](./README.md#upgrading-from-330-or-earlier): it says what to back up, what to run afterwards and what people will notice. What changes in the chart:
+
 - The database and object-store credentials move to the Secret `<fullname>-backend`, so the bundled Postgres pod restarts once. Data stays in its volume.
 - `githubApp.enabled` is no longer on by default. It is on when `secrets.githubAppId` is set. With `secrets.useExistingSecret`, set it to `true` to keep the service. `true` without the three `secrets.githubApp*` values now fails the render instead of starting a pod that crashes.
 - `ADMIN_SECRET` is read from the application Secret, including an existing one that has that key.
@@ -291,8 +293,8 @@ kubectl port-forward -n ai-agents-observability svc/ai-agents-observability-web 
 
 ## First user and first admin
 
-A new install has no accounts. This creates one and makes it an org admin; it asks for a password.
-Use the image tag of your release. `<fullname>-backend` is the chart's Secret (use your own with an
+A new install has no accounts. This creates one and makes it an org admin; it asks for a password
+of at least 12 characters, twice. Use the image tag of your release. `<fullname>-backend` is the chart's Secret (use your own with an
 existing Secret or an external database):
 
 ```bash

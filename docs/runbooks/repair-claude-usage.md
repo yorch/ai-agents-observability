@@ -15,7 +15,7 @@ stored token counts. Here the counts themselves are wrong, and repricing keeps t
 
 ## Before you start
 
-1. **Upgrade the hook on developer machines first.** An old hook keeps sending surplus rows. That
+1. **Upgrade the hook on developer machines first**, and have people run `aiot install` again. An old hook keeps sending surplus rows. That
    does no lasting harm: run the repair again later.
 2. **Back up the database.** Surplus rows are deleted, and there is no undo.
 3. Pick a quiet time, away from 06:10-06:15 UTC, when `link-turn-events` and
@@ -26,16 +26,18 @@ stored token counts. Here the counts themselves are wrong, and repricing keeps t
 
 ## 1. Report
 
-```bash
-curl -X POST -H "x-admin-secret: $ADMIN_SECRET" \
-  http://localhost:4000/admin/jobs/repair-claude-usage/run
-```
+As an org admin, open **Admin → Jobs** and select **Run now** next to `repair-claude-usage`, under
+*One-off maintenance*. It starts within a minute and writes nothing. Reload the page for the result:
+how many sessions it would correct, and tokens and cost before and after.
 
-This only sets a flag: the scheduler starts the job within a minute. It writes nothing. Read the
-result in the ingest logs:
+The ingest log has the details of every session:
 
 ```bash
-docker compose -f docker-compose.app.yml logs ingest | grep repair-claude-usage
+# Compose
+docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml \
+  logs ingest | grep repair-claude-usage
+# Kubernetes
+kubectl logs -n ai-agents-observability deploy/ai-agents-observability-ingest | grep repair-claude-usage
 ```
 
 One line per session that would change (`would repair`, with tokens and cost `before` and `after`)
@@ -53,10 +55,7 @@ or that cannot be repaired, then a summary:
 
 ## 2. Apply
 
-```bash
-curl -X POST -H "x-admin-secret: $ADMIN_SECRET" \
-  http://localhost:4000/admin/jobs/repair-claude-usage-apply/run
-```
+Select **Run now** next to `repair-claude-usage-apply`, and confirm.
 
 For each repairable session, in one transaction:
 
@@ -90,7 +89,10 @@ ORDER BY ABS(s.total_cost_usd - SUM(e.cost_usd)) DESC LIMIT 20;
 
 ## Good to know
 
-- Spend charts for past periods drop. Tell people before they ask. Alerts that compare with past
+- With `ADMIN_SECRET` set, both jobs can also be started over HTTP, for a script:
+  `curl -X POST -H "x-admin-secret: $ADMIN_SECRET" http://localhost:4000/admin/jobs/repair-claude-usage/run`.
+- Spend charts for past periods drop. Later sessions can cost more than before, because new hooks
+  also count what subagents use. Tell people before they ask. Alerts that compare with past
   spend, such as `spend_spike`, start from the lower level.
 - In a session with turns that are not in the transcript (`unmatchedRows` in its log line), those
   rows are kept as they are and turns are not renumbered.
