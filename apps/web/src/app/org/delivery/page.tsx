@@ -130,7 +130,7 @@ export default async function OrgDeliveryPage({
           {anyWeekHidden && (
             <p className="mt-3 text-xs text-text-3">
               A week without a cost is hidden to protect individuals: fewer than {MIN_GROUP_USERS}{' '}
-              developers worked on its pull requests.
+              developers worked on its pull requests, or it would give such a week away.
             </p>
           )}
         </Card>

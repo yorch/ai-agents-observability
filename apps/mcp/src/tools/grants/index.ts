@@ -1,8 +1,14 @@
-import { requestGrant } from '@ai-agents-observability/actions';
+import {
+  grantJustification,
+  namesGrantTarget,
+  parseGrantUser,
+  requestGrant,
+  resolveGrantTarget,
+} from '@ai-agents-observability/actions';
 import { grantsListMine, grantsRequest } from '@ai-agents-observability/schemas';
 import { requireUuid, ut } from '../me/write/shared';
 import type { RegisteredTool } from '../registry';
-import { asUntrusted, defineTool, unwrapAction } from '../registry';
+import { asUntrusted, defineTool, McpToolError, unwrapAction } from '../registry';
 
 type GrantRow = {
   id: string;
@@ -60,7 +66,8 @@ const listMineTool = defineTool(grantsListMine, async (ctx, input) => {
       scope: g.scope,
       status: statusOf(g, now),
       target_session_id: g.targetSessionId,
-      target_user_id: g.targetUserId,
+      // An id here would tell the requester whether the email or login they gave has an account.
+      target_user_id: g.grantedAt || !namesGrantTarget(g.justification) ? g.targetUserId : null,
     })),
     next_cursor:
       rows.length > input.limit && last
@@ -86,6 +93,7 @@ const listMineTool = defineTool(grantsListMine, async (ctx, input) => {
 /** Format only (the id reaches a `::uuid` column); never a lookup. */
 function assertTargetFormat(input: {
   target_session_id?: string | undefined;
+  target_user?: string | undefined;
   target_user_id?: string | undefined;
 }): void {
   if (input.target_session_id !== undefined) {
@@ -94,18 +102,35 @@ function assertTargetFormat(input: {
   if (input.target_user_id !== undefined) {
     requireUuid(input.target_user_id, 'target_user_id');
   }
+  if (input.target_user !== undefined && !parseGrantUser(input.target_user)) {
+    throw new McpToolError(
+      'invalid_input',
+      'target_user: send an email address or a GitHub login, such as octocat.',
+    );
+  }
 }
 
 const requestTool = defineTool(
   grantsRequest,
   async (ctx, input) => {
     assertTargetFormat(input);
+    // Same work and same answer whether or not the email or login has an account.
+    const named = input.target_user
+      ? await resolveGrantTarget(
+          ctx.db,
+          { scope: input.scope, session: '', user: input.target_user },
+          () => crypto.randomUUID(),
+        )
+      : null;
+    if (named && !named.ok) {
+      throw new McpToolError('invalid_input', 'target_user: send an email address or a login.');
+    }
     const res = unwrapAction(
       await requestGrant(ctx.actionCtx(), {
-        justification: input.justification,
+        justification: grantJustification(named?.login ?? null, input.justification),
         scope: input.scope,
         targetSessionId: input.target_session_id ?? null,
-        targetUserId: input.target_user_id ?? null,
+        targetUserId: named?.targetUserId ?? input.target_user_id ?? null,
       }),
     );
     const row = await ctx.db.accessGrant.findFirst({
@@ -121,17 +146,18 @@ const requestTool = defineTool(
   {
     async preview(_ctx, input) {
       assertTargetFormat(input);
+      const target = input.target_session_id ?? input.target_user_id ?? input.target_user ?? '';
       return {
         diff: [
           { after: ut(input.scope), before: null, field: 'scope' },
           {
-            after: ut(input.target_session_id ?? input.target_user_id),
+            after: ut(target),
             before: null,
             field: 'target',
           },
           { after: ut(input.justification.trim()), before: null, field: 'justification' },
         ],
-        targets: [input.target_session_id ?? input.target_user_id ?? ''],
+        targets: [target],
         will_change:
           'File a pending access request. It confers nothing until a different org admin approves it.',
       };

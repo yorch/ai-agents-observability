@@ -12,7 +12,12 @@ import {
 import { fmtDayShort, fmtUsd } from '@/lib/fmt';
 import type { CostDurationPoint } from '@/lib/scatter-queries';
 import { type Held, held, shownRows } from '@/lib/small-groups';
-import type { ActivityHeatmapCell, ConcurrencyPoint, ScopedTrendPoint } from '@/lib/trend-queries';
+import {
+  type ActivityHeatmapCell,
+  ALL_MODELS,
+  type ConcurrencyPoint,
+  type ScopedTrendPoint,
+} from '@/lib/trend-queries';
 import { ActivityCalendar, type TrendPeriod } from './ActivityCalendar';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import { CostDurationScatter } from './CostDurationScatter';
@@ -21,6 +26,8 @@ import { WeeklyDigestTable } from './WeeklyDigestTable';
 
 export type { TrendPeriod };
 
+/** A closed table does not print, and here nothing else is in the card. */
+const DATA_CARD = 'lg:col-span-2 print:has-[details:not([open])]:hidden';
 const MIN_POINTS = 2;
 const xTitleOf = (rows: Held<unknown>) =>
   rows.hidden ? 'Day (UTC), without hidden and inactive days' : 'Day (UTC), active days only';
@@ -41,7 +48,7 @@ export function ScopedTrendCharts({
   scatter,
   aggregateScatter = false,
   concurrency = held<ConcurrencyPoint>([]),
-  heatmap = held<ActivityHeatmapCell>([]),
+  heatmap,
   drilldownHref,
   period,
   timezone = 'UTC',
@@ -52,7 +59,8 @@ export function ScopedTrendCharts({
   scatter?: CostDurationPoint[];
   aggregateScatter?: boolean;
   concurrency?: Held<ConcurrencyPoint>;
-  heatmap?: Held<ActivityHeatmapCell>;
+  /** Left out for a reader who does not get it (`HOURS_WITHHELD`). */
+  heatmap?: ActivityHeatmapCell[] | null;
   drilldownHref?: string | undefined;
   /** IANA zone the heatmap was bucketed in; defaults to UTC. */
   timezone?: string | undefined;
@@ -86,7 +94,10 @@ export function ScopedTrendCharts({
           />
         </div>
       )}
-      <Card title="Daily cost" caption="Cost of the sessions that started each day, by model.">
+      <Card
+        title="Daily cost"
+        caption={`Cost of the sessions that started each day${models.includes(ALL_MODELS) ? '' : ', by model'}.`}
+      >
         {!enough ? (
           <CardEmpty>No cost trend in this period. A trend needs at least two {tooFew}.</CardEmpty>
         ) : (
@@ -119,11 +130,7 @@ export function ScopedTrendCharts({
           />
         )}
       </Card>
-      <Card
-        title="Trend data"
-        caption="The exact values behind the charts."
-        className="lg:col-span-2"
-      >
+      <Card title="Trend data" caption="The exact values behind the charts." className={DATA_CARD}>
         <HiddenNote noun="day" rows={rows} />
         {points.length === 0 ? (
           rows.hidden ? null : (
@@ -151,7 +158,7 @@ export function ScopedTrendCharts({
         )}
       </Card>
       <ActivityCalendar period={period} points={rows} />
-      <ActivityHeatmap cells={heatmap} timezone={timezone} />
+      {heatmap && <ActivityHeatmap cells={heatmap} timezone={timezone} />}
       <WeeklyDigestTable className="lg:col-span-2" points={rows} />
       {drilldownHref && !scatter && (
         <ButtonLink href={drilldownHref} size="sm" variant="secondary">
@@ -224,7 +231,7 @@ function ConcurrencyCharts({ rows }: { rows: Held<ConcurrencyPoint> }) {
       <Card
         title="Parallel session data"
         caption="The exact values behind the charts."
-        className="lg:col-span-2"
+        className={DATA_CARD}
       >
         <HiddenNote noun="day" rows={rows} />
         {active.length === 0 ? (

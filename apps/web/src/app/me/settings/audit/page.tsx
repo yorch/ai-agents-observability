@@ -4,7 +4,7 @@ import {
 } from '@ai-agents-observability/queries/me-read-queries';
 import { AuditTable } from '@/components/me/AuditTable';
 import { Button, ButtonLink, Field, Select } from '@/components/ui';
-import { auditActionOption, isAuditAction } from '@/lib/audit-view';
+import { isAuditAction, ownAuditActionOption } from '@/lib/audit-view';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
@@ -55,7 +55,7 @@ export default async function SettingsAuditPage({
   // Only what is in this person's log, so every choice shows something. A linked filter that
   // matches nothing stays visible as the applied one.
   const options = [...new Set([...actions, ...(actionFilter ? [actionFilter] : [])])]
-    .map((value) => ({ label: auditActionOption(value), value }))
+    .map((value) => ({ label: ownAuditActionOption(value), value }))
     .sort((a, b) => a.label.localeCompare(b.label));
 
   return (

@@ -495,6 +495,11 @@ async function installDarwin(
   return 0;
 }
 
+/** The usual cause on servers, containers and WSL, where nothing about the services can be fixed. */
+const NO_USER_SYSTEMD =
+  '  If this machine has no systemd user session (a container, WSL, some servers), use the\n' +
+  '  mode that needs no service: aiot install --mode on-demand\n';
+
 async function installLinux(
   bin: string,
   opts: InstallOptions,
@@ -550,7 +555,7 @@ async function installLinux(
     if (reload.exitCode !== 0) {
       process.stderr.write(
         `Error: systemctl daemon-reload exited ${reload.exitCode}\n` +
-          '  Service files were written but systemd was not reloaded.\n',
+          `  Service files were written but systemd was not reloaded.\n${NO_USER_SYSTEMD}`,
       );
       await autoWire(bin, opts);
       return 1;
@@ -568,7 +573,7 @@ async function installLinux(
     }
     if (startFailed) {
       process.stderr.write(
-        'Service files were written but one or more services failed to start.\n',
+        `Service files were written but one or more services failed to start.\n${NO_USER_SYSTEMD}`,
       );
       await autoWire(bin, opts);
       return 1;

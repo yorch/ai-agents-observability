@@ -485,7 +485,7 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 
 **org**, scope `org:read`, role `viewer`, read-only, `exp` class.
 
-Rows, days, hours and whole periods about fewer than 3 developers are left out, and the panel hint says so, unless the caller is an ORG_ADMIN whose token holds `org:sessions` (`packages/queries/src/small-groups.ts`; same rule on the web pages and downloads). The same holds for spend per ticket, epic and project, which only the web page `/org/roi` shows. The cost of PRs per CI outcome or of reverted PRs follows the rule too, by who worked on them, and is null when it is hidden. Exception by decision: the total number and cost of pull requests is always shown, and always includes every linked session, also from people who opted out or are in another team, and every tool that returns one says so.
+Rows, days, hours and whole periods about fewer than 3 developers are left out, and the panel hint says so, unless the caller is an ORG_ADMIN whose token holds `org:sessions` (`packages/queries/src/small-groups.ts`; same rule on the web pages and downloads). Such a caller gets no rows for `repo` on `trends` and `cost_duration`, one "All models" entry per day, and no activity by hour in `org_get_report`: next to the totals these would show what one person did (limits: `docs/reporting.md`). The same holds for spend per ticket, epic and project, which only the web page `/org/roi` shows. The cost of PRs per CI outcome or of reverted PRs follows the rule too, by who worked on them, and is null when it is hidden. Exception by decision: the total number and cost of pull requests is always shown, and always includes every linked session, also from people who opted out or are in another team, and every tool that returns one says so.
 
 | Tool | Input | Notes |
 |---|---|---|
@@ -510,7 +510,7 @@ Rows, days, hours and whole periods about fewer than 3 developers are left out, 
 | Tool | Input | Flags | Audit |
 |---|---|---|---|
 | `grants_list_mine` | `{cursor?, limit<=50}` | read | - |
-| `grants_request` | `{scope: 'SINGLE_SESSION'\|'USER_SESSIONS', target_session_id?\|target_user_id?, justification: 3..1000, confirm...}` | write, tier 1, pending only (confers nothing until a *different* admin approves); single-use confirm token matters here because each call creates a row | W `GRANT_REQUESTED` |
+| `grants_request` | `{scope: 'SINGLE_SESSION'\|'USER_SESSIONS', target_session_id?\|target_user? (email or login)\|target_user_id?, justification: 3..1000, confirm...}` | write, tier 1, pending only (confers nothing until a *different* admin approves); single-use confirm token matters here because each call creates a row. `target_user` gets the same answer whether or not an account matches, and `grants_list_mine` gives no id for it before approval | W `GRANT_REQUESTED` |
 
 **admin read**, scope `admin:read`, role `admin`, read-only.
 
@@ -527,9 +527,9 @@ Rows, days, hours and whole periods about fewer than 3 developers are left out, 
 | `admin_acknowledge_alert` | `{event_id}` | `admin:write` | 1 | idempotent | W `ALERT_ACKNOWLEDGED` |
 | `admin_silence_alert_rule` | `{rule_id, hours: 1\|4\|24\|72}` | `admin:write`; `admin:privilege` if security rule | 1 / **2** | idempotent | W `ALERT_SILENCED` |
 | `admin_unsilence_alert_rule` | `{rule_id}` | `admin:write` | 1 | idempotent (restores protection) | W `ALERT_RULE_CHANGED` |
-| `admin_set_model_policy` | `{kind: 'tier_override'\|'allowed_models'\|'cheap_categories', agent_type, ...}` | `admin:write` | 1 | idempotent | W `MODEL_POLICY_CHANGED` |
-| `admin_update_job_config` | `{job (CONFIGURABLE_JOBS), enabled?, run_hour_utc?, run_minute_utc?}` | `admin:write`; **`judge-sessions` and `sweep-retention` need `admin:privilege`** | 1 / **2** for those jobs | PRIVILEGE | W `ADMIN_JOB_CONFIG_CHANGED` |
-| `admin_trigger_job` | `{job}` (only jobs web can trigger; sets `runRequestedAt`; **never calls ingest's `x-admin-secret` route**) | `admin:write`; the two jobs above need `admin:privilege` | 1 / **2** | async | W `ADMIN_JOB_TRIGGERED` |
+| `admin_set_model_policy` | `{kind: 'tier_override'\|'allowed_models'\|'cheap_categories', agent_type, model?, tier?, models?, categories?}` (one plain object; the server checks that the arguments fit `kind`, because model APIs refuse a root `oneOf`) | `admin:write` | 1 | idempotent | W `MODEL_POLICY_CHANGED` |
+| `admin_update_job_config` | `{job (CONFIGURABLE_JOBS), enabled?, run_hour_utc?, run_minute_utc?}` | `admin:write`; **`judge-sessions`, `sweep-retention`, `evaluate-alerts` and `send-report-digest` need `admin:privilege`** | 1 / **2** for those jobs | PRIVILEGE | W `ADMIN_JOB_CONFIG_CHANGED` |
+| `admin_trigger_job` | `{job}` (only jobs web can trigger; sets `runRequestedAt`; **never calls ingest's `x-admin-secret` route**) | `admin:write`; the four jobs above need `admin:privilege`; the approval says what the run deletes or sends, from `packages/schemas/src/job-descriptions.ts` | 1 / **2** | async | W `ADMIN_JOB_TRIGGERED` |
 | `admin_add_alert_channel` | `{type: 'slack_webhook'\|'email', target}` (`webhook` type **blocked on MCP**, see 4.4) | `admin:privilege` | **2** | adds an outbound data sink | W `ALERT_CHANNEL_CHANGED` |
 | `admin_set_alert_channel_enabled` | `{channel_id, enabled}` | `admin:write` to disable; **`admin:privilege` to enable** | 1 / **2** | idempotent. Enabling re-runs `validateAlertTarget` on the stored target and refuses `webhook` and any legacy channel that fails validation (legacy rows predate the validator) | W `ALERT_CHANNEL_CHANGED` |
 | `admin_delete_alert_channel` | `{channel_id}` | `admin:privilege` | **2** | **destructive** | W `ALERT_CHANNEL_CHANGED` |

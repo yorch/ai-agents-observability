@@ -23,16 +23,22 @@ const LOCK_TIMEOUT_MS = 24 * 3_600_000;
 const LOCK_MAX_WAIT_MS = 30_000;
 
 /**
- * What a job returns when it ran to the end but part of its work failed. The run is recorded as
- * `partial` with this text, so it does not read as a success on /admin/jobs.
+ * What a job that ran to the end has to say. `partial`: part of its work failed, and the run is
+ * recorded as such, so it does not read as a success on /admin/jobs. `summary`: it succeeded, and
+ * this is the result. Both go to `error_text`, which /admin/jobs shows under the run; `status` is
+ * what tells a failure from a result.
  */
-export type JobOutcome = { partial: string };
+export type JobOutcome = { partial: string } | { summary: string };
 
 /**
  * The outcome of a run over `total` items of which `failed` failed. Every item failing is an
  * error (thrown); some of them is a partly failed run.
  */
-export function itemOutcome(failed: number, total: number, items: string): JobOutcome | undefined {
+export function itemOutcome(
+  failed: number,
+  total: number,
+  items: string,
+): { partial: string } | undefined {
   if (failed === 0) {
     return undefined;
   }
@@ -102,7 +108,9 @@ async function recordRun(
     await db.jobRun.update({
       data: {
         finishedAt: new Date(),
-        ...(outcome ? { errorText: outcome.partial, status: 'partial' } : { status: 'success' }),
+        ...(outcome && 'partial' in outcome
+          ? { errorText: outcome.partial, status: 'partial' }
+          : { status: 'success', ...(outcome && { errorText: outcome.summary }) }),
       },
       where: { id: jobRunId },
     });

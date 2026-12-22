@@ -5,7 +5,16 @@
  */
 export const MIN_GROUP_USERS = 3;
 
-export type HiddenGroups = { count: number; names: string[] };
+/**
+ * `others` are those of them that are about enough developers themselves, and are hidden only
+ * so that a small one next to them cannot be worked out. They need another reason than the
+ * small ones: "fewer than 3 developers" is not true of them.
+ */
+export type HiddenGroups = {
+  count: number;
+  names: string[];
+  others?: { count: number; names: string[] };
+};
 
 declare const ROWS: unique symbol;
 
@@ -43,8 +52,14 @@ type HoldOptions<R> = {
   isRest?: (row: R) => boolean;
   /** Applied after hiding, so a hidden row does not silently use up a place. */
   limit?: number;
-  /** What to call a hidden row. Leave out for rows without a name (days). */
+  /** What to call a hidden row. Leave out for rows without a name (weeks). */
   name?: (row: R) => string;
+  /**
+   * What a row is worth to the reader (its calls, its cost). When another row has to go to
+   * protect a small one, the one worth least goes, so the top of the table stays. Leave out
+   * where several pages must hide the same rows and rank them differently (teams).
+   */
+  worth?: (row: R) => number;
   /**
    * The rows are groups of people (teams), and a row adds up everything its people did.
    * Someone in two teams then counts twice, so the teams minus the total is that person.
@@ -58,8 +73,21 @@ export function peopleIn(rows: Iterable<{ user_ids?: string[] | null }>): Set<st
 }
 
 /** Not enough people to show. Nobody at all gives nothing away. */
-function isSmall(people: number): boolean {
+export function isSmall(people: number): boolean {
   return people > 0 && people < MIN_GROUP_USERS;
+}
+
+/** What was left out, for `held`. Undefined when nothing was. */
+export function hiddenGroups<R>(
+  rows: R[],
+  isOther: (row: R) => boolean,
+  name?: (row: R) => string,
+): HiddenGroups | undefined {
+  const describe = (list: R[]) => ({ count: list.length, names: name ? list.map(name) : [] });
+  const others = rows.filter(isOther);
+  return rows.length === 0
+    ? undefined
+    : { ...describe(rows), ...(others.length > 0 && { others: describe(others) }) };
 }
 
 /**
@@ -67,9 +95,9 @@ function isSmall(people: number): boolean {
  * may see individuals. `user_ids` is the distinct developers behind a row.
  *
  * Pages show the total next to its parts, so one hidden row is the total minus the rest.
- * While what is left over is still about too few developers, the smallest visible row is
- * hidden as well. Equal sizes go by name, so that two pages over the same people hide the
- * same rows.
+ * While what is left over is still about too few developers, one more row is hidden: the one
+ * worth least (`worth`), or else the one with the fewest developers. Equal ones go by name, so
+ * that two pages over the same people hide the same rows.
  */
 export function holdBack<R extends Row, T>(
   rows: R[],
@@ -78,6 +106,7 @@ export function holdBack<R extends Row, T>(
   opts: HoldOptions<R> = {},
 ): Held<T> {
   const { alsoHide = () => false, isRest = () => false, limit, name } = opts;
+  const worth = opts.worth ?? ((r: R) => peopleIn([r]).size);
   const listed = rows.filter((r) => !isRest(r));
   if (canViewIndividuals) {
     return held(listed.slice(0, limit).map(map));
@@ -96,11 +125,11 @@ export function holdBack<R extends Row, T>(
     }
     return [...peopleIn(rows)].filter((person) => rowsWith.get(person) !== 1).length;
   };
-  const bySize = listed
+  const leastFirst = listed
     .filter((r) => !hidden.has(r) && sizeOf(r) > 0)
-    .sort((a, b) => sizeOf(a) - sizeOf(b) || (name?.(a) ?? '').localeCompare(name?.(b) ?? ''));
+    .sort((a, b) => worth(a) - worth(b) || (name?.(a) ?? '').localeCompare(name?.(b) ?? ''));
   while (isSmall(leftOver())) {
-    const next = bySize.shift();
+    const next = leastFirst.shift();
     if (!next) {
       break;
     }
@@ -111,12 +140,11 @@ export function holdBack<R extends Row, T>(
       .filter((r) => !hidden.has(r))
       .slice(0, limit)
       .map(map),
-    hidden.size > 0
-      ? {
-          count: hidden.size,
-          names: name ? listed.filter((r) => hidden.has(r)).map(name) : [],
-        }
-      : undefined,
+    hiddenGroups(
+      listed.filter((r) => hidden.has(r)),
+      (r) => !isSmall(sizeOf(r)),
+      name,
+    ),
   );
 }
 
@@ -146,7 +174,8 @@ export function groupItems<T>(items: T[], groupOf: (item: T) => string | null): 
  * it that are shown, or a project minus the epics inside it. So for every group on show,
  * and for everything together, what is left after taking away the shown items and the
  * groups of any one table inside it is about nobody or about `MIN_GROUP_USERS` developers.
- * Where it is not, more is hidden, smallest first. Combining three tables is not covered.
+ * Where it is not, more is hidden: what is worth least (`worth` of an item, summed for a
+ * group), or else what has the fewest developers. Combining three tables is not covered.
  *
  * `groupOf` names the group an item is in, one function per table; null for none.
  */
@@ -154,8 +183,11 @@ export function hideNested<T extends { user_ids: string[] }>(
   items: T[],
   tables: ((item: T) => string | null)[],
   itemIsSmall: (item: T) => boolean = () => false,
+  worth?: (item: T) => number,
 ): { groups: Set<string>[]; items: Set<T> } {
   const sizeOf = (list: Iterable<T>) => peopleIn(list).size;
+  const worthOf = (list: T[]) =>
+    worth ? list.reduce((sum, i) => sum + worth(i), 0) : sizeOf(list);
   const members = tables.map((groupOf) => groupItems(items, groupOf));
   const hiddenItems = new Set(items.filter((i) => isSmall(i.user_ids.length) || itemIsSmall(i)));
   const hiddenGroups = members.map(
@@ -183,14 +215,14 @@ export function hideNested<T extends { user_ids: string[] }>(
     }
     const nextItem = rest
       .filter((i) => !hiddenItems.has(i) && i.user_ids.length > 0)
-      .sort((a, b) => a.user_ids.length - b.user_ids.length)[0];
+      .sort((a, b) => worthOf([a]) - worthOf([b]))[0];
     if (nextItem) {
       hiddenItems.add(nextItem);
       return true;
     }
     const nextGroup = [...inside]
       .filter(([, list]) => sizeOf(list) > 0)
-      .sort((a, b) => sizeOf(a[1]) - sizeOf(b[1]))[0];
+      .sort((a, b) => worthOf(a[1]) - worthOf(b[1]))[0];
     if (nextGroup) {
       hiddenGroups[table]?.add(nextGroup[0]);
       return true;
@@ -255,14 +287,32 @@ export function pluralOf(noun: string): string {
   return /s$/.test(noun) ? `${noun}es` : `${noun}s`;
 }
 
-/** One line for pages, exports and MCP. Null when nothing was hidden. */
+/** One line for pages, exports and MCP, with the true reason. Null when nothing was hidden. */
 export function hiddenNote(hidden: HiddenGroups | undefined, noun = 'row'): string | null {
   if (!hidden || hidden.count === 0) {
     return null;
   }
-  const what =
-    hidden.names.length > 0 && hidden.names.length <= 5
-      ? hidden.names.join(', ')
-      : `${hidden.count} ${hidden.count === 1 ? noun : pluralOf(noun)}`;
-  return `Hidden to protect individuals (fewer than ${MIN_GROUP_USERS} developers): ${what}.`;
+  const list = (count: number, names: string[]) =>
+    names.length > 0 && names.length <= 5
+      ? names.join(', ')
+      : `${count} ${count === 1 ? noun : pluralOf(noun)}`;
+  const { others } = hidden;
+  const small = hidden.count - (others?.count ?? 0);
+  const otherNames = [...(others?.names ?? [])];
+  // One name can stand for two rows, so each is taken off once.
+  const smallNames = hidden.names.filter((n) => {
+    const i = otherNames.indexOf(n);
+    if (i >= 0) {
+      otherNames.splice(i, 1);
+    }
+    return i < 0;
+  });
+  const tooFew = `fewer than ${MIN_GROUP_USERS} developers`;
+  if (small === 0 && others) {
+    return `Hidden so that figures about ${tooFew} cannot be worked out: ${list(others.count, others.names)}.`;
+  }
+  const first = `Hidden to protect individuals (${tooFew}): ${list(small, smallNames)}.`;
+  return others
+    ? `${first} Also hidden, so that ${small === 1 ? 'this' : 'these'} cannot be worked out: ${list(others.count, others.names)}.`
+    : first;
 }

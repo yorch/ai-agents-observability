@@ -183,6 +183,8 @@ export async function getOrgCostDuration(
   canViewIndividuals: boolean,
   options: ScatterOptions = {},
 ): Promise<ScatterPoints> {
+  // One repo next to all of them would give the rest away: see REPO_FILTER_WITHHELD.
+  const repo = canViewIndividuals ? options.repo : undefined;
   const rows = await getPrisma().$queryRaw<RawPoint[]>(Prisma.sql`
     SELECT s.total_cost_usd AS cost_usd, s.user_id::text AS user_id,
            EXTRACT(EPOCH FROM (s.ended_at - s.started_at)) AS duration_seconds
@@ -192,7 +194,7 @@ export async function getOrgCostDuration(
     WHERE s.run_kind = 'INTERACTIVE' AND s.started_at >= ${since} AND s.started_at < ${options.until ?? new Date()}
       AND s.ended_at IS NOT NULL AND s.ended_at > s.started_at
       AND s.total_cost_usd >= 0 AND COALESCE(vp.share_metadata_with_org, true) = true
-      ${repoFilter('s', options.repo)}
+      ${repoFilter('s', repo)}
     LIMIT 10000
   `);
   return mapRows(rows, true, canViewIndividuals ? 1 : MIN_GROUP_USERS);

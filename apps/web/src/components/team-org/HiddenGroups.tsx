@@ -78,11 +78,19 @@ export function HeldStat<T>({
 }
 
 /** An org page whose totals are about too few developers for this reader. */
-export function HiddenOrgView({ range, title }: { range: 7 | 30 | 90; title: string }) {
+export function HiddenOrgView({
+  range,
+  reason = VIEW_HIDDEN,
+  title,
+}: {
+  range: 7 | 30 | 90;
+  reason?: string;
+  title: string;
+}) {
   return (
     <div className="space-y-6">
       <PageHeader breadcrumb="Org" range={range} title={title} />
-      <EmptyState>{VIEW_HIDDEN}</EmptyState>
+      <EmptyState>{reason}</EmptyState>
     </div>
   );
 }

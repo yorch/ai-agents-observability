@@ -145,6 +145,84 @@ describe('grants_request (tier 1, pending only)', () => {
     expect(r.h.db.rows('accessGrant')).toHaveLength(2);
   });
 
+  it.each([
+    ['email', 'bea@example.com', 'nobody@example.com', '[bea@example.com] investigation'],
+    ['login', '@Bea', 'nobody', '[@bea] investigation'],
+  ])(
+    'finds a person by %s and never tells whether the account exists',
+    async (_kind, known, unknown, recorded) => {
+      const r = await ready({ role: 'INVESTIGATOR' });
+      r.h.addUser(USER_B);
+      Object.assign(
+        r.h.db.one('user', (u) => u.id === USER_B),
+        { email: 'bea@example.com', githubLogin: 'bea' },
+      );
+      // The fake has no `mode: insensitive`; the lookup itself is tested against Postgres in web.
+      const user = r.h.db.user as unknown as Record<string, unknown>;
+      const match = (a: unknown) => {
+        const text = JSON.stringify(a).toLowerCase();
+        return r.h.db
+          .rows('user')
+          .filter((u) => text.includes(`"${u.email}"`) || text.includes(`"${u.githubLogin}"`));
+      };
+      Object.defineProperty(r.h.db, 'user', {
+        configurable: true,
+        get: () => ({
+          ...user,
+          findFirst: async (a: { where: Record<string, unknown> }) =>
+            'githubLogin' in a.where
+              ? (match(a)[0] ?? null)
+              : (user.findFirst as (x: unknown) => unknown)(a),
+          findMany: async (a: unknown) => match(a),
+        }),
+      });
+      const seen: string[] = [];
+      for (const target_user of [known, unknown]) {
+        const args = { justification: 'investigation', scope: 'USER_SESSIONS', target_user };
+        const p = await preview(r, 'grants_request', args);
+        const done = await apply(r, 'grants_request', args, p.confirm_token);
+        const list = await callTool(r, 'grants_list_mine', {});
+        const { grant_id } = (done.structured as { result: { grant_id: string } }).result;
+        const mine = (
+          list.structured as { items: { grant_id: string; target_user_id: unknown }[] }
+        ).items.find((i) => i.grant_id === grant_id);
+        // No id, for either: an id would let two requests for one person be compared.
+        expect(mine).toMatchObject({ target_user_id: null });
+        seen.push(
+          JSON.stringify([
+            p.diff,
+            p.will_change,
+            done.isError,
+            Object.keys(done.structured as object),
+            mine && Object.keys(mine),
+          ]).replaceAll(target_user, 'T'),
+        );
+      }
+      expect(seen[1]).toBe(seen[0]);
+      const [found, missing] = r.h.db.rows('accessGrant');
+      expect(found).toMatchObject({ justification: recorded, targetUserId: USER_B });
+      expect(missing?.targetUserId).not.toBe(USER_B);
+    },
+  );
+
+  it('takes one way to name the person, and says what a name looks like', async () => {
+    const r = await ready({ role: 'INVESTIGATOR' });
+    const ask = (over: Record<string, unknown>) =>
+      callTool(r, 'grants_request', {
+        confirm: false,
+        justification: 'investigation',
+        scope: 'USER_SESSIONS',
+        ...over,
+      });
+    const both = await ask({ target_user: 'bea', target_user_id: USER_B });
+    expect(code(both)).toBe('invalid_input');
+    expect(both.text).toContain('not both');
+    const bad = await ask({ target_user: 'two words' });
+    expect(code(bad)).toBe('invalid_input');
+    expect(bad.text).toContain('email address or a GitHub login');
+    expect(bad.text).not.toContain('two words');
+  });
+
   it('apply is uniform for live, deactivated, erased and never-existing targets (audit FK emulated)', async () => {
     const r = await ready({ role: 'ORG_ADMIN' });
     const LIVE = USER_B;

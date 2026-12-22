@@ -1,6 +1,7 @@
 import { personLabel } from '@ai-agents-observability/access';
 import type { AuditAction } from '@ai-agents-observability/db';
 import type { AuditPerson, OwnAuditEntry } from '@ai-agents-observability/queries/me-read-queries';
+import type { AdminAuditEntry } from '@ai-agents-observability/queries/page-queries/admin-ops';
 import { resolveAuditUserRefs } from '@ai-agents-observability/schemas';
 
 import { PRIVACY_LABELS } from '@/components/me/privacy-labels';
@@ -43,10 +44,24 @@ export const AUDIT_LABELS: Record<AuditAction, string> = {
   VIEW_TRANSCRIPT: 'read a transcript',
 };
 
+const capitalized = (label: string) => label.charAt(0).toUpperCase() + label.slice(1);
+
 /** The label as a filter option. */
 export function auditActionOption(action: AuditAction): string {
-  const label = AUDIT_LABELS[action];
-  return label.charAt(0).toUpperCase() + label.slice(1);
+  return capitalized(AUDIT_LABELS[action]);
+}
+
+/** The actions whose rows {@link describeAudit} words in more than one way: all of them. */
+const OWN_LABELS: Partial<Record<AuditAction, string>> = {
+  DELETE_REQUEST: 'asked for or cancelled the data deletion',
+  GRANT_APPROVED: 'gave access or shared a session',
+  GRANT_REQUESTED: 'asked for access or looked up who to share with',
+  GRANT_REVOKED: 'ended access, declined a request or stopped sharing',
+};
+
+/** The filter option on a person's own audit page. */
+export function ownAuditActionOption(action: AuditAction): string {
+  return capitalized(OWN_LABELS[action] ?? AUDIT_LABELS[action]);
 }
 
 export function isAuditAction(value: string | undefined): value is AuditAction {
@@ -61,6 +76,7 @@ export type AuditView = {
   who: string;
 };
 
+const DELETED = 'a deleted account';
 const ISO = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g;
 /** Actions whose stored text is an internal code; the label already says it. */
 const CODE_ONLY = new Set<AuditAction>([
@@ -85,7 +101,10 @@ function privacyDetails(raw: string): string {
   }
 }
 
-function detailsOf(row: OwnAuditEntry, nameOf: (id: string) => string): string | null {
+function detailsOf(
+  row: Pick<OwnAuditEntry, 'action' | 'justification'>,
+  nameOf: (id: string) => string,
+): string | null {
   const raw = row.justification;
   if (!raw || CODE_ONLY.has(row.action)) {
     return null;
@@ -144,8 +163,7 @@ function aboutOf(row: OwnAuditEntry, viewerId: string): AuditView['about'] {
     const isGrant = row.action.startsWith('GRANT_');
     // An erased recipient leaves the row without a target.
     const erased = isGrant && row.targetUserId === null;
-    const other =
-      isGrant && row.target ? personLabel(row.target) : erased ? 'a deleted account' : null;
+    const other = isGrant && row.target ? personLabel(row.target) : erased ? DELETED : null;
     return row.ownSession
       ? {
           href: `/me/sessions/${id}`,
@@ -162,19 +180,22 @@ function aboutOf(row: OwnAuditEntry, viewerId: string): AuditView['about'] {
   return { href: null, text: row.targetUserId === viewerId ? 'Your account' : '—' };
 }
 
+function namer(people: ReadonlyMap<string, AuditPerson>): (id: string) => string {
+  return (id) => {
+    const person = people.get(id);
+    return person ? personLabel(person) : DELETED;
+  };
+}
+
 /** One row of the viewer's audit feed in words. */
 export function describeAudit(
   row: OwnAuditEntry,
   viewerId: string,
   people: ReadonlyMap<string, AuditPerson>,
 ): AuditView {
-  const nameOf = (id: string) => {
-    const person = people.get(id);
-    return person ? personLabel(person) : 'a deleted account';
-  };
   return {
     about: aboutOf(row, viewerId),
-    details: detailsOf(row, nameOf),
+    details: detailsOf(row, namer(people)),
     via: row.via,
     what: whatOf(row, viewerId),
     who:
@@ -185,5 +206,75 @@ export function describeAudit(
           : row.action === 'JUDGE_READ_TRANSCRIPT'
             ? 'Automated evaluator'
             : 'System',
+  };
+}
+
+/** Ids that alert rules and channels carry in front of their name: noise to a reader. */
+const RECORD_ID = /\b(rule|channel) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g;
+
+function adminWhat(row: AdminAuditEntry): string {
+  const text = row.justification ?? '';
+  if (row.action === 'GRANT_REVOKED') {
+    if (text.startsWith('Ended')) {
+      return 'ended access';
+    }
+    if (text.startsWith('Declined')) {
+      return 'declined a request';
+    }
+    if (text.startsWith('Closed')) {
+      return 'closed a request';
+    }
+    if (row.targetSessionId && text === '') {
+      return 'stopped sharing a session';
+    }
+  }
+  if (row.action === 'GRANT_APPROVED' && text.startsWith('Shared for')) {
+    return 'shared a session';
+  }
+  if (row.action === 'GRANT_REQUESTED' && text.startsWith('Looked up')) {
+    return 'looked up who to share with';
+  }
+  return AUDIT_LABELS[row.action];
+}
+
+function adminAbout(row: AdminAuditEntry): string {
+  // People connect and disconnect clients for themselves only.
+  if (row.action.startsWith('MCP_')) {
+    return '—';
+  }
+  // Without a target the person was erased. A request can also name an address or a session that
+  // nobody has.
+  const gone = !row.action.startsWith('GRANT_')
+    ? row.action === 'ROLE_GRANT' && DELETED
+    : !row.targetSessionId
+      ? 'an account that does not exist'
+      : row.action !== 'GRANT_REQUESTED' && DELETED;
+  const person = row.target ? personLabel(row.target) : gone;
+  return (
+    [
+      person,
+      row.targetSessionId && `session ${row.targetSessionId.slice(0, 8)}`,
+      row.targetTeam && `team ${row.targetTeam.name}`,
+    ]
+      .filter(Boolean)
+      .join(', ') || '—'
+  );
+}
+
+/** One row of the admin audit log in words. */
+export function describeAdminAudit(
+  row: AdminAuditEntry,
+  people: ReadonlyMap<string, AuditPerson>,
+): { about: string; details: string | null; via: string | null; what: string; who: string } {
+  return {
+    about: adminAbout(row),
+    details: detailsOf(row, namer(people))?.replace(RECORD_ID, '$1') ?? null,
+    via: row.via,
+    what: adminWhat(row),
+    who: row.actor
+      ? personLabel(row.actor)
+      : row.action === 'ADMIN_JOB_TRIGGERED'
+        ? 'Ingest admin API'
+        : 'System',
   };
 }

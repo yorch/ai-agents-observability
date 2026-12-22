@@ -1,10 +1,10 @@
+import { CONFIGURABLE_JOBS, triggerJob, updateJobConfig } from '@ai-agents-observability/actions';
 import {
-  CONFIGURABLE_JOBS,
-  classifyJobMutation,
-  triggerJob,
-  updateJobConfig,
-} from '@ai-agents-observability/actions';
-import { adminTriggerJob, adminUpdateJobConfig } from '@ai-agents-observability/schemas';
+  adminTriggerJob,
+  adminUpdateJobConfig,
+  describeJobRun,
+  jobScheduleWarning,
+} from '@ai-agents-observability/schemas';
 
 import {
   defineTool,
@@ -33,16 +33,15 @@ async function loadJob(ctx: ToolCtx, job: string) {
 }
 
 /** What the change does, in the words an approver needs: switching off is not a schedule change. */
-function jobChangeText(job: string, was: boolean, now: boolean, sensitive: boolean): string {
-  if (was && !now) {
-    return job === 'evaluate-alerts'
-      ? 'Switch this job off. While it is off, no alert fires, security alerts included'
-      : 'Switch this job off. It stops running until it is switched on again';
-  }
-  if (!was && now) {
-    return 'Switch this job on';
-  }
-  return sensitive ? 'Change the run time of a sensitive job' : 'Change the run time of this job';
+function jobChangeText(job: string, was: boolean, now: boolean): string {
+  const what =
+    was && !now
+      ? `Switch ${job} off. It stops running until it is switched on again.`
+      : !was && now
+        ? `Switch ${job} on.`
+        : `Change the run time of ${job}.`;
+  const warning = jobScheduleWarning(job, now);
+  return warning ? `${what} ${warning}` : what;
 }
 
 function jobState(row: {
@@ -96,13 +95,6 @@ const updateConfig = defineTool(
       const enabled = input.enabled ?? row.enabled;
       const hour = input.run_hour_utc ?? row.runHourUtc;
       const minute = input.run_minute_utc ?? row.runMinuteUtc;
-      // The domain's own classification, shown so the approval reads the same as the guard.
-      const tier = classifyJobMutation({
-        enabled,
-        jobName: input.job,
-        kind: 'config',
-        wasEnabled: row.enabled,
-      });
       return {
         beforeHash: await hashBeforeImage(jobState(row)),
         diff: [
@@ -111,7 +103,7 @@ const updateConfig = defineTool(
           entry('minute_utc', row.runMinuteUtc, minute),
         ],
         targets: [row.jobName],
-        will_change: jobChangeText(input.job, row.enabled, enabled, tier === 2),
+        will_change: jobChangeText(input.job, row.enabled, enabled),
       };
     },
   },
@@ -140,7 +132,7 @@ const trigger = defineTool(
         beforeHash: await hashBeforeImage(jobState(row)),
         diff: [entry('run_requested', row.runRequestedAt !== null, true)],
         targets: [row.jobName],
-        will_change: 'Request a one-off run of this job',
+        will_change: `Run ${input.job} once, within a minute. ${describeJobRun(input.job)}`,
       };
     },
   },

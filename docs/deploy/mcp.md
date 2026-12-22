@@ -274,8 +274,8 @@ unknown client and 2 for a malformed id. Find the id in the `client_id` field of
 
 **Strict refresh rotation.** A refresh token is single use with no grace window. Presenting
 an already-rotated token a second time revokes the whole token family and writes the
-`MCP_TOKEN_REUSE_DETECTED` audit row (look for it in the audit log; treat it as a
-security event). A client that retries a refresh whose response it lost, with the same
+`MCP_TOKEN_REUSE_DETECTED` audit row (filter `/admin/audit` by it to see who and
+which client; treat it as a security event). A client that retries a refresh whose response it lost, with the same
 token, triggers exactly this and the user must re-authorize: clients must persist the new
 refresh token before using it, and must not share one credential file between concurrent
 processes.

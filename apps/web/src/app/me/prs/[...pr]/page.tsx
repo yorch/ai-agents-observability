@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftIcon, ArrowRightIcon, ExternalLinkIcon } from '@/components/icons';
 import { ContributingSessions } from '@/components/me/ContributingSessions';
-import { PrStateBadge } from '@/components/me/PrStateBadge';
+import { noPrCost, PrStateBadge } from '@/components/me/PrStateBadge';
 import { Card, EmptyState, SectionHeader, Stat } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDate, fmtUsd } from '@/lib/fmt';
@@ -132,9 +132,7 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
       </div>
 
       {/* No rollup state */}
-      {!hasRollup && (
-        <EmptyState>Rollup computed at merge time. Check back after this PR is merged.</EmptyState>
-      )}
+      {!hasRollup && <EmptyState>{noPrCost(pr.state).text}</EmptyState>}
 
       {/* Summary cards */}
       {hasRollup && (

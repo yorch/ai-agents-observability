@@ -11,11 +11,11 @@ import { held, hiddenNote, shownRows, VIEW_HIDDEN } from './small-groups';
 import { getTeamModelMix, getTeamSummaryWithDelta, getTeamTopTools } from './team-queries';
 import { daysAgo } from './time';
 import {
-  type ActivityHeatmapCell,
   type ConcurrencyPoint,
   getOrgActivityHeatmap,
   getOrgConcurrency,
   getOrgTrends,
+  HOURS_WITHHELD,
   type ScopedTrendPoint,
 } from './trend-queries';
 
@@ -205,14 +205,17 @@ export async function getOrgReport(
   };
 }
 
-/** The daily series behind the org report's charts, for the page, the download and MCP. */
+/**
+ * The daily series behind the org report's charts, for the page, the download and MCP.
+ * `heatmap` is null for a viewer of totals.
+ */
 export async function getOrgReportAnalytics(days: number, canViewIndividuals: boolean) {
   const since = daysAgo(days);
   const until = new Date();
   if (await orgViewIsHidden(since, canViewIndividuals)) {
     return {
       concurrency: held<ConcurrencyPoint>([]),
-      heatmap: held<ActivityHeatmapCell>([]),
+      heatmap: null,
       notes: [],
       scatter: [],
       trends: held<ScopedTrendPoint>([]),
@@ -226,8 +229,8 @@ export async function getOrgReportAnalytics(days: number, canViewIndividuals: bo
   ]);
   const notes = [
     hiddenNote(trends.hidden, 'day'),
-    hiddenNote(heatmap.hidden, 'weekly hour'),
     concurrency.hidden ? `Parallel sessions: ${hiddenNote(concurrency.hidden, 'day')}` : null,
+    heatmap ? null : HOURS_WITHHELD,
   ].filter((note) => note !== null);
   return { concurrency, heatmap, notes, scatter, trends };
 }

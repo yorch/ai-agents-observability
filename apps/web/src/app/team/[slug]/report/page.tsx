@@ -77,7 +77,7 @@ export default async function TeamReportPage({
         trends={held(trends)}
         scatter={scatter}
         concurrency={held(concurrency)}
-        heatmap={held(heatmap)}
+        heatmap={heatmap}
         drilldownHref={`${teamHref(slug, 'sessions')}?from=${since.toISOString()}&to=${until.toISOString()}`}
         aggregateScatter
       />

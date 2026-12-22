@@ -112,6 +112,8 @@ Two things that look like details and are not:
   matcher group's `hooks[]` handler with a string `command`, and the flat argv entries we
   once wrote were never run while `notify` stood down for them. Install picks hooks only on
   an explicit `[features] hooks = true`, because Codex skips hooks the user has not trusted.
+  `notify` says only that a turn ended, so its messages, tool calls and usage all come from
+  the rollout; the hooks path sends its own `UserPromptSubmit` and must not count them there.
 
 Directory-shaped history is no longer an asymmetry: a `transcriptTarget` that
 points at a **directory** is collated into one JSONL by the shipper
@@ -126,6 +128,8 @@ and `lib/codex-notify.ts` for Codex's TOML. Ownership is always the CONTENT (our
 or the marker line in a plugin), never a file name: uninstall once deleted any
 `telemetry.ts` it found. Where our entry cannot be added without replacing something of the
 user's (a second `notify`, a `hooks` of another shape), refuse and print what to do.
+`installConfig().wiring()` compares what is installed with what `apply` writes now, so that
+`aiot status` can ask for a re-install; an adapter that wires a new event needs nothing more.
 
 ## Installing into agent configs: tests never touch the real HOME
 

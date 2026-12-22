@@ -6,6 +6,7 @@ import {
   triggerJob as triggerJobDomain,
   updateJobConfig as updateJobConfigDomain,
 } from '@ai-agents-observability/actions';
+import { jobRunWarning, jobScheduleWarning } from '@ai-agents-observability/schemas';
 import { revalidatePath } from 'next/cache';
 
 import { type ActionResult, withActionResult } from '@/lib/action-result';
@@ -67,7 +68,7 @@ export const updateJobConfig = withActionResult(async (formData) => {
   if (tier === 2 && changed && formData.get('confirm') !== token) {
     return {
       confirm: { label: 'Yes, save this change', value: token },
-      error: `Not saved yet. ${consequence(jobName, next.enabled)}`,
+      error: `Not saved yet. ${jobScheduleWarning(jobName, next.enabled) ?? 'This change has security or cost consequences.'}`,
       ok: false,
     };
   }
@@ -76,33 +77,10 @@ export const updateJobConfig = withActionResult(async (formData) => {
   );
 });
 
-function consequence(jobName: string, enabled: boolean): string {
-  if (jobName === 'judge-sessions') {
-    return 'Enabling judge-sessions sends developer transcripts to a paid model.';
-  }
-  if (jobName === 'sweep-retention') {
-    return 'Disabling sweep-retention keeps transcripts past their retention period.';
-  }
-  if (jobName === 'evaluate-alerts') {
-    return enabled
-      ? 'This changes when alerts, including security alerts, are checked and sent.'
-      : 'Disabling evaluate-alerts stops every alert, including security alerts.';
-  }
-  return 'This change has security or cost consequences.';
-}
-
-/** Jobs whose manual run cannot be taken back, and what it does. */
-const RUN_WARNING: Record<string, string> = {
-  'evaluate-alerts': 'This checks the alert rules and sends new alerts to every enabled channel.',
-  'send-report-digest': 'This sends the report digest to every enabled alert channel.',
-  'sweep-retention':
-    'This permanently deletes the transcripts that are past their retention period.',
-};
-
 export const triggerJob = withActionResult(async (formData) => {
   const { user } = await requireOrgAdmin();
   const jobName = String(formData.get('jobName') ?? '');
-  const warning = RUN_WARNING[jobName];
+  const warning = jobRunWarning(jobName);
   if (warning && formData.get('confirm') !== `run:${jobName}`) {
     return {
       confirm: { label: 'Yes, run it now', value: `run:${jobName}` },

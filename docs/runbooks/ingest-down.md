@@ -26,7 +26,7 @@ Key panels to check on the **Ingest Service** dashboard:
 # Docker Compose stack
 bun run docker:app:logs
 # or filter to ingest only
-docker compose -f docker-compose.app.yml logs -f ingest
+docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml logs -f ingest
 ```
 
 **Health check:**
@@ -48,7 +48,7 @@ curl http://localhost:4000/readyz
 
 ## Mitigate
 
-- Restart the service: `docker compose -f docker-compose.app.yml restart ingest`
+- Restart the service: `docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml restart ingest`
 - If DB is the cause, the hook CLI queues events locally (SQLite) — no data loss for up to the local queue TTL.
 - If S3 is the cause, transcript uploads fail but event ingestion continues (they are independent routes).
 

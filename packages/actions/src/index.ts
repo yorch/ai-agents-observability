@@ -6,6 +6,7 @@ export * from './ctx';
 export * from './deletion';
 export * from './errors';
 export * from './feedback';
+export * from './grant-target';
 export * from './grants';
 export * from './jobs';
 export * from './live-admin';

@@ -505,6 +505,7 @@ describe.skipIf(!RUN_DB_TESTS)('repair-claude-usage (against a real Timescale)',
     await runRepairClaudeUsage(db, s3, 'b', registry, { apply: true, logger });
     expect(Number((await row(BAD)).totalInputTokens)).toBe(7000);
     expect((await jobs()).map((j) => j.status)).toEqual(['error', 'success']);
+    expect((await jobs())[1]?.errorText).toContain('Repaired 1. Total cost went from $');
   });
 
   it('moves the PR rollup with the session', async () => {

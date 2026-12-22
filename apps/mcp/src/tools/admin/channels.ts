@@ -105,8 +105,9 @@ const add = defineTool(
           entry('target', null, text(await describeTarget(input.type, value))),
           entry('enabled', null, true),
         ],
-        will_change:
-          'Add a NEW alert destination that will receive alert notifications from the org (check the fingerprint against the destination you expect)',
+        will_change: `Add a NEW alert destination that will receive alert notifications from the org (check ${
+          input.type === 'email' ? 'the address' : 'the webhook and its fingerprint'
+        } against the destination you expect)`,
       };
     },
   },

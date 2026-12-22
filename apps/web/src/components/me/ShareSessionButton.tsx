@@ -50,6 +50,51 @@ export function shareNote(share: ActiveShare): string {
   return parts.join(' · ');
 }
 
+/** The link a recipient opens. It is the same for everyone the session is shared with. */
+export function ShareLink({ label, url }: { label: string; url: string }) {
+  const [state, setState] = useState<'copied' | 'failed' | null>(null);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setState('copied');
+      setTimeout(() => setState(null), 2000);
+    } catch {
+      // Clipboard can be denied (permissions, insecure context) — surface it
+      // instead of leaving the button silently inert.
+      setState('failed');
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-text-2">{label}</p>
+      <div className="flex items-center gap-2">
+        <Input
+          size="sm"
+          readOnly
+          aria-label="Link to send"
+          className="min-w-0 flex-1 font-mono"
+          value={url}
+          onFocus={(e) => e.currentTarget.select()}
+        />
+        <button
+          type="button"
+          onClick={copy}
+          className="shrink-0 rounded border border-border px-2 py-1 text-[10px] text-text-2 hover:border-accent hover:text-accent transition-colors"
+        >
+          {state === 'copied' ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      {state === 'failed' && (
+        <p role="alert" className="text-xs text-crit">
+          Could not copy. Select the link above and copy it yourself.
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** The new-share form. A rejected share keeps what was typed, so a typo can be corrected. */
 export function ShareForm({
   isPending,
@@ -100,7 +145,6 @@ export function ShareSessionButton({
     email: string;
     recipientLogin: string | null;
   } | null>(null);
-  const [copied, setCopied] = useState(false);
   const [isPending, startTransition] = useTransition();
   // Revoke submits programmatically so its outcome lands next to the row that
   // was clicked instead of vanishing — the plain `<form action>` reported none.
@@ -166,19 +210,6 @@ export function ShareSessionButton({
 
   // Only read while the dialog is open, so never on the server.
   const shareUrl = () => `${window.location.origin}/org/sessions/${sessionId}`;
-
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(shareUrl());
-      setError(null);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard can be denied (permissions, insecure context) — surface it
-      // instead of leaving the button silently inert.
-      setError('Could not copy. Select the link above and copy it yourself.');
-    }
-  }
 
   const count = activeShares.length;
 
@@ -252,6 +283,9 @@ export function ShareSessionButton({
                   Access revoked.
                 </p>
               )}
+              {!lastShared && activeShares.some((share) => share.ownShare) && (
+                <ShareLink label="Link for the people you shared with:" url={shareUrl()} />
+              )}
             </div>
           )}
 
@@ -264,29 +298,7 @@ export function ShareSessionButton({
                 Shared with {lastShared.email}
                 {lastShared.recipientLogin && ` (@${lastShared.recipientLogin})`}
               </p>
-              <p className="text-xs text-text-2">They are not notified. Send them this link:</p>
-              <div className="flex items-center gap-2">
-                <Input
-                  size="sm"
-                  readOnly
-                  aria-label="Link to send"
-                  className="min-w-0 flex-1 font-mono"
-                  value={shareUrl()}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-                <button
-                  type="button"
-                  onClick={copyLink}
-                  className="shrink-0 rounded border border-border px-2 py-1 text-[10px] text-text-2 hover:border-accent hover:text-accent transition-colors"
-                >
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-              {error && (
-                <p role="alert" className="text-xs text-crit">
-                  {error}
-                </p>
-              )}
+              <ShareLink label="They are not notified. Send them this link:" url={shareUrl()} />
               <button
                 type="button"
                 onClick={() => {

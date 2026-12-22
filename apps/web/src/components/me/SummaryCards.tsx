@@ -16,33 +16,36 @@ export function SummaryCards({
   thisWeek: UsageSummary;
   lastWeek: UsageSummary;
 }) {
-  const sub = `vs previous ${days} days`;
+  // The label of a change, so only under one: with nothing to compare there is no change.
+  const versus = `vs previous ${days} days`;
+  const change = (current: number, previous: number) => {
+    const value = delta(current, previous);
+    return value === null ? {} : { delta: value, sub: versus };
+  };
+  const hours = change(thisWeek.totalHours, lastWeek.totalHours);
   return (
     <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
       <Stat
         label="Sessions"
         value={thisWeek.sessionCount.toString()}
-        delta={delta(thisWeek.sessionCount, lastWeek.sessionCount)}
-        sub={sub}
+        {...change(thisWeek.sessionCount, lastWeek.sessionCount)}
       />
       <Stat
         label="Cost"
         value={fmtUsd(thisWeek.totalCostUsd)}
-        delta={delta(thisWeek.totalCostUsd, lastWeek.totalCostUsd)}
+        {...change(thisWeek.totalCostUsd, lastWeek.totalCostUsd)}
         deltaInverted
-        sub={sub}
       />
       <Stat
         label="Hours"
         value={thisWeek.totalHours.toFixed(1)}
-        delta={delta(thisWeek.totalHours, lastWeek.totalHours)}
-        sub={`session time, ${sub}`}
+        {...hours}
+        sub={hours.sub ? `session time, ${hours.sub}` : 'session time'}
       />
       <Stat
         label="Repos"
         value={thisWeek.repoCount.toString()}
-        delta={delta(thisWeek.repoCount, lastWeek.repoCount)}
-        sub={sub}
+        {...change(thisWeek.repoCount, lastWeek.repoCount)}
       />
     </div>
   );

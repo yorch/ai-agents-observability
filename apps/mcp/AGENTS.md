@@ -190,6 +190,9 @@ Current surface is 63 tools (`test/security/__snapshots__/tool-surface.txt`): `m
    (`me.ts`, `team.ts`, `org.ts`, `grants.ts`, `admin.ts`): name `<area>_<verb>_<noun>`,
    scopes, tier, access rule, kind, audit mode, rate class, annotations, and an output
    schema where every string is `untrusted()`, an enum, an id, a number or a date.
+   The input schema is one plain object: a union at its root (`oneOf`, `anyOf`, `allOf`)
+   makes model APIs refuse the whole tool list. Check pairings in `superRefine` and say them
+   in the field descriptions (`catalogue-contract.test.ts` checks what is published).
 2. **Handler.** Implement it with `defineTool` in the group directory (for example
    `src/tools/me/write/…`). Handlers import only the high-level functions in
    `packages/queries`, `packages/actions` or `packages/access`, never a base table.

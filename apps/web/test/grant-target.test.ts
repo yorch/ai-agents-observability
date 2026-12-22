@@ -1,5 +1,6 @@
+import { parseLogin, parseSessionRef } from '@ai-agents-observability/actions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseLogin, parseSessionRef, resolveGrantTarget } from '../src/lib/grant-target';
+import { resolveGrantTarget } from '../src/lib/grant-target';
 
 const ID = '0190a1b2-0000-7000-8000-00000000000a';
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

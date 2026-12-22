@@ -308,10 +308,12 @@ an editable hour+minute cadence in `job_config` (`sweep-retention`,
 `judge-sessions`, `send-report-digest`); the scheduler DB-polls
 those every 60s. `ALL_KNOWN_JOBS` adds the fixed-timer and operator-drain jobs that
 `POST /admin/jobs/:name/run` accepts (`sync-teams`, `sync-jira`, `sweep-abandoned`,
-`sweep-auth-tokens`, `sweep-scratch`, `sweep-stale-hosts`, `run-deletions`,
-`backfill-redaction`, `backfill-session-ends`, `reprice-events`,
-`reprice-events-apply`, `repair-claude-usage`, `repair-claude-usage-apply`). Everything else `triggerJob()` can dispatch is **deliberately
-unreachable over HTTP** — `compute-effectiveness-backfill`, `rescore-effectiveness`,
+`sweep-auth-tokens`, `sweep-scratch`, `sweep-stale-hosts`, `run-deletions`) and
+`MAINTENANCE_JOBS` from `packages/schemas` (`backfill-redaction`, `backfill-session-ends`,
+`reprice-events`, `reprice-events-apply`, `repair-claude-usage`,
+`repair-claude-usage-apply`), which have no schedule: an org admin starts them on
+`/admin/jobs`, through the same `run_requested_at` column. Everything else
+`triggerJob()` can dispatch is **deliberately unreachable over HTTP** — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` and `reconcile-cost` are dispatchable only from in-process code
 (an operator script, or `reconcile-cost`'s own daily timer when
 `billingReconciliationEnabled`). Adding a job to the enum is not what makes it

@@ -69,7 +69,7 @@ export default async function MeTrendsPage({
       ) : (
         <ScopedTrendCharts
           concurrency={held(concurrency)}
-          heatmap={held(heatmap)}
+          heatmap={heatmap}
           period={window}
           points={held(points)}
           scatter={scatter}

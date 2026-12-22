@@ -16,7 +16,13 @@ import {
   TurnGrouper,
   toolUseIdsMetadata,
 } from '../lib/claude-turns';
-import { dirExists, homeDir, mergeOwnedHooks, removeOwnedHooks } from '../lib/config-wire';
+import {
+  dirExists,
+  homeDir,
+  mergeOwnedHooks,
+  ownedHooksState,
+  removeOwnedHooks,
+} from '../lib/config-wire';
 import { deferCommit } from '../lib/deferred-commit';
 import { rejectedToolEvent } from '../lib/import-synth';
 import { log } from '../lib/log';
@@ -68,14 +74,18 @@ const HOOK_KIND_TO_SETTINGS_KEY: Record<HookKind, string> = {
 type HookEntry = { args: string[]; command: string; type: string };
 type HookGroup = { hooks: HookEntry[] };
 
-function renderSnippet(bin: string): string {
+function hookEntries(bin: string): Record<string, HookGroup[]> {
   const hooks: Record<string, HookGroup[]> = {};
   for (const kind of HOOK_KINDS) {
     hooks[HOOK_KIND_TO_SETTINGS_KEY[kind]] = [
       { hooks: [{ args: ['hook', kind], command: bin, type: 'command' }] },
     ];
   }
-  return JSON.stringify({ hooks }, null, 2);
+  return hooks;
+}
+
+function renderSnippet(bin: string): string {
+  return JSON.stringify({ hooks: hookEntries(bin) }, null, 2);
 }
 
 // ── Per-turn usage (P14-003) ──────────────────────────────────────────────────
@@ -366,15 +376,7 @@ function detectClaudeCode(): boolean {
 function applyClaudeCode(bin: string): string | null {
   const settingsPath = CLAUDE_SETTINGS_PATH();
   try {
-    // Build our hook entries (same shape as renderSnippet, but as an object).
-    const ourHooks: Record<string, HookGroup[]> = {};
-    for (const kind of HOOK_KINDS) {
-      ourHooks[HOOK_KIND_TO_SETTINGS_KEY[kind]] = [
-        { hooks: [{ args: ['hook', kind], command: bin, type: 'command' }] },
-      ];
-    }
-
-    mergeOwnedHooks(settingsPath, ourHooks);
+    mergeOwnedHooks(settingsPath, hookEntries(bin));
     return `merged into ${settingsPath}`;
   } catch (err) {
     process.stderr.write(`Error wiring Claude Code: ${(err as Error).message}\n`);
@@ -406,6 +408,7 @@ const base = createStdinHookAdapter({
     remove: removeClaudeCode,
     renderSnippet,
     settingsHint: 'Add to ~/.claude/settings.json:',
+    wiring: () => ownedHooksState(CLAUDE_SETTINGS_PATH(), hookEntries('aiot')),
   },
   knownKeys: CLAUDE_KNOWN_KEYS,
   // Claude Code ships the transcript at Stop, and again at SessionEnd — the one

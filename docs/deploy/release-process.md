@@ -15,7 +15,7 @@ Some `feat!:` releases require self-hosters to do something before the new versi
   - **Set `APP_BASE_URL` on web if it is served over plain HTTP behind a proxy that rewrites `Host`.** Otherwise sign-in and sign-out answer 403, and web logs `auth.origin_mismatch`. HTTPS deployments are not affected.
   - **`aiot login` now sends the machine's hostname**, which its owner sees beside the token. Older CLIs keep working; their tokens show as "Unnamed machine".
   - **`create-password-user.ts` refuses addresses that the sign-in form refuses**, and can name the first org admin (`--role org-admin`).
-- Releases after v3.3.0 (deployment changes). Copy or link these too: [Compose](./README.md#upgrading-a-compose-stack-from-330-or-earlier) and [Helm](./kubernetes.md#from-a-chart-up-to-330).
+- Releases after v3.3.0 (deployment changes). Copy or link these too: [the upgrade checklist](./README.md#upgrading-from-330-or-earlier), for Compose and [Helm](./kubernetes.md#from-a-chart-up-to-330).
 
 ## How it works
 

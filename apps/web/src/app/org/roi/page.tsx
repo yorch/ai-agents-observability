@@ -145,7 +145,8 @@ export default async function OrgRoiPage({
             </div>
             {(ci.cleanAvgCost === null || ci.failedAvgCost === null) && (
               <p className="text-xs text-text-3">
-                {hiddenBecause('worked on one of these two groups of pull requests')}
+                {hiddenBecause('worked on one of these two groups of pull requests')} The other one
+                would give it away.
               </p>
             )}
             {ciCostMultiplier && ciCostMultiplier > 1 && (

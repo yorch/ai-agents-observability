@@ -1,4 +1,5 @@
 import { personLabel } from '@ai-agents-observability/access';
+import { grantReason } from '@ai-agents-observability/actions';
 import {
   getSharingOverview,
   type SharingGrant,
@@ -18,7 +19,6 @@ import {
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
 import { type GrantStatus, grantStatus, isGrantExpiringSoon } from '@/lib/grant-policy';
-import { grantReason } from '@/lib/grant-text';
 import '@/lib/queries-config';
 import { canRequestGrants, isOrgAdmin } from '@/lib/roles';
 
@@ -204,7 +204,7 @@ export default async function GrantsPage() {
 
       <Section
         title="Shared by me"
-        description="Your sessions that colleagues can open. To stop sharing one, open it and use Share."
+        description="Your sessions that colleagues can open. To copy its link or stop sharing it, open it and use Share."
         empty="You are not sharing any session."
       >
         {sharedByMe.map((g) => (

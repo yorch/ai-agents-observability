@@ -77,7 +77,7 @@ export default async function TeamTrendsPage({
         <ScopedTrendCharts
           aggregateScatter
           concurrency={held(concurrency)}
-          heatmap={held(heatmap)}
+          heatmap={heatmap}
           period={window}
           points={held(points)}
           scatter={scatter}

@@ -44,9 +44,14 @@ describe('holdBack', () => {
       row('solo', 'z'),
     ]);
     expect(shownRows(out)).toEqual(['big']);
-    expect(out.hidden).toEqual({ count: 2, names: ['mid', 'solo'] });
+    expect(out.hidden).toEqual({
+      count: 2,
+      names: ['mid', 'solo'],
+      others: { count: 1, names: ['mid'] },
+    });
+    // `mid` has three developers, so the note may not say that it has fewer.
     expect(hiddenNote(out.hidden)).toBe(
-      'Hidden to protect individuals (fewer than 3 developers): mid, solo.',
+      'Hidden to protect individuals (fewer than 3 developers): solo. Also hidden, so that this cannot be worked out: mid.',
     );
   });
 
@@ -58,6 +63,20 @@ describe('holdBack', () => {
   it('keeps a row about nobody, and everything for a reader who may see individuals', () => {
     expect(shownRows(names([row('empty'), row('big', 'a', 'b', 'c')]))).toEqual(['empty', 'big']);
     expect(shownRows(names([row('solo', 'z')], true))).toEqual(['solo']);
+  });
+
+  it('gives up the row worth least, not the top one', () => {
+    const rows = [row('Bash', 'a', 'b', 'c'), row('Glob', 'a', 'b', 'c', 'd'), row('own', 'z')];
+    const worth = (r: { name: string }) => (r.name === 'Bash' ? 900 : 4);
+    const out = holdBack(rows, false, (r) => r.name, { name: (r) => r.name, worth });
+    expect(shownRows(out)).toEqual(['Bash']);
+  });
+
+  it('counts rows it does not name by their reason', () => {
+    const names = ['1', '2', '3', '4', '5', '6', '7', '7'];
+    const note = hiddenNote({ count: 8, names, others: { count: 1, names: ['7'] } }, 'tool');
+    expect(note).toContain('(fewer than 3 developers): 7 tools. Also hidden');
+    expect(note).toContain('so that these cannot be worked out: 7.');
   });
 
   it('counts the unnamed remainder, and never lists it', () => {
@@ -72,7 +91,14 @@ describe('holdBack', () => {
     };
     const viewer = holdBack(rows, false, (r) => r.name, opts);
     expect(shownRows(viewer)).toEqual(['big']);
-    expect(viewer.hidden).toEqual({ count: 1, names: ['mid'] });
+    expect(viewer.hidden).toEqual({
+      count: 1,
+      names: ['mid'],
+      others: { count: 1, names: ['mid'] },
+    });
+    expect(hiddenNote(viewer.hidden)).toBe(
+      'Hidden so that figures about fewer than 3 developers cannot be worked out: mid.',
+    );
     expect(shownRows(holdBack(rows, true, (r) => r.name, opts))).toEqual(['big', 'mid']);
   });
 
@@ -174,6 +200,15 @@ describe('hideNested', () => {
     const hidden = hideNested(items, tables);
     expect(keys(hidden.items)).toEqual(['A-1', 'A-2']);
     expect(hidden.groups.map((g) => g.size)).toEqual([0, 0]);
+  });
+
+  it('hides the group worth least of those that protect a small one', () => {
+    // The total minus the projects on show is B-1, so one of A and C has to go too.
+    const items = [item('A-1', 'abcd', 'A'), item('B-1', 'x', 'B'), item('C-1', 'abcde', 'C')];
+    const worth = (i: Item) => (i.key === 'A-1' ? 900 : 4);
+    expect([...(hideNested(items, tables).groups[0] ?? [])].sort()).toEqual(['A', 'B']);
+    const byWorth = hideNested(items, tables, () => false, worth);
+    expect([...(byWorth.groups[0] ?? [])].sort()).toEqual(['B', 'C']);
   });
 
   it('hides an epic when the project minus the epic is one person', () => {

@@ -27,7 +27,7 @@ export function makeDb(
     alertEvent: { findUnique: vi.fn(), updateMany: vi.fn() },
     alertRule: { findUnique: vi.fn(), update: vi.fn() },
     auditLog: { create: vi.fn(async () => ({})) },
-    jobConfig: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    jobConfig: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
     lockSql: [] as string[],
     modelPolicy: { findUnique: vi.fn(), upsert: vi.fn() },
     user: {

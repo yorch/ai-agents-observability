@@ -1,34 +1,4 @@
-import type { AlertRuleType, ConfigurableJobName } from '@ai-agents-observability/schemas';
-
-/** One line per job on `/admin/jobs`: what it does and what running it costs or changes. */
-export const JOB_DESCRIPTIONS: Record<ConfigurableJobName, string> & Record<string, string> = {
-  'backfill-redaction': 'Marks old transcripts that contain redacted secrets.',
-  'backfill-session-ends': 'Corrects the end time of old sessions.',
-  'compute-cost-attribution': 'Splits the cost of each agent turn across the tools it called.',
-  'compute-effectiveness': 'Scores friction and shape for recent sessions.',
-  'compute-subject-scores': 'Scores skills and MCP servers for the comparison panels.',
-  'compute-trajectory-scores': 'Scores how each session progressed, step by step.',
-  'evaluate-alerts':
-    'Checks every alert rule and sends notifications. Disabled means no alerts, security ones included.',
-  'index-transcripts': 'Makes new transcripts searchable.',
-  'judge-sessions': 'Sends a sample of transcripts to a paid model for grading.',
-  'link-turn-events': 'Links each tool call to the agent turn that made it.',
-  'reconcile-cost': 'Compares estimated cost with the vendor invoice.',
-  'refresh-caggs': 'Rebuilds the daily totals behind the dashboards, for example after an import.',
-  'repair-claude-usage': 'Reports usage that was counted twice. Changes nothing.',
-  'repair-claude-usage-apply': 'Removes usage that was counted twice and recomputes cost.',
-  'reprice-events': 'Reports what repricing history would change. Changes nothing.',
-  'reprice-events-apply': 'Rewrites historical cost with the current prices.',
-  'run-deletions': 'Erases the data of people who asked for deletion.',
-  'send-report-digest': 'Sends the weekly totals to every enabled alert channel.',
-  'sweep-abandoned': 'Closes sessions that stopped sending events.',
-  'sweep-auth-tokens': 'Removes long-expired sign-in tokens.',
-  'sweep-retention': 'Permanently deletes transcripts older than their retention period.',
-  'sweep-scratch': 'Removes temporary files.',
-  'sweep-stale-hosts': 'Reports machines that stopped sending data.',
-  'sync-jira': 'Fetches issue details from Jira.',
-  'sync-teams': 'Updates teams and members from GitHub.',
-};
+import type { AlertRuleType } from '@ai-agents-observability/schemas';
 
 export const RULE_DESCRIPTIONS: Record<AlertRuleType, string> = {
   autonomy_surge: 'Agents are running far longer without a person stepping in than usual.',

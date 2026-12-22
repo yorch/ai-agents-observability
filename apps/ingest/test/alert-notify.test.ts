@@ -20,6 +20,17 @@ describe('buildAlertPayload (trust guardrail — aggregate only)', () => {
     expect(p.url).toBe('https://obs.example/org/dashboard');
   });
 
+  it('links the MCP security alerts to the audit rows they were raised from', () => {
+    const urlOf = (ruleType: string) =>
+      buildAlertPayload({ name: 'x', ruleType }, event, 'https://obs.example').url;
+    expect(urlOf('mcp_token_reuse')).toBe(
+      'https://obs.example/admin/audit?action=MCP_TOKEN_REUSE_DETECTED',
+    );
+    expect(urlOf('mcp_stepup_denied_burst')).toBe(
+      'https://obs.example/admin/audit?action=MCP_STEPUP_DENIED',
+    );
+  });
+
   it('names the unpriced models in an unknown_model_surge description', () => {
     const p = buildAlertPayload(
       { name: 'Unknown-model surge', ruleType: 'unknown_model_surge' },

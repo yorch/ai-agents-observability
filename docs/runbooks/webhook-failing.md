@@ -22,7 +22,7 @@ Prometheus scrapes `apps/github-app` at `/metrics`. Check `webhook_events_total`
 **Service logs:**
 
 ```bash
-docker compose -f docker-compose.app.yml logs -f github-app
+docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml logs -f github-app
 ```
 
 **Health check:**

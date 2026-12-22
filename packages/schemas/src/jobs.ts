@@ -37,3 +37,19 @@ export const CONFIGURABLE_JOBS = [
 ] as const;
 
 export type ConfigurableJobName = (typeof CONFIGURABLE_JOBS)[number];
+
+/**
+ * One-off maintenance jobs: no schedule, started by hand from `/admin/jobs` or through
+ * `POST /admin/jobs/:name/run` on ingest. In the order an upgrade runs them. The `-apply` half of
+ * a pair writes what the bare name only reports.
+ */
+export const MAINTENANCE_JOBS = [
+  'backfill-redaction',
+  'backfill-session-ends',
+  'repair-claude-usage',
+  'repair-claude-usage-apply',
+  'reprice-events',
+  'reprice-events-apply',
+] as const;
+
+export type MaintenanceJobName = (typeof MAINTENANCE_JOBS)[number];

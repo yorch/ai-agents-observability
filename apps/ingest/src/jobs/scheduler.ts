@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
-import { CONFIGURABLE_JOBS } from '@ai-agents-observability/schemas';
+import { CONFIGURABLE_JOBS, MAINTENANCE_JOBS } from '@ai-agents-observability/schemas';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
@@ -78,9 +78,7 @@ export type SchedulerHandle = {
 
 // All job names accepted by the manual-trigger endpoint. sync-jira is included
 // so an operator can trigger a first sync right after configuring credentials —
-// it fails with what to set when Jira is not configured. backfill-redaction is
-// included so an operator can drain the pre-column redaction_flags backlog
-// after deploy (one trigger drains the whole backlog — see backfill-redaction.ts).
+// it fails with what to set when Jira is not configured.
 //
 // The two reprice-events names are one job behind a safety interlock: the bare
 // name only reports, `-apply` writes. The trigger endpoint takes no body, so a
@@ -94,12 +92,7 @@ const ALL_KNOWN_JOBS = new Set<string>([
   'sweep-scratch',
   'sweep-stale-hosts',
   'run-deletions',
-  'backfill-redaction',
-  'backfill-session-ends',
-  'reprice-events',
-  'reprice-events-apply',
-  'repair-claude-usage',
-  'repair-claude-usage-apply',
+  ...MAINTENANCE_JOBS,
   ...CONFIGURABLE_JOBS,
 ]);
 
@@ -371,7 +364,7 @@ export async function triggerJob(
     case 'reprice-events':
     case 'reprice-events-apply':
       if (!priceTables) {
-        logger?.warn({ jobName }, 'reprice-events: skipped, no price-table registry wired');
+        await cannotRun(db, jobName, logger, 'No price tables are loaded. Check the ingest logs.');
         break;
       }
       await runRepriceEvents(db as Parameters<typeof runRepriceEvents>[0], priceTables, {
@@ -384,7 +377,7 @@ export async function triggerJob(
     case 'repair-claude-usage':
     case 'repair-claude-usage-apply':
       if (!priceTables) {
-        logger?.warn({ jobName }, 'repair-claude-usage: skipped, no price-table registry wired');
+        await cannotRun(db, jobName, logger, 'No price tables are loaded. Check the ingest logs.');
         break;
       }
       await runRepairClaudeUsage(db, s3, bucket, priceTables, {

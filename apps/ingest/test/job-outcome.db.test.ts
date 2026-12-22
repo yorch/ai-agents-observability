@@ -38,6 +38,14 @@ describe.skipIf(!RUN)('job run outcomes (real Postgres)', () => {
     });
   });
 
+  it('records what a successful run found', async () => {
+    await withJobRun(db, 'outcome-test', undefined, async () => ({ summary: 'Read 3.' }));
+    expect(await lastRun('outcome-test')).toMatchObject({
+      errorText: 'Read 3.',
+      status: 'success',
+    });
+  });
+
   it('records every item failing as an error', async () => {
     await withJobRun(db, 'outcome-test', undefined, async () => itemOutcome(5, 5, 'transcripts'));
     expect(await lastRun('outcome-test')).toMatchObject({ status: 'error' });
