@@ -268,6 +268,7 @@ export const meListCliTokens = read({
         created_at: isoDateTime(),
         expires_at: isoDateTime().nullable(),
         last_used_at: isoDateTime().nullable(),
+        machine_name: untrustedOrNull(),
         revoked_at: isoDateTime().nullable(),
         token_id: idString(),
       }),

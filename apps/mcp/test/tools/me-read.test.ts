@@ -435,6 +435,7 @@ beforeEach(() => {
       createdAt: new Date('2026-01-01T00:00:00Z'),
       expiresAt: null,
       id: 'tok-a',
+      machineLabel: 'ada-laptop',
       revokedAt: null,
     },
     userId: USER_A,
@@ -516,6 +517,10 @@ describe('ownership isolation', () => {
 
     const bTokens = await b.h.call(b.token, b.sessionId, 'me_list_cli_tokens', {});
     expect(bTokens.structured?.items).toEqual([]);
+    const aTokens = await a.h.call(a.token, a.sessionId, 'me_list_cli_tokens', {});
+    expect(aTokens.structured?.items).toMatchObject([
+      { machine_name: { untrusted: true, value: 'ada-laptop' }, token_id: 'tok-a' },
+    ]);
   });
 
   it('scopes the usage summary and report to the caller', async () => {

@@ -447,7 +447,7 @@ Each step passes the four gates (`check`, `typecheck`, `build`, `test`) and leav
 | `me_get_pull_request` | `{repo, number}` | PR detail with linked sessions | |
 | `me_get_audit_log` | `{cursor?, limit<=50}` | who viewed my data (rows where I am `targetUserId`), including `via` client name (untrusted) | 50 |
 | `me_get_privacy_settings` | `{}` | the five `VisibilityPolicy` flags | |
-| `me_list_cli_tokens` | `{}` | hook token metadata only (id, created, expires, revoked; never a secret) | |
+| `me_list_cli_tokens` | `{}` | hook token metadata only (id, machine name, created, expires, revoked; never a secret) | |
 
 **me (write)**. Tier is per tool.
 
@@ -537,7 +537,7 @@ Rows, days, hours and whole periods about fewer than 3 developers are left out, 
 | `admin_set_team_role` | `{team, user_id, role: MEMBER\|LEAD}` | `admin:privilege` | **2** | PRIVILEGE. Refused when `user_id` is the actor (4.4, F15) | W `ROLE_GRANT` |
 | `admin_approve_grants` | `{grant_ids: 1..20, hours: 1..720}` | `admin:privilege` | **2** | PRIVILEGE; **no approve-all**; refuses any grant whose `granteeUserId` is the actor | W `GRANT_APPROVED` per grant |
 | `admin_revoke_grant` | `{grant_id}` | `admin:privilege` | **2** | **destructive** | W `GRANT_REVOKED` |
-| `admin_set_team_retention` | `{team, retention_days: >=30 \| null}` | `admin:privilege` | **2** | **destructive in effect** (sweep deletes transcripts) | W `RETENTION_OVERRIDE_CHANGED` |
+| `admin_set_team_retention` | `{team, retention_days: >=30 \| null}` | `admin:privilege` | **2** | **destructive in effect** (sweep deletes transcripts); the preview says how many the next cleanup deletes, before and after | W `RETENTION_OVERRIDE_CHANGED` |
 
 When a tool's tier depends on the arguments (security rule, enabling a channel, sensitive job), the dependency is declared in `ToolMeta` as `tierFor(input)`/`scopesFor(input)` so the preview step already returns the correct challenge (HTTP 403 `insufficient_scope` for a token that lacks `admin:privilege`) and the authorization-matrix test covers both branches.
 

@@ -186,9 +186,14 @@ function seed(h: McpHarness) {
 
   // The live checks (user probe and lock, token row lock) and the admin lock used by setOrgRole.
   (db as unknown as { $queryRaw: unknown }).$queryRaw = async (
-    strings: TemplateStringsArray,
+    strings: TemplateStringsArray | { values: unknown[] },
     ...vals: unknown[]
   ) => {
+    if (!Array.isArray(strings)) {
+      // The retention count, a composed query: 12 transcripts are past a 45-day override, 2 past
+      // any longer one.
+      return [{ n: (strings as { values: unknown[] }).values.includes(45) ? 12n : 2n }];
+    }
     const sql = strings.join('?');
     const users = db.rows('user');
     if (sql.includes('FROM oauth_tokens')) {
@@ -1039,6 +1044,7 @@ describe('roles', () => {
         .mockResolvedValueOnce([{ orgRole: 'ORG_ADMIN' }]),
       $transaction: async (fn: (t: unknown) => unknown) => fn(tx),
       auditLog,
+      deletionRequest: { findMany: vi.fn(async () => []) },
       user,
     };
     const ctx = {
@@ -1119,12 +1125,19 @@ describe('roles', () => {
     ).toBe('invalid_input');
     const set = await flow(e, 'admin_set_team_retention', { retention_days: 45, team: 'platform' });
     expect(set.p).toMatchObject({ approval_required: true, tier: 2 });
+    expect(set.p.will_change).toContain('permanently deletes');
+    expect(set.p.diff).toContainEqual({
+      after: 12,
+      before: 2,
+      field: 'transcripts_deleted_at_next_cleanup',
+    });
     expect(set.res.structured).toMatchObject({ result: { retention_days: 45 }, status: 'applied' });
     expect(row(e, 'team', (r) => r.id === TEAM).retentionDays).toBe(45);
     const clear = await flow(e, 'admin_set_team_retention', {
       retention_days: null,
       team: 'platform',
     });
+    expect(clear.p.will_change).toContain('deletes no more');
     expect(clear.res.structured).toMatchObject({ status: 'applied' });
     expect(row(e, 'team', (r) => r.id === TEAM).retentionDays).toBeNull();
     expect(e.h.db.audits('RETENTION_OVERRIDE_CHANGED')).toHaveLength(2);
@@ -1383,6 +1396,40 @@ describe('admin_get_settings', () => {
       section: 'retention',
     });
     expect(wrong.isError).toBe(true);
+  });
+
+  it('names people without a GitHub login in the role lists', async () => {
+    const people = [
+      { displayName: null, email: 'a@example.com', githubLogin: 'a', id: USER_A },
+      { displayName: 'Bea', email: 'bea@example.com', githubLogin: null, id: USER_B },
+      { displayName: null, email: 'c@example.com', githubLogin: null, id: USER_C },
+    ];
+    q.listUsersForOrgRoles.mockResolvedValue(people.map((p) => ({ ...p, orgRole: 'MEMBER' })));
+    q.listTeamsWithActiveMembers.mockResolvedValue([
+      {
+        githubSlug: 'platform',
+        members: people.map((user) => ({ roleInTeam: 'MEMBER', user, userId: user.id })),
+        name: 'Platform',
+      },
+    ]);
+    const e = await ready('me:read admin:read');
+    const ut = (value: string) => ({ untrusted: true, value });
+    for (const section of ['org_roles', 'team_roles']) {
+      const res = await e.h.call(e.token, e.sessionId, 'admin_get_settings', { section });
+      const { columns, rows } = (
+        res.structured as { panel: { columns: { key: string }[]; rows: unknown[][] } }
+      ).panel;
+      const at = columns.findIndex((c) => c.key === 'login');
+      expect(columns[at + 1]?.key).toBe('display_name');
+      expect(
+        rows.map((r) => r.slice(at, at + 2)),
+        section,
+      ).toEqual([
+        [ut('a'), null],
+        [null, ut('Bea')],
+        [null, ut('c@example.com')],
+      ]);
+    }
   });
 
   it('serves every section from the page queries', async () => {
