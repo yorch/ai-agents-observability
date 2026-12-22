@@ -25,6 +25,14 @@ export const eventsIngestedTotal = new Counter({
   registers: [registry],
 });
 
+// Unlabelled: per-user detail goes to the warn log. A steady rate means one machine is
+// used under two accounts, or somebody is sending session ids that are not theirs.
+export const sessionIdCollisionsTotal = new Counter({
+  help: 'Session ids in event batches that belong to another user and were re-scoped to the sender',
+  name: 'session_id_collisions_total',
+  registers: [registry],
+});
+
 export const transcriptsStoredTotal = new Counter({
   help: 'Total transcripts stored to S3',
   name: 'transcripts_stored_total',
