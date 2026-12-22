@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* The rail's link list, by window height (desktop rail only). 1000px and 800px
+   are where the longest section, Org with 20 links, stops fitting at the
+   roomier row height; at 768px it still shows every link. */
+@custom-variant rail-md (@media (min-width: 64rem) and (max-height: 1000px));
+@custom-variant rail-sm (@media (min-width: 64rem) and (max-height: 800px));
+
 /* ── Design tokens ────────────────────────────────────────────────────────── */
 /* Fonts are injected by next/font/google as CSS variables (--font-syne etc)   */
 /* on <html>; @theme maps them to Tailwind utility names.                      */
@@ -258,10 +264,23 @@ html {
       radial-gradient(farthest-side at 100% 50%, var(--cue-r), transparent) right / 16px 100%
       no-repeat;
   }
+  /* The same cue for a vertical scroller (the rail's link list). `--cue-l` is
+     the top edge and `--cue-r` the bottom one, so the keyframes are shared. */
+  .scroll-cue-y {
+    --cue-ink: color-mix(in oklab, var(--c-text) 30%, transparent);
+    background:
+      radial-gradient(farthest-side at 50% 0, var(--cue-l), transparent) top / 100% 16px no-repeat,
+      radial-gradient(farthest-side at 50% 100%, var(--cue-r), transparent) bottom / 100% 16px
+      no-repeat;
+  }
   @supports (animation-timeline: scroll()) {
     .scroll-cue-x {
       animation: scroll-cue-x linear both;
       animation-timeline: scroll(self inline);
+    }
+    .scroll-cue-y {
+      animation: scroll-cue-x linear both;
+      animation-timeline: scroll(self block);
     }
   }
 }

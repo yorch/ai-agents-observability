@@ -9,7 +9,7 @@ import { paramPart, sessionRef, teamTitle, titlePart } from '../src/lib/page-tit
 // screen-reader route announcement were all the same (WCAG 2.4.2).
 
 const APP = fileURLToPath(new URL('../src/app', import.meta.url));
-const pages = readdirSync(APP, { recursive: true, encoding: 'utf8' })
+const pages = readdirSync(APP, { encoding: 'utf8', recursive: true })
   .filter((p) => p.endsWith('page.tsx'))
   .map((p) => ({ path: relative(APP, join(APP, p)), source: readFileSync(join(APP, p), 'utf8') }));
 
