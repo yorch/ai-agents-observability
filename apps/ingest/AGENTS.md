@@ -210,6 +210,7 @@ recorded in `job_runs`. Registered: `sync-teams`, `sync-jira`, `sweep-abandoned`
 `compute-cost-attribution`,
 `evaluate-alerts`, `send-report-digest`, `refresh-caggs`, `sweep-stale-hosts`,
 `backfill-redaction`, `backfill-session-ends`, `reconcile-cost`, `reprice-events` / `reprice-events-apply`,
+`repair-claude-usage` / `repair-claude-usage-apply`,
 `judge-sessions`, plus the two operator-triggered rescore entries
 `rescore-effectiveness` and `rescore-trajectory`. (`alert-transition`, `anthropic-billing-source` and
 `github-billing-source` are collaborators, not scheduled entries.)
@@ -297,7 +298,7 @@ those every 60s. `ALL_KNOWN_JOBS` adds the fixed-timer and operator-drain jobs t
 `POST /admin/jobs/:name/run` accepts (`sync-teams`, `sync-jira`, `sweep-abandoned`,
 `sweep-auth-tokens`, `sweep-scratch`, `sweep-stale-hosts`, `run-deletions`,
 `backfill-redaction`, `backfill-session-ends`, `reprice-events`,
-`reprice-events-apply`). Everything else `triggerJob()` can dispatch is **deliberately
+`reprice-events-apply`, `repair-claude-usage`, `repair-claude-usage-apply`). Everything else `triggerJob()` can dispatch is **deliberately
 unreachable over HTTP** — `compute-effectiveness-backfill`, `rescore-effectiveness`,
 `rescore-trajectory` and `reconcile-cost` are dispatchable only from in-process code
 (an operator script, or `reconcile-cost`'s own daily timer when
@@ -407,3 +408,11 @@ historical cost by default is not a mistake worth making available. Each name
 takes its own advisory lock (`withJobRun` derives it from the job name), so two
 applies cannot overlap — but a report started mid-apply will describe a partly
 repriced table. Read the report, then apply; not the other way round.
+
+**`repair-claude-usage` is split the same way** and corrects the token counts themselves:
+Claude Code history stored when the hook billed each transcript line. `lib/claude-usage-repair.ts`
+is the pure plan, the job is the plumbing, one transaction per session. It acts only on rows whose
+id it can derive from the archived transcript, and only on sessions holding surplus rows. It
+writes straight to compressed chunks (scoped by `session_id`, a segmentby column) and recompresses
+at the end with `recompressChunks`, because decompressing whole chunks per session would redo
+them for every session. Operators: [`docs/runbooks/repair-claude-usage.md`](../../docs/runbooks/repair-claude-usage.md).

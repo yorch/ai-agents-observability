@@ -23,6 +23,7 @@ import { type JudgeRunConfig, runJudgeSessions } from './judge-sessions';
 import { runLinkTurnEvents } from './link-turn-events';
 import { type BillingSource, NullBillingSource, runReconcileCost } from './reconcile-cost';
 import { runRefreshCaggs } from './refresh-caggs';
+import { runRepairClaudeUsage } from './repair-claude-usage';
 import { runRepriceEvents } from './reprice-events';
 import { runDeletions } from './run-deletions';
 import { runSendReportDigest } from './send-report-digest';
@@ -83,7 +84,7 @@ export type SchedulerHandle = {
 // The two reprice-events names are one job behind a safety interlock: the bare
 // name only reports, `-apply` writes. The trigger endpoint takes no body, so a
 // flag would have had nowhere to live — and repricing history by default is not
-// a mistake worth making available.
+// a mistake worth making available. repair-claude-usage is split the same way.
 const ALL_KNOWN_JOBS = new Set<string>([
   'sync-teams',
   'sync-jira',
@@ -96,6 +97,8 @@ const ALL_KNOWN_JOBS = new Set<string>([
   'backfill-session-ends',
   'reprice-events',
   'reprice-events-apply',
+  'repair-claude-usage',
+  'repair-claude-usage-apply',
   ...CONFIGURABLE_JOBS,
 ]);
 
@@ -350,6 +353,19 @@ export async function triggerJob(
       }
       await runRepriceEvents(db as Parameters<typeof runRepriceEvents>[0], priceTables, {
         apply: jobName === 'reprice-events-apply',
+        logger,
+      });
+      break;
+    // Operator-triggered repair of Claude Code history billed once per transcript line.
+    // Report and `-apply`, like the reprice pair above.
+    case 'repair-claude-usage':
+    case 'repair-claude-usage-apply':
+      if (!priceTables) {
+        logger?.warn({ jobName }, 'repair-claude-usage: skipped, no price-table registry wired');
+        break;
+      }
+      await runRepairClaudeUsage(db, s3, bucket, priceTables, {
+        apply: jobName === 'repair-claude-usage-apply',
         logger,
       });
       break;
