@@ -72,7 +72,7 @@ with an opaque RFC 6749 `server_error`. The consent and approval pages are serve
   (90 days from the explicit grant, never for `https` IP literals) only pre-ticks the
   scopes granted before (nothing for a new client); every authorization needs the POST click (`packages/oauth/src/consent.ts`).
   Operators disable a hostile client in production with
-  `docker compose -f docker-compose.prod.yml exec mcp bun dist/disable-client.js <client_id>`
+  `docker compose --env-file .env.production -f docker-compose.infra.yml -f docker-compose.prod.yml exec mcp bun dist/disable-client.js <client_id>`
   (`bun run build` and the Dockerfile bundle `scripts/disable-client.ts` to
   `dist/disable-client.js`; `test/scripts/disable-client.test.ts` builds and runs it).
 - **Refresh rotation is strict.** A rotated refresh token presented again, at any time,

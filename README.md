@@ -45,7 +45,8 @@ Alternatively, `just dev-up` builds and runs ingest and web in containers. Use
 `just dev-pr-loop-up` to include the credential-gated GitHub App service.
 
 The backing stack exposes PostgreSQL on `localhost:5432`, the S3-compatible object
-store (Garage) on port `9000`, Prometheus on `9090`, and Grafana on `3001` by default.
+store (Garage) on port `9000`, Prometheus on `9090`, and Grafana on `3001` by default. All of
+them listen on `127.0.0.1` only (`*_BIND` in `.env` changes that).
 
 > **Upgrading a self-hosted stack that used the bundled MinIO?** The bundled object
 > store is now Garage and cannot read MinIO's data directory. Run the migration before

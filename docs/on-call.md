@@ -25,8 +25,10 @@ Grafana is provisioned automatically when you run `bun run docker:infra:up`. Log
 `admin` / `admin` (configurable via `GRAFANA_PASSWORD` env var). Anonymous viewer access is
 enabled, so dashboards are readable without logging in.
 
-**Prod:** The Traefik deployment serves Grafana at `https://$DOMAIN_GRAFANA`, disables
-anonymous access and user sign-up, and requires the admin password from `GRAFANA_PASSWORD`.
+**Prod:** Production Grafana disables anonymous access and user sign-up, and requires the
+admin password from `GRAFANA_PASSWORD`. The Traefik deployment serves it at
+`https://$DOMAIN_GRAFANA`; without Traefik it listens on the host's `127.0.0.1:3001` only
+(`GRAFANA_BIND`).
 Keep that password in the production environment's secret store.
 
 **Available dashboards:**

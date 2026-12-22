@@ -44,10 +44,10 @@ helm install ai-agents-observability deploy/helm/ai-agents-observability/ \
 The chart deploys:
 - TimescaleDB StatefulSet (or uses your external DB)
 - Garage object-store StatefulSet (or uses your external S3); it creates the bucket itself
-- Migrations Job (Helm pre-install hook)
+- Migrations Job (Helm hook: after install for the bundled database, before install for an external one, and before every upgrade)
 - Web Deployment + Service
 - Ingest Deployment + Service
-- GitHub App Deployment + Service (optional)
+- GitHub App Deployment + Service (only when `secrets.githubAppId` is set, or with `githubApp.enabled: true`)
 
 ## Install from the published OCI chart
 
@@ -101,11 +101,24 @@ externalS3:
   forcePathStyle: false
 ```
 
+To keep these credentials out of the values, name Secrets you manage instead:
+
+```yaml
+externalDatabase:
+  existingSecret: my-database      # holds the whole connection string
+  existingSecretKey: DATABASE_URL  # the default key
+externalS3:
+  endpoint: https://s3.us-east-1.amazonaws.com
+  existingSecret: my-s3            # keys S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY
+```
+
+Credentials given as values are stored in the Secret `<fullname>-backend`; pod specs only refer to it. A database password may contain any character: the chart encodes it into the URL.
+
 When `timescaledb.enabled` is false, the chart skips the TimescaleDB StatefulSet and uses `externalDatabase.url` for all services. Same for the bundled object store: set `objectStore.enabled=false` and `externalS3.*`. The former `minio.*` values were removed and setting them fails the render; see [migrate-from-minio.md](./migrate-from-minio.md).
 
 ## Ingress
 
-Enable ingress for the web UI and (optionally) the GitHub App webhook receiver:
+Enable ingress for the web UI, for ingest (developer machines post telemetry to it) and, optionally, for the GitHub App webhook receiver:
 
 ```yaml
 ingress:
@@ -123,15 +136,35 @@ ingress:
       hosts:
         - observability.example.com
 
+ingestIngress:
+  enabled: true
+  className: nginx
+  annotations:
+    # One upload request is up to 16 MB; nginx-ingress allows 1 MB by default.
+    nginx.ingress.kubernetes.io/proxy-body-size: 20m
+  hosts:
+    - host: ingest.example.com
+      paths:
+        - path: /health
+          pathType: Exact
+        - path: /v1/events
+          pathType: Exact
+        - path: /v1/transcripts
+          pathType: Prefix
+
 githubAppIngress:
   enabled: true
   className: nginx
   hosts:
     - host: github-webhook.example.com
       paths:
-        - path: /
-          pathType: Prefix
+        - path: /webhooks/github
+          pathType: Exact
+        - path: /health
+          pathType: Exact
 ```
+
+Keep the paths of the last two an allowlist, as in the chart's defaults: `/` would also publish their ungated `/metrics`. Set `web.env.APP_BASE_URL` to the public web origin; OAuth login needs it.
 
 ## Secrets management
 
@@ -144,7 +177,9 @@ secrets:
   secretName: my-external-secret
 ```
 
-Create the secret via External Secrets Operator pointing at Vault, AWS Secrets Manager, etc. The chart reads all secrets from the named Kubernetes Secret.
+Create the secret via External Secrets Operator pointing at Vault, AWS Secrets Manager, etc. The chart reads the application secrets from the named Kubernetes Secret; `values.yaml` lists its keys. The database and object-store credentials have their own Secrets, see [above](#using-external-database-and-s3).
+
+The chart cannot see what an existing Secret holds, so set `githubApp.enabled` to `true` or `false` yourself: unset means off.
 
 ## Air-gapped Kubernetes
 
@@ -187,12 +222,34 @@ migrations:
   enabled: false
 ```
 
-Then run migrations manually:
+Then run the migrations image yourself before each upgrade, with the image tag of the release you are moving to (`<fullname>-backend` is the chart's Secret; use your own with `externalDatabase.existingSecret`):
 
 ```bash
-kubectl exec -n ai-agents-observability deploy/ai-agents-observability-web -- \
-  bun run db:deploy
+kubectl apply -n ai-agents-observability -f - <<'YAML'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: manual-migrations
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrations
+          image: ghcr.io/yorch/ai-agents-observability/migrations-runner:<version>
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ai-agents-observability-backend
+                  key: DATABASE_URL
+YAML
+kubectl wait -n ai-agents-observability --for=condition=complete --timeout=10m job/manual-migrations
 ```
+
+On a first install, run it after `helm install`: ingest and the web app only work once it has finished.
 
 ## Upgrading
 
@@ -203,12 +260,20 @@ helm upgrade ai-agents-observability deploy/helm/ai-agents-observability/ \
   -f my-values.yaml
 ```
 
-The migration Job runs as a pre-upgrade hook. If it fails, the release is in a half-upgraded state:
+The migration Job runs as a pre-upgrade hook. If it fails, Helm marks the upgrade failed and leaves the running pods on the old version. Read the log, fix the cause and upgrade again:
 
 ```bash
-helm rollback ai-agents-observability -n ai-agents-observability
 kubectl logs job/ai-agents-observability-migrations -n ai-agents-observability
 ```
+
+`helm rollback` returns the workloads to the previous release; it does not undo migrations.
+
+### From a chart up to 3.3.0
+
+- The database and object-store credentials move to the Secret `<fullname>-backend`, so the bundled Postgres pod restarts once. Data stays in its volume.
+- `githubApp.enabled` is no longer on by default. It is on when `secrets.githubAppId` is set. With `secrets.useExistingSecret`, set it to `true` to keep the service. `true` without the three `secrets.githubApp*` values now fails the render instead of starting a pod that crashes.
+- `ADMIN_SECRET` is read from the application Secret, including an existing one that has that key.
+- The bundled TimescaleDB image is pinned. After the upgrade, [update the extension](./README.md#upgrading-timescaledb).
 
 ## Verification
 
