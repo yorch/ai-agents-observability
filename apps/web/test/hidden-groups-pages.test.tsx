@@ -26,6 +26,13 @@ const q = vi.hoisted(() => ({
   getWeeklyCostTrend: vi.fn(),
   orgViewIsHidden: vi.fn(),
 }));
+const t = vi.hoisted(() => ({
+  getOrgActivityHeatmap: vi.fn(),
+  getOrgConcurrency: vi.fn(),
+  getOrgCostDuration: vi.fn(),
+  getOrgTrends: vi.fn(),
+  listTrendRepos: vi.fn(),
+}));
 const closed = vi.hoisted((): unknown[] => []);
 const registerSpendClaims = vi.hoisted(() => vi.fn());
 
@@ -34,6 +41,11 @@ vi.mock('../src/lib/org-claims', async (original) => ({
   ...(await original<typeof import('../src/lib/org-claims')>()),
   registerSpendClaims,
 }));
+vi.mock('../src/lib/trend-queries', async (original) => ({
+  ...(await original<typeof import('../src/lib/trend-queries')>()),
+  ...t,
+}));
+vi.mock('../src/lib/scatter-queries', () => ({ getOrgCostDuration: t.getOrgCostDuration }));
 vi.mock('../src/lib/cohort-queries', () => ({ getOrgCohortFriction: async () => [] }));
 vi.mock('../src/lib/projection-queries', () => ({
   getGuardMetrics: async () => ({}),
@@ -64,10 +76,10 @@ beforeEach(() => {
 });
 
 describe('org adoption', () => {
-  const page = async (counts: (number | null)[]) => {
+  const page = async (counts: (number | null)[], teams: unknown[] = []) => {
     q.getOrgSummary.mockResolvedValue({ activeUsers: 5, sessionCount: 9, totalCostUsd: 1 });
     q.getActiveUsersTrend.mockResolvedValue([]);
-    q.getAdoptionByTeam.mockResolvedValue(held([]));
+    q.getAdoptionByTeam.mockResolvedValue(held(teams));
     q.getSessionFrequencyDistribution.mockResolvedValue(
       counts.map((userCount, i) => ({ bucket: `b${i}`, userCount })),
     );
@@ -82,11 +94,56 @@ describe('org adoption', () => {
     expect(partly).not.toMatch(/developers? · \d+%/);
   });
 
+  it('says "Not shared" for a team in which nobody shares, not 0%', async () => {
+    const team = { activeUsers: 0, teamName: 'Quiet', teamSlug: 'quiet' };
+    const none = await page([3], [{ ...team, adoptionRate: null, sharingMembers: 0 }]);
+    expect(none).toMatch(/Quiet — 0 Not shared/);
+    expect(await page([3], [{ ...team, adoptionRate: 0, sharingMembers: 3 }])).toMatch(
+      /Quiet 0 3 0%/,
+    );
+  });
+
   it('is empty only when there really were no sessions', async () => {
     expect(await page([0, 0])).toContain('No sessions in this period.');
     const all = await page([null, null]);
     expect(all).not.toContain('No sessions in this period.');
     expect(all).toContain('hidden to protect individuals');
+  });
+});
+
+describe('org trends for a viewer of totals', () => {
+  const page = async (params: Record<string, string>) => {
+    t.getOrgTrends.mockResolvedValue(
+      held(
+        [1, 2].map((n) => ({ costUsd: 1, day: new Date(n * 864e5), models: [], sessionCount: 3 })),
+      ),
+    );
+    t.getOrgConcurrency.mockResolvedValue(held([]));
+    t.getOrgCostDuration.mockResolvedValue([]);
+    t.getOrgActivityHeatmap.mockResolvedValue(null);
+    const { default: Trends } = await import('../src/app/org/trends/page');
+    return plain(await render(Trends({ searchParams: Promise.resolve(params) as never })));
+  };
+
+  it('has no hourly map, and says why', async () => {
+    const shown = await page({});
+    expect(shown).toContain('Activity by hour is for org admins only');
+    expect(shown).not.toContain('Sessions by the weekday and hour');
+    expect(shown).toContain('Cost vs duration');
+  });
+
+  it('answers a repo filter with all repos and says so, and never lists the repos', async () => {
+    const shown = await page({ repo: 'o/secret' });
+    expect(shown).toContain('The repo filter is for org admins only');
+    expect(shown).toContain('Showing all repos.');
+    expect(t.getOrgTrends.mock.lastCall?.[2]).toMatchObject({ repo: undefined });
+    expect(t.listTrendRepos).not.toHaveBeenCalled();
+    expect(shown).not.toContain('Timezone');
+  });
+
+  it('has cost against duration only for the set periods', async () => {
+    expect(await page({ from: '2026-01-02', to: '2026-01-03' })).not.toContain('Cost vs duration');
+    expect(t.getOrgCostDuration).not.toHaveBeenCalled();
   });
 });
 

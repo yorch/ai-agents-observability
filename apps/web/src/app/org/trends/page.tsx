@@ -13,7 +13,9 @@ import {
   getOrgActivityHeatmap,
   getOrgConcurrency,
   getOrgTrends,
+  HOURS_WITHHELD,
   listTrendRepos,
+  REPO_FILTER_WITHHELD,
 } from '@/lib/trend-queries';
 
 export const metadata = { title: 'Trends · Org' };
@@ -34,15 +36,19 @@ export default async function OrgTrendsPage({
     ? null
     : (([7, 30, 90].includes(window.days) ? window.days : 30) as 7 | 30 | 90);
   const since = window.start;
-  const repo = textParam(params.repo) || undefined;
   const canView = canViewIndividuals(orgRole);
+  const askedRepo = textParam(params.repo) || undefined;
+  const repo = canView ? askedRepo : undefined;
   const [isHidden, points, scatter, concurrency, heatmap, repos] = await Promise.all([
-    orgViewIsHidden(since, canView, { repo, until: window.end }),
+    orgViewIsHidden(since, canView, window.end),
     getOrgTrends(since, canView, { repo, until: window.end }),
-    getOrgCostDuration(since, canView, { repo, until: window.end }),
+    // Any two periods can be compared, so only the set ones have this for a viewer of totals.
+    canView || !window.custom
+      ? getOrgCostDuration(since, canView, { repo, until: window.end })
+      : undefined,
     getOrgConcurrency(since, canView, { repo, until: window.end }),
     getOrgActivityHeatmap(since, canView, window.end, window.timezone, repo),
-    listTrendRepos(),
+    canView ? listTrendRepos() : [],
   ]);
   return (
     <div className="space-y-6">
@@ -56,6 +62,7 @@ export default async function OrgTrendsPage({
             timezone={window.timezone}
             repo={repo}
             repos={repos}
+            totalsOnly={!canView}
           />
         }
         breadcrumb="Org"
@@ -63,10 +70,20 @@ export default async function OrgTrendsPage({
         title="Trends"
       />
       <RangeProblem problem={window.problem} shown={`the ${window.label}`} />
+      {askedRepo && !canView && (
+        <p className="text-sm text-text-2" role="status">
+          {REPO_FILTER_WITHHELD} Showing all repos.
+        </p>
+      )}
       {!isHidden && (
         <>
           <HiddenNote noun="day" rows={points} />
-          <HiddenNote noun="weekly hour" rows={heatmap} />
+          {!canView && (
+            <p className="text-xs text-text-3">
+              {HOURS_WITHHELD}
+              {window.custom && ' Cost against duration is shown for the last 7, 30 or 90 days.'}
+            </p>
+          )}
         </>
       )}
       {isHidden ? (
@@ -85,7 +102,7 @@ export default async function OrgTrendsPage({
           heatmap={heatmap}
           period={window}
           points={points}
-          scatter={scatter}
+          {...(scatter && { scatter })}
           timezone={window.timezone}
         />
       )}

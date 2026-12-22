@@ -4,7 +4,6 @@ import { OversightPanel } from '../src/components/me/OversightPanel';
 import { ShapeDistributionChart } from '../src/components/me/ShapeDistributionChart';
 import { ReportDigest } from '../src/components/reports/ReportDigest';
 import { ActivityCalendar } from '../src/components/team-org/ActivityCalendar';
-import { ActivityHeatmap } from '../src/components/team-org/ActivityHeatmap';
 import { AgentsTable } from '../src/components/team-org/AgentsTable';
 import { HeldRows, HeldStat } from '../src/components/team-org/HiddenGroups';
 import { ScopedTrendCharts } from '../src/components/team-org/ScopedTrendCharts';
@@ -165,7 +164,7 @@ describe('panels with hidden rows', () => {
   });
 });
 
-describe('hidden days and hours', () => {
+describe('hidden days', () => {
   const day = (iso: string, sessionCount: number): ScopedTrendPoint => ({
     costUsd: 1,
     day: new Date(`${iso}T00:00:00Z`),
@@ -191,13 +190,18 @@ describe('hidden days and hours', () => {
     expect(tips.find((t) => t?.includes('Dec 4,'))).toContain('0 sessions');
   });
 
-  it('are not "0 sessions" in the hourly map, nor "no activity"', () => {
-    const map = html(
-      <ActivityHeatmap cells={held<ActivityHeatmapCell>([], hidden('Mon 09:00'))} />,
-    );
-    expect(map).toContain('data-tip="Mon 09:00|Hidden');
-    expect(map).toContain('data-tip="Mon 10:00|0 sessions"');
-    expect(map).not.toContain('No hourly activity');
+  it('say why in the calendar: too few people, or to protect another day', () => {
+    const hiddenDays = { ...hidden('2026-12-02', '2026-12-03'), others: hidden('2026-12-03') };
+    const map = html(<ActivityCalendar period={period} points={held([], hiddenDays)} />);
+    expect(map).toContain('Dec 2, 2026|Hidden: fewer than 3 developers');
+    expect(map).toContain('Dec 3, 2026|Hidden: to protect another day');
+  });
+
+  it('come without the hourly map for a reader who does not get it', () => {
+    const charts = (heatmap: ActivityHeatmapCell[] | null) =>
+      text(<ScopedTrendCharts heatmap={heatmap} period={period} points={held([])} />);
+    expect(charts(null)).not.toContain('Activity by hour');
+    expect(charts([])).toContain('No hourly activity in this period.');
   });
 
   it('are named under the charts and the weekly totals', () => {

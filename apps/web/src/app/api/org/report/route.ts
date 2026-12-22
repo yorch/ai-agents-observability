@@ -24,7 +24,7 @@ export const GET = withRouteLogging('org.report', async (req: NextRequest) => {
       ...p,
       day: p.day.toISOString().slice(0, 10),
     })),
-    heatmap: shownRows(heatmap),
+    heatmap: heatmap ?? [],
     scatter,
     trends: shownRows(trends).map((p) => ({
       costUsd: p.costUsd,

@@ -6,9 +6,18 @@
 // ONLY when the result set spans more than one agent. Single-agent deployments
 // (the norm today) see no change to displayed tool names.
 
+import { agentDisplayName } from '@ai-agents-observability/schemas';
+
 export type ToolUsageRow = { callCount: number; toolName: string };
 
 type RawToolRow = { agent_type: string; call_count: bigint; tool_name: string };
+
+/** What to call a tool in a sentence, by the same rule: two agents can both have a Bash. */
+export function toolNamer(rows: { agent_type: string }[]) {
+  const multiAgent = new Set(rows.map((r) => r.agent_type)).size > 1;
+  return (r: { agent_type: string; tool_name: string }) =>
+    multiAgent ? `${r.tool_name} (${agentDisplayName(r.agent_type)})` : r.tool_name;
+}
 
 export function labelToolRows(rows: RawToolRow[]): ToolUsageRow[] {
   const multiAgent = new Set(rows.map((r) => r.agent_type)).size > 1;

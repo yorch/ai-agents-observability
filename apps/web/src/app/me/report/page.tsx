@@ -62,7 +62,7 @@ export default async function MyReportPage({
         trends={held(trends)}
         scatter={scatter}
         concurrency={held(concurrency)}
-        heatmap={held(heatmap)}
+        heatmap={heatmap}
         drilldownHref={`/me/sessions?from=${since.toISOString()}&to=${until.toISOString()}`}
       />
     </div>

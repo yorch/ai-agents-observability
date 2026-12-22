@@ -40,7 +40,14 @@ the seed.
   component: `apps/mcp` returns the same rows to a client. When the same items are added up in
   several tables at once (tickets by project, epic, type: `getJiraSpend`; calls by tool,
   category and server, uses by skill and team: `src/shared-totals.ts`) use `hideNested` or a
-  plan from that file, or one table gives away what another hides. Exempt on purpose:
+  plan from that file, or one table gives away what another hides. Pass `worth` so that the
+  row given up to protect a small one is the least useful, not the top one. Such rows are in
+  `hidden.others`: they are not about fewer than 3 developers, so never say that they are
+  (`hiddenNote` words both). Days are decided once for all periods and filters
+  (`src/hidden-days.ts`): a query of days uses `sessionDayPlan` or `callDayPlan`, never its
+  own `holdBack`, and gives a viewer whole UTC days, no repo filter, no split by model and
+  nothing by hour. `test/hidden-days.db.test.ts` subtracts every answer from every other; add
+  a new one there. The limits are in `docs/reporting.md`. Exempt on purpose:
   headcounts, counts of PRs, and the total cost of PRs, which is always their full cost (say
   so with `PR_COST_NOTE`). A part of that cost (a repo, a week, a CI outcome, reverted work)
   is held back by who worked on the PRs (`src/pr-people.ts`).

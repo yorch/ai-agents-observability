@@ -219,9 +219,10 @@ export default async function OrgDashboardPage({
       {(shownRows(trend).length > 0 || trend.hidden) && (
         <Card
           title="Weekly cost trend"
-          caption="Cost of the sessions that started each week, last twelve weeks."
+          caption={`Cost of the sessions that started each week, last twelve weeks.${trend.hidden ? ' Hidden days are not counted, so a week can have cost more.' : ''}`}
+          contentClassName="space-y-3"
         >
-          <HeldRows empty={null} noun="week" rows={trend}>
+          <HeldRows empty={null} noun="day" rows={trend}>
             {(shown) => (
               <BarChart
                 data={shown.map((t) => ({

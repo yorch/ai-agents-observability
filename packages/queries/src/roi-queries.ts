@@ -93,7 +93,10 @@ export async function getOrgRoiSummary(
 }
 
 export type CiCostCorrelation = {
-  /** Null: hidden. If one side is about one or two developers, both are hidden. */
+  /**
+   * Null: hidden. If one side is about one or two developers, both are hidden. With PRs on one
+   * side only, its average is the cost per merged PR beside it, which is always shown.
+   */
   cleanAvgCost: number | null;
   cleanCount: number;
   failedAvgCost: number | null;
@@ -127,7 +130,7 @@ export async function getCiCostCorrelation(
     GROUP BY 1
   `);
 
-  const shown = shownRows(holdBack(rows, canViewIndividuals, (r) => r));
+  const shown = shownRows(holdBack(rows, canViewIndividuals || rows.length === 1, (r) => r));
   const side = (clean: boolean) => {
     const row = rows.find((r) => r.clean === clean);
     return {
@@ -512,7 +515,8 @@ export async function getRoiByRepo(
       revertRate: merged > 0 ? Number(row.reverted_prs) / merged : 0,
     };
   };
-  return holdBack(rows, canViewIndividuals, toRow, {
+  // The only repo is the total itself.
+  return holdBack(rows, canViewIndividuals || rows.length === 1, toRow, {
     limit,
     name: (r) => `${r.repo_owner}/${r.repo_name}`,
   });

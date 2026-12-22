@@ -23,21 +23,19 @@ export function heat(value: number, max: number): number {
  * there were some.
  */
 export function HeatCell({
-  isHidden,
+  hidden,
   max,
   name,
   sessions,
 }: {
-  isHidden: boolean;
+  /** Why it is hidden, when it is. */
+  hidden?: string | undefined;
   max: number;
   name: string;
   sessions: number;
 }) {
-  return isHidden ? (
-    <span
-      className={cx('h-5', HIDDEN_CELL)}
-      data-tip={`${name}|Hidden: fewer than ${MIN_GROUP_USERS} developers`}
-    />
+  return hidden ? (
+    <span className={cx('h-5', HIDDEN_CELL)} data-tip={`${name}|Hidden: ${hidden}`} />
   ) : (
     <span
       className="h-5 rounded-sm bg-accent-muted"
@@ -48,7 +46,7 @@ export function HeatCell({
 }
 
 /** What a light and a dark cell stand for. */
-export function HeatScale({ anyHidden, max }: { anyHidden: boolean; max: number }) {
+export function HeatScale({ anyHidden = false, max }: { anyHidden?: boolean; max: number }) {
   const steps = [...new Set([0, 1, Math.round(max / 4), max])].sort((a, b) => a - b);
   return (
     <ul className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-text-2">
@@ -86,7 +84,12 @@ export function ActivityCalendar({
   points: Held<ScopedTrendPoint>;
 }) {
   const points = shownRows(rows);
-  const hiddenDays = new Set(rows.hidden?.names);
+  const hiddenDays = new Map(
+    rows.hidden?.names.map((name) => [name, `fewer than ${MIN_GROUP_USERS} developers`]),
+  );
+  for (const name of rows.hidden?.others?.names ?? []) {
+    hiddenDays.set(name, 'to protect another day');
+  }
   const byDay = new Map(points.map((point) => [trendDayName(point.day), point]));
   const first = Math.floor(period.start.getTime() / DAY_MS);
   const last = Math.max(first, Math.floor(period.end.getTime() / DAY_MS));
@@ -134,7 +137,7 @@ export function ActivityCalendar({
                   const sessions = byDay.get(trendDayName(day))?.sessionCount ?? 0;
                   return (
                     <HeatCell
-                      isHidden={hiddenDays.has(trendDayName(day))}
+                      hidden={hiddenDays.get(trendDayName(day))}
                       key={epochDay}
                       max={max}
                       name={`${weekday}, ${fmtDate(day)}`}

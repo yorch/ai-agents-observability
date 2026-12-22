@@ -50,10 +50,14 @@ export function hiddenRoutingNote(
   model: string,
   cheapCategories: readonly string[],
 ): string | null {
-  const names = (hidden?.names ?? []).filter((name) =>
-    cheapCategories.some((category) => name === `${model} / ${category}`),
-  );
-  return hiddenNote({ count: names.length, names });
+  const ofModel = (names: string[] = []) => {
+    const mine = names.filter((name) =>
+      cheapCategories.some((category) => name === `${model} / ${category}`),
+    );
+    return { count: mine.length, names: mine };
+  };
+  const others = ofModel(hidden?.others?.names);
+  return hiddenNote({ ...ofModel(hidden?.names), ...(others.count > 0 && { others }) });
 }
 
 export type RoutingRecommendation = {

@@ -28,7 +28,7 @@ export function ReportDigest({
   scatter,
   aggregateScatter = false,
   concurrency = held<ConcurrencyPoint>([]),
-  heatmap = held<ActivityHeatmapCell>([]),
+  heatmap,
   drilldownHref,
   trendPeriod,
 }: {
@@ -38,7 +38,7 @@ export function ReportDigest({
   scatter?: CostDurationPoint[];
   aggregateScatter?: boolean;
   concurrency?: Held<ConcurrencyPoint>;
-  heatmap?: Held<ActivityHeatmapCell>;
+  heatmap?: ActivityHeatmapCell[] | null;
   drilldownHref?: string | undefined;
   /** The window `trends` was queried for. */
   trendPeriod: TrendPeriod;
@@ -120,7 +120,7 @@ export function ReportDigest({
         <ScopedTrendCharts
           aggregateScatter={aggregateScatter}
           concurrency={concurrency}
-          heatmap={heatmap}
+          heatmap={heatmap ?? null}
           period={trendPeriod}
           points={trends}
           scatter={scatter ?? []}

@@ -20,7 +20,7 @@ import {
 import { paramPart, titleFrom } from '@/lib/page-title';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
 import { pageParams } from '@/lib/route-params';
-import { type Held, held, shownRows } from '@/lib/small-groups';
+import { type Held, held, MIN_GROUP_USERS, shownRows } from '@/lib/small-groups';
 import { getSkillQuality, getSubjectScoreSeries } from '@/lib/subject-quality-queries';
 import { daysAgo } from '@/lib/time';
 
@@ -73,14 +73,28 @@ export default async function OrgSkillDetailPage({
   const ofThis = <T,>(rows: Held<T>, isThis: (row: T) => boolean) =>
     held(
       shownRows(rows).filter(isThis),
-      rows.hidden?.names.includes(name) ? { count: 1, names: [`/${name}`] } : undefined,
+      rows.hidden?.names.includes(name)
+        ? {
+            count: 1,
+            names: [`/${name}`],
+            ...(rows.hidden.others?.names.includes(name) && {
+              others: { count: 1, names: [`/${name}`] },
+            }),
+          }
+        : undefined,
     );
   const subjectQuality = ofThis(quality, (q) => q.name === name && q.kind === kind);
 
   const stat = shownRows(allSkills).find((s) => s.name === name && s.kind === kind);
   if (!stat && shownRows(trend).length === 0) {
     if (allSkills.hidden || trend.hidden) {
-      return <HiddenOrgView range={range} title={`/${name}`} />;
+      return (
+        <HiddenOrgView
+          range={range}
+          reason={`Hidden to protect individuals: fewer than ${MIN_GROUP_USERS} developers used this, or it would give away what one of them did. A longer period may show it.`}
+          title={`/${name}`}
+        />
+      );
     }
     notFound();
   }

@@ -10,7 +10,7 @@ import * as roi from '../src/roi-queries';
 import { getRepoExposure } from '../src/security-queries';
 import { type Held, shownRows } from '../src/small-groups';
 import * as quality from '../src/subject-quality-queries';
-import { getOrgTrends, HIDDEN_MODELS } from '../src/trend-queries';
+import { ALL_MODELS, getOrgTrends } from '../src/trend-queries';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
@@ -231,7 +231,7 @@ describe.skipIf(!RUN_DB_TESTS)('a hidden group cannot be worked out (real Postgr
     // Both teams on show: the org total minus them is NO_TEAM.
     const viewer = await load(false, MAIN);
     expect(slugs(viewer)).toEqual([B]);
-    expect(viewer.hidden).toEqual({ count: 1, names: [A] });
+    expect(viewer.hidden).toEqual({ count: 1, names: [A], others: { count: 1, names: [A] } });
     // Later, without NO_TEAM. Both teams on show would add up to the org total plus BOTH.
     const later = year(2099);
     for (const user of [...TEAM_A, ...TEAM_B, BOTH]) {
@@ -264,13 +264,6 @@ describe.skipIf(!RUN_DB_TESTS)('a hidden group cannot be worked out (real Postgr
       shownRows(await org.getCostByRepo(MAIN, view)).map((r) => r.repoName);
     expect((await names(true)).sort()).toEqual([`r0-${tag}`, `r1-${tag}`]);
     expect(await names(false)).toEqual([`r1-${tag}`]);
-    // The repo filter of Trends hides what the list hides.
-    const filtered = (n: number) =>
-      org.orgViewIsHidden(MAIN, false, {
-        repo: `o-${tag}/r${n}-${tag}`,
-        until: new Date(MAIN.getTime() + 86_400_000),
-      });
-    expect([await filtered(0), await filtered(1)]).toEqual([true, false]);
     // The calls per category stand above this table.
     const exposed = await getRepoExposure(MAIN, true);
     expect(shownRows(exposed).map((r) => r.repoName)).toEqual([`o-${tag}/r0-${tag}`]);
@@ -299,6 +292,9 @@ describe.skipIf(!RUN_DB_TESTS)('a hidden group cannot be worked out (real Postgr
     // `fs_write` is Edit plus Write.
     expect(viewer.tools.includes('Edit') && viewer.categories.includes('fs_write')).toBe(false);
     expect(viewer.tools.length).toBeGreaterThan(0);
+    // The dashboard's list of tools is the same calls again.
+    const top = shownRows(await org.getOrgTopTools(MAIN, false, 100)).map((t) => t.toolName);
+    expect(top.filter((t) => !viewer.tools.includes(t))).toEqual([]);
   });
 
   it('skills: a team cell next to the skill total does not reveal the rest', async () => {
@@ -397,6 +393,60 @@ describe.skipIf(!RUN_DB_TESTS)('a hidden group cannot be worked out (real Postgr
     });
   });
 
+  it('PR cost on one side only is the cost per PR beside it, and shown', async () => {
+    // Before the other PRs: one developer's, merged clean, and no repo or outcome but its own.
+    const start = year(2199);
+    await pullRequest(5, REPO_C, [NO_TEAM], 12, { when: new Date(start.getTime() + 1000) });
+    const { costPerMergedPr } = await roi.getOrgRoiSummary(start, false);
+    expect(costPerMergedPr).toBe(12);
+    expect(await roi.getCiCostCorrelation(start, false)).toMatchObject({
+      cleanAvgCost: 12,
+      failedAvgCost: 0,
+      failedCount: 0,
+    });
+    expect(shownRows(await roi.getRoiByRepo(start, false))).toHaveLength(1);
+    // Delivery counts by merge date, its totals by opening date: not the same figure.
+    const delivery = await org.getTopReposByPR(start, false);
+    expect([shownRows(delivery).length, delivery.hidden?.count]).toEqual([0, 1]);
+    await prisma.$executeRaw`DELETE FROM pr_rollups WHERE repo_id = ${REPO_C}::uuid AND pr_number = 5`;
+    await prisma.$executeRaw`DELETE FROM pull_requests WHERE repo_id = ${REPO_C}::uuid AND pr_number = 5`;
+  });
+
+  it('adoption counts only the members who share, and none is not 0%', async () => {
+    const share = (userId: string, shareMetadataWithOrg: boolean) =>
+      prisma.visibilityPolicy.upsert({
+        create: { shareMetadataWithOrg, userId },
+        update: { shareMetadataWithOrg },
+        where: { userId },
+      });
+    const team = async (canView: boolean, slug: string) => {
+      const rows = await org.getAdoptionByTeam(MAIN, canView);
+      return shownRows(rows).find((t) => t.teamSlug === slug);
+    };
+    try {
+      // Team A: 1, 2, 3 and BOTH, who never worked. One of the three stops sharing.
+      expect(await team(true, A)).toMatchObject({ activeUsers: 3, sharingMembers: 4 });
+      await share(TEAM_A[0] as string, false);
+      expect(await team(true, A)).toMatchObject({
+        activeUsers: 2,
+        adoptionRate: 2 / 3,
+        sharingMembers: 3,
+      });
+      for (const user of [...TEAM_A, BOTH]) {
+        await share(user, false);
+      }
+      for (const canView of [true, false]) {
+        expect(await team(canView, A)).toMatchObject({ adoptionRate: null, sharingMembers: 0 });
+      }
+      // "0 of 1" would be about that member.
+      await share(BOTH, true);
+      expect(await team(true, A)).toMatchObject({ activeUsers: 0, sharingMembers: 1 });
+      expect(await team(false, A)).toBeUndefined();
+    } finally {
+      await prisma.visibilityPolicy.deleteMany({ where: { userId: { in: people } } });
+    }
+  });
+
   it('PRs per week keep their count and lose their cost', async () => {
     const now = new Date();
     await pullRequest(4, REPO_C, [NO_TEAM], 11, { when: new Date(now.getTime() - 60_000) });
@@ -434,13 +484,15 @@ describe.skipIf(!RUN_DB_TESTS)('a hidden group cannot be worked out (real Postgr
     }
   });
 
-  it('trends: the models of a day still add up to it when some are hidden', async () => {
+  it('trends: a day is not split by model for a viewer', async () => {
     const until = new Date(MAIN.getTime() + 86_400_000);
     const [day] = shownRows(await getOrgTrends(MAIN, false, { until }));
     expect(day?.costUsd).toBe(21);
-    expect(day?.models.map((m) => m.model)).not.toContain(`own-${tag}`);
-    expect(day?.models.map((m) => m.model)).toContain(HIDDEN_MODELS);
-    expect(day?.models.reduce((n, m) => n + m.costUsd, 0)).toBe(21);
+    expect(day?.models).toEqual([
+      { costUsd: 21, model: ALL_MODELS, sessionCount: day?.sessionCount },
+    ]);
+    const [open] = shownRows(await getOrgTrends(MAIN, true, { until }));
+    expect(open?.models.map((m) => m.model)).toContain(`own-${tag}`);
   });
 
   it('a spike names no number unless both of its windows are about three developers', async () => {

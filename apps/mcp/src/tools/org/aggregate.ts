@@ -49,7 +49,7 @@ import {
   shownRows,
   VIEW_HIDDEN,
 } from '@ai-agents-observability/queries/small-groups';
-import { getOrgTrends } from '@ai-agents-observability/queries/trend-queries';
+import { getOrgTrends, REPO_FILTER_WITHHELD } from '@ai-agents-observability/queries/trend-queries';
 import {
   asUntrusted,
   orgGetMetrics,
@@ -161,8 +161,11 @@ export const orgGetMetricsTool = defineTool(orgGetMetrics, async (ctx, input) =>
   // The PR views do not depend on who was active: their totals are org facts, and the parts of
   // them that are about too few people come back null (docs/mcp/DESIGN.md).
   const individuals = seesIndividuals(ctx);
-  const repo = REPO_VIEWS.has(input.view) ? input.repo : undefined;
-  if (!PR_VIEWS.has(input.view) && (await orgViewIsHidden(since, individuals, { repo }))) {
+  if (input.repo && REPO_VIEWS.has(input.view) && !individuals) {
+    // Not the numbers of every repo under a question about one.
+    return emptyPanel(input.view, REPO_FILTER_WITHHELD);
+  }
+  if (!PR_VIEWS.has(input.view) && (await orgViewIsHidden(since, individuals))) {
     return emptyPanel(input.view, VIEW_HIDDEN);
   }
 
@@ -252,7 +255,7 @@ export const orgGetReportTool = defineTool(orgGetReport, async (ctx, input) => {
       ...p,
       day: p.day.toISOString().slice(0, 10),
     })),
-    heatmap: shownRows(heatmap),
+    heatmap: heatmap ?? [],
     scatter,
     trends: shownRows(trends).map((p) => ({
       costUsd: p.costUsd,

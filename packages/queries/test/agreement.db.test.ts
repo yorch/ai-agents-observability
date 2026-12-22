@@ -270,8 +270,6 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
     // One hidden repo next to the total is that total minus the others.
     expect(repos.hidden?.count).toBeGreaterThanOrEqual(2);
 
-    expect(await org.orgViewIsHidden(since, false, { repo: `o-${tag}/${solo}` })).toBe(true);
-    expect(await org.orgViewIsHidden(since, true, { repo: `o-${tag}/${solo}` })).toBe(false);
     expect(await org.orgViewIsHidden(since, false)).toBe(false);
     // Nobody here has worked this far back but one developer.
     const old = await session(9, SOLO, SOLO_REPO, {
@@ -279,17 +277,11 @@ describe.skipIf(!RUN_DB_TESTS)('pages agree, and small groups stay hidden (real 
       startedAt: new Date(Date.UTC(2001, 0, 2)),
     });
     const past = { until: new Date(Date.UTC(2001, 0, 3)) };
-    expect(await org.orgViewIsHidden(new Date(Date.UTC(2001, 0, 1)), false, past)).toBe(true);
+    expect(await org.orgViewIsHidden(new Date(Date.UTC(2001, 0, 1)), false, past.until)).toBe(true);
     const day = await trends.getOrgTrends(new Date(Date.UTC(2001, 0, 1)), false, past);
     expect(sum(shownRows(day), (d) => d.sessionCount)).toBe(0);
-    // Named, so that a chart can tell a hidden day or hour from one without sessions.
+    // Named, so that a chart can tell a hidden day from one without sessions.
     expect(day.hidden?.names).toEqual(['2001-01-02']);
-    const hours = await trends.getOrgActivityHeatmap(
-      new Date(Date.UTC(2001, 0, 1)),
-      false,
-      past.until,
-    );
-    expect(hours.hidden?.names).toEqual(['Tue 00:00']);
     await prisma.$executeRaw`DELETE FROM events WHERE session_id = ${old}::uuid`;
     await prisma.session.delete({ where: { sessionId: old } });
   });

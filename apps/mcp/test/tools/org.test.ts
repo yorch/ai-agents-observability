@@ -253,6 +253,24 @@ describe('org_get_metrics panels', () => {
     expect(out.hint).toContain('includes every linked session');
   });
 
+  it('has no repo filter for a reader of totals, who could subtract the repo', async () => {
+    O.orgViewIsHidden.mockResolvedValue(false);
+    vi.mocked(getOrgTrends).mockClear();
+    for (const view of ['trends', 'cost_duration']) {
+      const out = await metrics({ range: '30d', repo: 'acme/app', view });
+      expect(out.rows).toHaveLength(0);
+      expect(out.hint).toContain('The repo filter is for org admins only');
+    }
+    expect(getOrgTrends).not.toHaveBeenCalled();
+    vi.mocked(getOrgTrends).mockResolvedValue([] as never);
+    await callAs(h, IDS.adminUser, 'org:read org:sessions', 'org_get_metrics', {
+      range: '30d',
+      repo: 'acme/app',
+      view: 'trends',
+    });
+    expect(vi.mocked(getOrgTrends).mock.lastCall?.[2]).toMatchObject({ repo: 'acme/app' });
+  });
+
   it('returns all 90 days of a 90d trend, the newest included', async () => {
     vi.mocked(getOrgTrends).mockResolvedValue(
       Array.from({ length: 90 }, (_, i) => ({

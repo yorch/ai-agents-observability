@@ -1,7 +1,10 @@
 import { Prisma } from '@ai-agents-observability/db';
 import { getPrisma } from './db';
+import { endOfUtcDay, holdDays, sessionDayPlan, trendDayName, utcDay } from './hidden-days';
 import { modelUsageSql, ORG_SESSIONS } from './model-usage';
-import { type Held, holdBack, shownRows } from './small-groups';
+import { type Held, isSmall } from './small-groups';
+
+export { trendDayName };
 
 export type TrendModelPoint = { costUsd: number; model: string; sessionCount: number };
 export type ScopedTrendPoint = {
@@ -156,7 +159,6 @@ type RawRow = {
   cost_usd: string | number;
   model: string | null;
   session_count: bigint;
-  user_ids?: string[];
 };
 
 function mapRows(rows: RawRow[]): ScopedTrendPoint[] {
@@ -195,8 +197,7 @@ function dayModelRows(
     ${repoFilter('s', options.repo)}`;
   return getPrisma().$queryRaw<RawRow[]>(Prisma.sql`
     SELECT date_trunc('day', started_at) AS day, model, SUM(cost_usd) AS cost_usd,
-           COUNT(*) FILTER (WHERE is_primary) AS session_count,
-           ARRAY_AGG(DISTINCT user_id::text) AS user_ids
+           COUNT(*) FILTER (WHERE is_primary) AS session_count
     FROM ${modelUsageSql(where, since)} m
     GROUP BY 1, 2 ORDER BY day ASC, SUM(cost_usd) DESC
   `);
@@ -247,53 +248,61 @@ export async function getTeamConcurrency(
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-/**
- * What a day and a weekly hour are called when they are hidden. The charts look a missing
- * day up under this name: hidden is not the same as no sessions.
- */
-export const trendDayName = (day: Date) => day.toISOString().slice(0, 10);
 export const weeklyHourName = (dayOfWeek: number, hour: number) =>
   `${WEEKDAYS[dayOfWeek]} ${String(hour).padStart(2, '0')}:00`;
 
-/** The model name that stands for the models of a day that are hidden. */
-export const HIDDEN_MODELS = 'Hidden models';
+/** Stands for every model in a day that is not split by model. */
+export const ALL_MODELS = 'All models';
 
-/** Daily org trend, applying the org metadata-sharing policy at the scan. */
+/** Why a viewer gets no activity by hour. */
+export const HOURS_WITHHELD =
+  'Activity by hour is for org admins only: next to the days it would show what one person did.';
+/** Why a viewer cannot filter the trends by repo. */
+export const REPO_FILTER_WITHHELD =
+  'The repo filter is for org admins only: next to the org totals it would show what one person did.';
+
+/**
+ * What a viewer of totals gets for a period: whole UTC days, whatever the start and end, and
+ * every repo. Part of a day, or a day in one repo, is a number next to the whole day, and
+ * the difference can be one person.
+ */
+function viewerWindow(since: Date, options: TrendOptions): { options: TrendOptions; since: Date } {
+  const until = endOfUtcDay(options.until ?? new Date());
+  return { options: { ...options, repo: undefined, until }, since: utcDay(since) };
+}
+
+/**
+ * Daily org trend, applying the org metadata-sharing policy at the scan. A viewer of totals
+ * gets the days of `sessionDayPlan`, not split by model: the models of all days next to the
+ * total of each model give a hidden one away.
+ */
 export async function getOrgTrends(
   since: Date,
   canViewIndividuals: boolean,
   options: TrendOptions = {},
 ): Promise<Held<ScopedTrendPoint>> {
-  const rows = await dayModelRows(ORG_SESSIONS, since, options);
-  const days = mapRows(rows).map((point) => {
-    const ofDay = rows.filter((r) => new Date(r.day).getTime() === point.day.getTime());
-    // Within a shown day, a model one person used would still be that person's day.
-    const shown = shownRows(holdBack(ofDay, canViewIndividuals, (r) => r.model ?? 'unknown'));
-    const models = point.models.filter((m) => shown.includes(m.model));
-    if (models.length < point.models.length) {
-      // As one entry, so that the models still add up to the day.
-      models.push({
-        costUsd: point.costUsd - models.reduce((sum, m) => sum + m.costUsd, 0),
-        model: HIDDEN_MODELS,
-        sessionCount: point.sessionCount - models.reduce((sum, m) => sum + m.sessionCount, 0),
-      });
-    }
-    return {
-      ...point,
-      models,
-      user_ids: ofDay.flatMap((r) => r.user_ids ?? []),
-    };
-  });
-  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point, {
-    name: (r) => trendDayName(r.day),
-  });
+  const plan = await sessionDayPlan(canViewIndividuals);
+  const window = canViewIndividuals ? { options, since } : viewerWindow(since, options);
+  const days = mapRows(await dayModelRows(ORG_SESSIONS, window.since, window.options));
+  return holdDays(days, plan, (point) =>
+    canViewIndividuals
+      ? point
+      : {
+          ...point,
+          models: [{ costUsd: point.costUsd, model: ALL_MODELS, sessionCount: point.sessionCount }],
+        },
+  );
 }
 
 export async function getOrgConcurrency(
-  since: Date,
+  from: Date,
   canViewIndividuals: boolean,
-  options: TrendOptions = {},
+  asked: TrendOptions = {},
 ): Promise<Held<ConcurrencyPoint>> {
+  const plan = await sessionDayPlan(canViewIndividuals);
+  const { options, since } = canViewIndividuals
+    ? { options: asked, since: from }
+    : viewerWindow(from, asked);
   const until = options.until ?? new Date();
   const rows = await getPrisma().$queryRaw<IntervalRow[]>(Prisma.sql`
     SELECT s.started_at, s.ended_at, s.last_event_at, s.user_id::text AS user_id
@@ -303,18 +312,22 @@ export async function getOrgConcurrency(
     WHERE COALESCE(s.ended_at, s.last_event_at) > ${since} AND s.started_at < ${until} AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', options.repo)}
   `);
   const intervals = mapIntervals(rows, since, until);
-  const days = computeConcurrency(intervals, since, until).map((point) => {
-    const dayStart = point.day.getTime();
-    const user_ids = intervals
-      .filter(
-        (s) => s.startedAt.getTime() < dayStart + 86_400_000 && s.endedAt.getTime() > dayStart,
-      )
-      .map((s) => s.userId ?? '');
-    return { ...point, user_ids };
-  });
-  return holdBack(days, canViewIndividuals, ({ user_ids: _users, ...point }) => point, {
-    name: (r) => trendDayName(r.day),
-  });
+  // A session of the day before can still be open, so a day here can be about other people
+  // than the sessions that started on it.
+  const isSmallHere = ({ day }: ConcurrencyPoint) =>
+    !canViewIndividuals &&
+    isSmall(
+      new Set(
+        intervals
+          .filter(
+            (s) =>
+              s.startedAt.getTime() < day.getTime() + 86_400_000 &&
+              s.endedAt.getTime() > day.getTime(),
+          )
+          .map((s) => s.userId),
+      ).size,
+    );
+  return holdDays(computeConcurrency(intervals, since, until), plan, (point) => point, isSmallHere);
 }
 
 export type ActivityHeatmapCell = {
@@ -329,7 +342,6 @@ type HeatmapRow = {
   hour: number;
   cost_usd: string | number;
   session_count: bigint;
-  user_ids?: string[];
 };
 
 function mapHeatmapRow(row: HeatmapRow): ActivityHeatmapCell {
@@ -381,18 +393,24 @@ export async function getTeamActivityHeatmap(
   return rows.map(mapHeatmapRow);
 }
 
+/**
+ * Null for a viewer of totals. An hour is nearly always one or two people, and an hour that is
+ * not still gives the others away next to the days, which are shown for any period.
+ */
 export async function getOrgActivityHeatmap(
   since: Date,
   canViewIndividuals: boolean,
   until = new Date(),
   timezone = 'UTC',
   repo?: string,
-): Promise<Held<ActivityHeatmapCell>> {
+): Promise<ActivityHeatmapCell[] | null> {
+  if (!canViewIndividuals) {
+    return null;
+  }
   const rows = await getPrisma().$queryRaw<HeatmapRow[]>(Prisma.sql`
     SELECT EXTRACT(DOW FROM s.started_at AT TIME ZONE ${timezone})::int AS day_of_week,
            EXTRACT(HOUR FROM s.started_at AT TIME ZONE ${timezone})::int AS hour,
-           COALESCE(SUM(s.total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count,
-           ARRAY_AGG(DISTINCT s.user_id::text) AS user_ids
+           COALESCE(SUM(s.total_cost_usd), 0) AS cost_usd, COUNT(*) AS session_count
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -400,7 +418,5 @@ export async function getOrgActivityHeatmap(
       AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', repo)}
     GROUP BY 1, 2 ORDER BY 1, 2
   `);
-  return holdBack(rows, canViewIndividuals, mapHeatmapRow, {
-    name: (r) => weeklyHourName(Number(r.day_of_week), Number(r.hour)),
-  });
+  return rows.map(mapHeatmapRow);
 }

@@ -275,7 +275,8 @@ These apply to Compose and Kubernetes alike.
 - **MCP clients** that connected before may have been given only `me:read`. Remove the server
   in the client and add it again to approve more. Unknown tool arguments are now refused.
 - **Org viewers** no longer see figures about fewer than three developers. In a small
-  organization many tables read "Hidden". Org admins see everything; over MCP they need
+  organization many tables read "Hidden". They also no longer have activity by hour, the
+  repo filter of Trends, or models per day. Org admins see everything; over MCP they need
   `org:sessions` for that.
 - **Transcript sharing.** Members who hid their sessions from the team but had left transcripts
   shared stop sharing transcripts too.

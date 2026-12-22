@@ -137,7 +137,8 @@ export default async function OrgAdoptionPage({
         <Card contentClassName="space-y-3">
           <h2 className="font-display text-sm font-semibold text-text">Adoption by team</h2>
           <p className="text-xs text-text-3">
-            Share of each team's members with at least one session in this period.
+            Share of the members who share activity with the org that had at least one session in
+            this period.
           </p>
           <HeldRows
             empty={<CardEmpty>No team activity in this period.</CardEmpty>}
@@ -149,7 +150,7 @@ export default async function OrgAdoptionPage({
                 columns={[
                   { label: 'Team' },
                   { align: 'right', label: 'Active' },
-                  { align: 'right', label: 'Total' },
+                  { align: 'right', label: 'Sharing' },
                   { align: 'right', label: 'Rate' },
                 ]}
               >
@@ -165,13 +166,17 @@ export default async function OrgAdoptionPage({
                       )}
                     </Cell>
                     <Cell num className="text-text-2">
-                      {t.activeUsers}
+                      {t.adoptionRate === null ? '—' : t.activeUsers}
                     </Cell>
                     <Cell num className="text-text-2">
-                      {t.totalMembers}
+                      {t.sharingMembers}
                     </Cell>
                     <Cell num>
-                      <AdoptionBadge rate={t.adoptionRate} />
+                      {t.adoptionRate === null ? (
+                        <span className="text-text-3">Not shared</span>
+                      ) : (
+                        <AdoptionBadge rate={t.adoptionRate} />
+                      )}
                     </Cell>
                   </Row>
                 ))}

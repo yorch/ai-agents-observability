@@ -1,6 +1,5 @@
 import { Card, CardEmpty, Cell, ChartHover, Row, ScrollX, Table } from '@/components/ui';
 import { fmtUsd } from '@/lib/fmt';
-import { type Held, shownRows } from '@/lib/small-groups';
 import { type ActivityHeatmapCell, weeklyHourName } from '@/lib/trend-queries';
 import { HeatCell, HeatScale } from './ActivityCalendar';
 
@@ -15,14 +14,12 @@ function labelHour(hour: number): string {
 
 /** A weekday/hour activity map with an exact-data fallback for accessibility. */
 export function ActivityHeatmap({
-  cells: rows,
+  cells,
   timezone = 'UTC',
 }: {
-  cells: Held<ActivityHeatmapCell>;
+  cells: ActivityHeatmapCell[];
   timezone?: string | undefined;
 }) {
-  const cells = shownRows(rows);
-  const hiddenHours = new Set(rows.hidden?.names);
   const bySlot = new Map(cells.map((cell) => [`${cell.dayOfWeek}:${cell.hour}`, cell]));
   const max = Math.max(...cells.map((cell) => cell.sessionCount), 1);
   return (
@@ -30,7 +27,7 @@ export function ActivityHeatmap({
       title="Activity by hour"
       caption={`Sessions by the weekday and hour they started (${timezone}).`}
     >
-      {cells.length === 0 && !rows.hidden ? (
+      {cells.length === 0 ? (
         <CardEmpty>No hourly activity in this period.</CardEmpty>
       ) : (
         <>
@@ -55,7 +52,6 @@ export function ActivityHeatmap({
                       const sessions = bySlot.get(`${dayOfWeek}:${hour}`)?.sessionCount ?? 0;
                       return (
                         <HeatCell
-                          isHidden={hiddenHours.has(weeklyHourName(dayOfWeek, hour))}
                           key={hour}
                           max={max}
                           name={weeklyHourName(dayOfWeek, hour)}
@@ -68,7 +64,7 @@ export function ActivityHeatmap({
               </div>
             </ScrollX>
           </ChartHover>
-          <HeatScale anyHidden={hiddenHours.size > 0} max={max} />
+          <HeatScale max={max} />
           <details className="mt-4 text-sm text-text-2">
             <summary className="cursor-pointer text-text-3">View hourly data</summary>
             <Table
