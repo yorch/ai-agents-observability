@@ -25,6 +25,7 @@ describe('diffToolMix', () => {
       callCount: calls,
       deniedCount: 0,
       errorCount: errors,
+      knownCount: calls,
       toolCategory: category ?? null,
       toolName: name,
     };

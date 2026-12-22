@@ -448,6 +448,11 @@ the gated pgvector spike declined in P7-007. Leave it out of the numbered sequen
   `sessions.total_cost_usd`, `pr_rollups.total_cost_usd` or a cost cagg, and NULL
   means *not attributed*, never $0.00. `test/seed-cost-attribution.test.ts` binds
   all of that to the seed's write path.
+- **One tool call is two event rows**, a `PreToolUse` and a `PostToolUse`, and both carry
+  the tool block. `src/tool-calls.ts` holds the only SQL definition of "one call",
+  "failed" and "outcome known"; `packages/queries` and ingest's `compute-subject-scores`
+  share it. The seed writes both halves (`seedCompanionEvents`), plus a few Claude Code
+  calls with only the first, as installs that predate failure capture have.
 - `prisma migrate dev` needs the Prisma engine download, which is **egress-blocked in
   CI sandboxes**. Regenerate locally, commit the result.
 - Scripts take `--env-file=../../.env`; `db:generate` deliberately runs with

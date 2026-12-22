@@ -66,7 +66,8 @@ export async function getSessionOutcome(
      AND pr.pr_number = spl.pr_number
      AND spl.pr_number = s.pr_number
     WHERE s.session_id = ${sessionId}::uuid
-    ORDER BY spl.linked_at DESC
+    -- The session's own PR first: a later link to another PR must not hide its outcome.
+    ORDER BY (spl.pr_number = s.pr_number) DESC NULLS LAST, spl.linked_at DESC NULLS LAST
     LIMIT 1
   `);
 
@@ -156,6 +157,7 @@ export function diffToolMix(left: SessionToolRow[], right: SessionToolRow[]): To
           ...existing,
           callCount: existing.callCount + row.callCount,
           errorCount: existing.errorCount + row.errorCount,
+          knownCount: existing.knownCount + row.knownCount,
         });
       } else {
         byName.set(row.toolName, { ...row });

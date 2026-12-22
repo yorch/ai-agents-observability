@@ -327,6 +327,7 @@ describe('buildSubjectScoreInputs', () => {
     distinct_users: 4n,
     downstream_calls: 100n,
     downstream_errors: 7n,
+    downstream_known: 100n,
     invocations: 30n,
     kind: 'skill',
     name: 'deep-research',
@@ -335,6 +336,7 @@ describe('buildSubjectScoreInputs', () => {
   const server = {
     calls: 200n,
     distinct_users: 6n,
+    known: 200n,
     mcp_server: 'linear',
     session_count: 20n,
     tool_errors: 8n,
@@ -355,11 +357,24 @@ describe('buildSubjectScoreInputs', () => {
 
   it('returns null rather than a rate below the call floor', () => {
     const [row] = buildSubjectScoreInputs(
-      [{ ...skill, downstream_calls: 5n, downstream_errors: 1n }],
+      [{ ...skill, downstream_errors: 1n, downstream_known: 5n }],
       [],
       asOf,
     );
     expect(row?.value).toBeNull();
+  });
+
+  it('rates only the calls whose outcome the agent reported', () => {
+    // Unreported outcomes are not successes: 100 calls of which 50 are known.
+    const [s, m] = buildSubjectScoreInputs(
+      [{ ...skill, downstream_known: 50n }],
+      [{ ...server, known: 50n }],
+      asOf,
+    );
+    expect(s?.value).toBeCloseTo(0.14, 6);
+    expect(m?.value).toBeCloseTo(0.2, 6);
+    const [none] = buildSubjectScoreInputs([], [{ ...server, known: 0n }], asOf);
+    expect(none?.value).toBeNull();
   });
 
   it('sums both MCP failure kinds into the rate but keeps them separable', () => {

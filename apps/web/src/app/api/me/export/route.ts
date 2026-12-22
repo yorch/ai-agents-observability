@@ -1,3 +1,4 @@
+import { parseDayBound } from '@ai-agents-observability/schemas';
 import { type NextRequest, NextResponse } from 'next/server';
 import { withRouteLogging } from '@/lib/api-logging';
 import { currentUser } from '@/lib/auth';
@@ -63,21 +64,14 @@ export const GET = withRouteLogging('me.export', async (req: NextRequest) => {
 
   const sp = req.nextUrl.searchParams;
 
-  const parseDate = (s: string | null): Date | undefined => {
-    if (!s) {
-      return undefined;
-    }
-    const d = new Date(s);
-    return Number.isNaN(d.getTime()) ? undefined : d;
-  };
   const text = (key: string) => textParam(sp.get(key) ?? undefined);
 
   const repo = text('repo');
   const status = text('status');
   const shape = text('shape');
   const agent = agentParam(sp.get('agent'));
-  const dateFrom = parseDate(sp.get('from'));
-  const dateTo = parseDate(sp.get('to'));
+  const dateFrom = parseDayBound(sp.get('from'), 'start');
+  const dateTo = parseDayBound(sp.get('to'), 'end');
   const bandRaw = sp.get('band');
   const frictionBand =
     bandRaw === 'low' || bandRaw === 'medium' || bandRaw === 'high' ? bandRaw : undefined;

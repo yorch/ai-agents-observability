@@ -1,4 +1,11 @@
-import { type $Enums, Prisma } from '@ai-agents-observability/db';
+import {
+  type $Enums,
+  Prisma,
+  skillInvocationsSql,
+  toolCallsSql,
+  toolFailedSql,
+  toolOutcomeKnownSql,
+} from '@ai-agents-observability/db';
 import { FRICTION_BAND_HIGH, FRICTION_BAND_LOW } from '@ai-agents-observability/schemas';
 import { getPrisma } from './db';
 
@@ -413,6 +420,8 @@ export type SessionToolRow = {
   callCount: number;
   deniedCount: number;
   errorCount: number;
+  /** Calls whose outcome the agent reported: the denominator of an error rate. */
+  knownCount: number;
   toolCategory: string | null;
   toolName: string;
 };
@@ -459,23 +468,40 @@ export async function getSessionVisuals(
       turn: number;
     }[]
   >(Prisma.sql`
+    -- allRuns: one session by id, for its owner, like the events scan below.
+    WITH calls AS (
+      SELECT COALESCE(c.turn_number, 0) AS turn,
+             COUNT(*) AS tool_calls,
+             COUNT(*) FILTER (WHERE ${toolFailedSql('c')}) AS tool_errors,
+             COUNT(*) FILTER (WHERE c.subagent_type IS NOT NULL) AS subagent_calls
+      FROM ${toolCallsSql(
+        Prisma.sql`session_id = ${sessionId}::uuid AND user_id = ${userId}::uuid`,
+        { allRuns: true },
+      )} c
+      GROUP BY 1
+    ),
+    turns AS (
     SELECT COALESCE(turn_number, 0) AS turn,
            MIN(model) FILTER (WHERE model IS NOT NULL) AS model,
            COALESCE(SUM(input_tokens), 0) AS input_tokens,
            COALESCE(SUM(output_tokens), 0) AS output_tokens,
            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
            COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
-           COALESCE(SUM(cost_usd), 0) AS cost_usd,
-           COUNT(*) FILTER (WHERE tool_name IS NOT NULL) AS tool_calls,
-           COUNT(*) FILTER (WHERE tool_name IS NOT NULL AND tool_exit_status IS NOT NULL AND tool_exit_status != 0) AS tool_errors,
-           COUNT(*) FILTER (WHERE subagent_type IS NOT NULL) AS subagent_calls
+           COALESCE(SUM(cost_usd), 0) AS cost_usd
     -- run-kind-exempt: scoped to one session by id, for its owner. This is a
     -- detail visualization, not a population aggregate.
     FROM events
     WHERE session_id = ${sessionId}::uuid
       AND user_id = ${userId}::uuid
     GROUP BY COALESCE(turn_number, 0)
-    ORDER BY turn ASC
+    )
+    SELECT t.*,
+           COALESCE(calls.tool_calls, 0)     AS tool_calls,
+           COALESCE(calls.tool_errors, 0)    AS tool_errors,
+           COALESCE(calls.subagent_calls, 0) AS subagent_calls
+    FROM turns t
+    LEFT JOIN calls ON calls.turn = t.turn
+    ORDER BY t.turn ASC
   `);
 
   return rows.map((r) => ({
@@ -497,6 +523,9 @@ export async function getSessionToolBreakdown(
   sessionId: string,
 ): Promise<{ subagents: SessionSubagentRow[]; tools: SessionToolRow[] }> {
   const prisma = getPrisma();
+  // allRuns below: one session by id, for its owner (see getSessionModelBreakdown).
+  // Per-session drill-downs are not a population.
+  const own = Prisma.sql`session_id = ${sessionId}::uuid AND user_id = ${userId}::uuid`;
   const [toolRows, subagentRows] = await Promise.all([
     prisma.$queryRaw<
       {
@@ -504,6 +533,7 @@ export async function getSessionToolBreakdown(
         call_count: bigint;
         denied_count: bigint;
         error_count: bigint;
+        known_count: bigint;
         tool_category: string | null;
         tool_name: string;
       }[]
@@ -512,27 +542,17 @@ export async function getSessionToolBreakdown(
         tool_name,
         tool_category,
         COUNT(*)                                              AS call_count,
-        COUNT(*) FILTER (WHERE tool_exit_status IS NOT NULL
-                           AND tool_exit_status != 0)        AS error_count,
+        COUNT(*) FILTER (WHERE ${toolFailedSql('c')})        AS error_count,
+        COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('c')})  AS known_count,
         COUNT(*) FILTER (WHERE tool_was_denied = true)       AS denied_count,
         AVG(tool_duration_ms)::text                          AS avg_duration_ms
-      -- run-kind-exempt: scoped to one session by id, for its owner (see
-      -- getSessionModelBreakdown). Per-session drill-downs are not a population.
-      FROM events
-      WHERE session_id = ${sessionId}::uuid
-        AND user_id   = ${userId}::uuid
-        AND tool_name IS NOT NULL
+      FROM ${toolCallsSql(own, { allRuns: true })} c
       GROUP BY tool_name, tool_category
       ORDER BY call_count DESC
     `),
     prisma.$queryRaw<{ subagent_type: string; use_count: bigint }[]>(Prisma.sql`
       SELECT subagent_type, COUNT(*) AS use_count
-      -- run-kind-exempt: scoped to one session by id, for its owner (see
-      -- getSessionModelBreakdown). Per-session drill-downs are not a population.
-      FROM events
-      WHERE session_id  = ${sessionId}::uuid
-        AND user_id    = ${userId}::uuid
-        AND subagent_type IS NOT NULL
+      FROM ${toolCallsSql(Prisma.sql`${own} AND subagent_type IS NOT NULL`, { allRuns: true })} c
       GROUP BY subagent_type
       ORDER BY use_count DESC
     `),
@@ -548,6 +568,7 @@ export async function getSessionToolBreakdown(
       callCount: Number(r.call_count),
       deniedCount: Number(r.denied_count),
       errorCount: Number(r.error_count),
+      knownCount: Number(r.known_count),
       toolCategory: r.tool_category,
       toolName: r.tool_name,
     })),
@@ -575,12 +596,15 @@ export async function getSessionSkills(
     }[]
   >(Prisma.sql`
     SELECT skill_name, skill_path, slash_command, COUNT(*) AS use_count
-    -- run-kind-exempt: scoped to one session by id, for its owner (see
-    -- getSessionModelBreakdown). Per-session drill-downs are not a population.
-    FROM events
-    WHERE session_id = ${sessionId}::uuid
-      AND user_id   = ${userId}::uuid
-      AND skill_name IS NOT NULL
+    -- allRuns: one session by id, for its owner (see getSessionModelBreakdown).
+    FROM ${skillInvocationsSql(
+      Prisma.sql`
+        session_id = ${sessionId}::uuid
+        AND user_id = ${userId}::uuid
+        AND skill_name IS NOT NULL
+      `,
+      { allRuns: true },
+    )} c
     GROUP BY skill_name, skill_path, slash_command
     ORDER BY use_count DESC
   `);

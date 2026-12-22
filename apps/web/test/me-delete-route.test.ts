@@ -17,7 +17,7 @@ async function post(): Promise<Response> {
   return (POST as unknown as (req: Request) => Promise<Response>)(
     new Request('http://localhost/api/me/delete', {
       body: '{}',
-      headers: { origin: 'http://localhost' },
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
       method: 'POST',
     }),
   );

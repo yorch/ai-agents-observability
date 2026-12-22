@@ -18,6 +18,12 @@ export { findRepoByName, isSameRepoName, pickRepo, repoNameFilter } from './repo
 export { type GuardedOperation, withInteractiveOnly } from './run-kind-client';
 export { type ScoreUpsertRow, scoreUpsertSql } from './score-upsert';
 export { applySqlMigrations } from './sql-migrate';
+export {
+  skillInvocationsSql,
+  toolCallsSql,
+  toolFailedSql,
+  toolOutcomeKnownSql,
+} from './tool-calls';
 export { findUserForLogin, findUsersByEmail, normalizeEmail } from './user-email';
 export { Prisma, PrismaClient };
 

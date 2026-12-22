@@ -1,5 +1,12 @@
-/** Input and output rates per Mtok — what tiering and savings math both need. */
-export type ModelRates = { input_per_mtok: number; output_per_mtok: number };
+/**
+ * Input and output rates per Mtok — what tiering and savings math both need — plus the
+ * cache-read rate when the table has one.
+ */
+export type ModelRates = {
+  cache_read_per_mtok?: number;
+  input_per_mtok: number;
+  output_per_mtok: number;
+};
 
 /**
  * The host app supplies the price table (web: `fetch` with Next's revalidate;
@@ -30,7 +37,13 @@ export function normalizeModelPrices(
   const out: Record<string, ModelRates> = {};
   for (const [model, price] of Object.entries(prices)) {
     if (typeof price?.input_per_mtok === 'number' && typeof price?.output_per_mtok === 'number') {
-      out[model] = { input_per_mtok: price.input_per_mtok, output_per_mtok: price.output_per_mtok };
+      out[model] = {
+        input_per_mtok: price.input_per_mtok,
+        output_per_mtok: price.output_per_mtok,
+        ...(typeof price.cache_read_per_mtok === 'number'
+          ? { cache_read_per_mtok: price.cache_read_per_mtok }
+          : {}),
+      };
     }
   }
   return out;

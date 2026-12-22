@@ -58,13 +58,17 @@ export async function listTrendRepos(userIds?: string[]): Promise<string[]> {
   return rows.map((r) => r.full_name);
 }
 
-/** Aggregate interval overlap without exposing session identities to callers. */
+/**
+ * Aggregate interval overlap without exposing session identities to callers. One
+ * point per UTC day from `since` to `until` (exclusive), so a window that ends in the
+ * past is not padded with empty days up to today.
+ */
 export function computeConcurrency(
   rows: SessionInterval[],
   since: Date,
-  now = new Date(),
+  until = new Date(),
 ): ConcurrencyPoint[] {
-  const endDay = new Date(now);
+  const endDay = new Date(until.getTime() - 1);
   endDay.setUTCHours(0, 0, 0, 0);
   const startDay = new Date(since);
   startDay.setUTCHours(0, 0, 0, 0);
@@ -116,10 +120,11 @@ export function computeConcurrency(
 
 type IntervalRow = { started_at: Date; ended_at: Date | null; last_event_at: Date };
 
-function mapIntervals(rows: IntervalRow[], now = new Date()): SessionInterval[] {
+/** Clips each session to the window, so a run that crosses an edge counts only inside it. */
+function mapIntervals(rows: IntervalRow[], since: Date, until: Date): SessionInterval[] {
   return rows.map((row) => ({
-    endedAt: new Date(Math.min((row.ended_at ?? row.last_event_at).getTime(), now.getTime())),
-    startedAt: row.started_at,
+    endedAt: new Date(Math.min((row.ended_at ?? row.last_event_at).getTime(), until.getTime())),
+    startedAt: new Date(Math.max(row.started_at.getTime(), since.getTime())),
   }));
 }
 
@@ -128,12 +133,14 @@ async function getConcurrency(
   since: Date,
   options: TrendOptions = {},
 ): Promise<ConcurrencyPoint[]> {
+  const until = options.until ?? new Date();
+  // Overlap, not start time: a session already running at `since` is concurrent too.
   const rows = await getPrisma().$queryRaw<IntervalRow[]>(Prisma.sql`
     SELECT started_at, ended_at, last_event_at
     FROM interactive_sessions
-    WHERE started_at >= ${since} AND started_at < ${options.until ?? new Date()} AND ${where} ${repoFilter('interactive_sessions', options.repo)}
+    WHERE COALESCE(ended_at, last_event_at) > ${since} AND started_at < ${until} AND ${where} ${repoFilter('interactive_sessions', options.repo)}
   `);
-  return computeConcurrency(mapIntervals(rows), since);
+  return computeConcurrency(mapIntervals(rows, since, until), since, until);
 }
 
 type RawRow = {
@@ -219,7 +226,7 @@ export async function getTeamConcurrency(
   options: TrendOptions = {},
 ): Promise<ConcurrencyPoint[]> {
   if (visibleIds.length === 0) {
-    return computeConcurrency([], since);
+    return computeConcurrency([], since, options.until);
   }
   const ids = Prisma.join(visibleIds.map((id) => Prisma.sql`${id}::uuid`));
   return getConcurrency(Prisma.sql`user_id IN (${ids})`, since, options);
@@ -246,14 +253,15 @@ export async function getOrgConcurrency(
   since: Date,
   options: TrendOptions = {},
 ): Promise<ConcurrencyPoint[]> {
+  const until = options.until ?? new Date();
   const rows = await getPrisma().$queryRaw<IntervalRow[]>(Prisma.sql`
     SELECT s.started_at, s.ended_at, s.last_event_at
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
-    WHERE s.started_at >= ${since} AND s.started_at < ${options.until ?? new Date()} AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', options.repo)}
+    WHERE COALESCE(s.ended_at, s.last_event_at) > ${since} AND s.started_at < ${until} AND COALESCE(vp.share_metadata_with_org, true) = true ${repoFilter('s', options.repo)}
   `);
-  return computeConcurrency(mapIntervals(rows), since);
+  return computeConcurrency(mapIntervals(rows, since, until), since, until);
 }
 
 export type ActivityHeatmapCell = {

@@ -87,3 +87,20 @@ export function requestCostUsd(model: string, pricing: RequestPricing): number |
   const multiplier = pricing.multipliers[model];
   return multiplier === undefined ? undefined : multiplier * pricing.overage_usd_per_request;
 }
+
+/**
+ * The entry for one model in an agent's price map.
+ *
+ * Provider-agnostic agents (opencode, Pi, omp) route through OpenRouter and friends,
+ * which name models `<provider>/<model>`: the same model, at the same rate, as the
+ * bare name. The exact key wins, so a table can still price a prefixed name
+ * differently by listing it verbatim; only on a miss is one leading segment dropped.
+ */
+export function priceForModel<T>(model: string, prices: Record<string, T>): T | undefined {
+  const exact = prices[model];
+  if (exact !== undefined) {
+    return exact;
+  }
+  const slash = model.indexOf('/');
+  return slash === -1 ? undefined : prices[model.slice(slash + 1)];
+}

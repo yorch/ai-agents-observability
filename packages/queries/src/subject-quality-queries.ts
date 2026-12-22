@@ -1,4 +1,10 @@
-import { Prisma } from '@ai-agents-observability/db';
+import {
+  Prisma,
+  skillInvocationsSql,
+  toolCallsSql,
+  toolFailedSql,
+  toolOutcomeKnownSql,
+} from '@ai-agents-observability/db';
 import {
   MCP_EFFECTIVENESS_VERSION,
   SKILL_EFFECTIVENESS_VERSION,
@@ -70,6 +76,8 @@ export type SubjectQualityRow = {
   /** Calls made in the same session at or after the subject's first invocation. */
   downstreamCalls: number;
   downstreamErrors: number;
+  /** Downstream calls whose outcome the agent reported: the error-rate denominator. */
+  downstreamKnown: number;
   distinctUsers: number;
   invocations: number;
   /** `skill` / `slash` for skills; always `mcp_server` for MCP rows. */
@@ -134,11 +142,15 @@ export function compareSubjectOutcomes(row: SubjectQualityRow): SubjectCompariso
   });
 }
 
-/** Error rate over downstream calls, or null below the call floor. */
+/**
+ * Error rate over the downstream calls whose outcome is known, or null below the
+ * call floor. An agent that never reports an exit status has no error rate; dividing
+ * by all of its calls would print a measured-looking 0%.
+ */
 export function subjectErrorRate(row: SubjectQualityRow): number | null {
-  return row.downstreamCalls < SUBJECT_MIN_CALLS
+  return row.downstreamKnown < SUBJECT_MIN_CALLS
     ? null
-    : row.downstreamErrors / row.downstreamCalls;
+    : row.downstreamErrors / row.downstreamKnown;
 }
 
 // ── SQL fragments ────────────────────────────────────────────────────────────
@@ -187,10 +199,9 @@ function skillInvocations(visibleIds: string[], since: Date): Prisma.Sql {
            e.session_id, e.user_id,
            MIN(e.ts)                                                          AS first_ts,
            COUNT(*)                                                           AS invocations
-    FROM interactive_events e
-    WHERE e.user_id IN (${userFilter(visibleIds)})
-      AND e.ts >= ${since}
-      AND (e.skill_name IS NOT NULL OR e.slash_command IS NOT NULL)
+    FROM ${skillInvocationsSql(Prisma.sql`
+      user_id IN (${userFilter(visibleIds)}) AND ts >= ${since}
+    `)} e
     GROUP BY 1, 2, 3, 4
   `;
 }
@@ -203,11 +214,9 @@ function mcpInvocations(visibleIds: string[], since: Date): Prisma.Sql {
            e.session_id, e.user_id,
            MIN(e.ts)                   AS first_ts,
            COUNT(*)                    AS invocations
-    FROM interactive_events e
-    WHERE e.user_id IN (${userFilter(visibleIds)})
-      AND e.ts >= ${since}
-      AND e.event_type = 'PostToolUse'
-      AND e.mcp_server IS NOT NULL
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${userFilter(visibleIds)}) AND ts >= ${since} AND mcp_server IS NOT NULL
+    `)} e
     GROUP BY 1, 2, 3, 4
   `;
 }
@@ -216,6 +225,7 @@ type ProfileRow = {
   distinct_users: bigint;
   downstream_calls: bigint;
   downstream_errors: bigint;
+  downstream_known: bigint;
   invocations: bigint;
   kind: string;
   name: string;
@@ -281,20 +291,18 @@ async function subjectQuality(
     downstream AS (
       SELECT i.name, i.kind,
              COUNT(*)::bigint AS calls,
-             COUNT(*) FILTER (
-               WHERE e.tool_exit_status IS NOT NULL
-                 AND e.tool_exit_status <> 0
-                 AND e.tool_was_denied IS DISTINCT FROM true
-             )::bigint AS errors
+             COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('e')})::bigint AS known,
+             COUNT(*) FILTER (WHERE ${toolFailedSql('e')})::bigint AS errors
       FROM invocation i
       JOIN scoped sc ON sc.session_id = i.session_id
-      JOIN interactive_events e ON e.session_id = i.session_id AND e.ts >= i.first_ts
-      WHERE e.event_type = 'PostToolUse'
-        AND e.tool_name IS NOT NULL
+      JOIN ${toolCallsSql(Prisma.sql`
+        user_id IN (${userFilter(visibleIds)}) AND ts >= ${since}
+      `)} e ON e.session_id = i.session_id AND e.ts >= i.first_ts
       GROUP BY 1, 2
     )
     SELECT s.name, s.kind, s.invocations, s.distinct_users,
            COALESCE(d.calls, 0)  AS downstream_calls,
+           COALESCE(d.known, 0)  AS downstream_known,
            COALESCE(d.errors, 0) AS downstream_errors
     FROM subject s
     LEFT JOIN downstream d ON d.name = s.name AND d.kind = s.kind
@@ -363,6 +371,7 @@ async function subjectQuality(
     distinctUsers: Number(p.distinct_users),
     downstreamCalls: Number(p.downstream_calls),
     downstreamErrors: Number(p.downstream_errors),
+    downstreamKnown: Number(p.downstream_known),
     invocations: Number(p.invocations),
     kind: p.kind,
     name: p.name,
@@ -391,6 +400,8 @@ export async function getMcpQuality(
 
 export type McpFailureRow = {
   calls: number;
+  /** Calls whose outcome was reported; with none, zero failures means "not reported". */
+  knownCalls: number;
   /** Non-zero exit that still returned a payload — the tool itself failed. */
   toolErrors: number;
   mcpServer: string;
@@ -420,6 +431,7 @@ export async function getMcpFailureSplit(
   const rows = await getPrisma().$queryRaw<
     {
       calls: bigint;
+      known_calls: bigint;
       mcp_server: string;
       p95_duration_ms: number | null;
       tool_errors: bigint;
@@ -429,28 +441,26 @@ export async function getMcpFailureSplit(
     SELECT
       e.mcp_server,
       COUNT(*)::bigint AS calls,
+      COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('e')})::bigint AS known_calls,
       COUNT(*) FILTER (
-        WHERE e.tool_exit_status IS NOT NULL AND e.tool_exit_status <> 0
-          AND e.tool_was_denied IS DISTINCT FROM true
+        WHERE ${toolFailedSql('e')}
           AND COALESCE(e.tool_output_bytes, 0) = 0
       )::bigint AS unavailable,
       COUNT(*) FILTER (
-        WHERE e.tool_exit_status IS NOT NULL AND e.tool_exit_status <> 0
-          AND e.tool_was_denied IS DISTINCT FROM true
+        WHERE ${toolFailedSql('e')}
           AND COALESCE(e.tool_output_bytes, 0) > 0
       )::bigint AS tool_errors,
       PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY e.tool_duration_ms) AS p95_duration_ms
-    FROM interactive_events e
-    WHERE e.user_id IN (${userFilter(visibleIds)})
-      AND e.ts >= ${since}
-      AND e.event_type = 'PostToolUse'
-      AND e.mcp_server IS NOT NULL
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${userFilter(visibleIds)}) AND ts >= ${since} AND mcp_server IS NOT NULL
+    `)} e
     GROUP BY e.mcp_server
     ORDER BY calls DESC
   `);
 
   return rows.map((r) => ({
     calls: Number(r.calls),
+    knownCalls: Number(r.known_calls),
     mcpServer: r.mcp_server,
     p95DurationMs: r.p95_duration_ms === null ? null : Math.round(Number(r.p95_duration_ms)),
     toolErrors: Number(r.tool_errors),
@@ -491,20 +501,20 @@ export async function getDeprecationCandidates(
              CASE WHEN e.skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END  AS kind,
              COUNT(*)::bigint AS invocations,
              MAX(e.ts)        AS last_used_at
-      FROM interactive_events e
-      WHERE e.user_id IN (${users})
-        AND e.ts >= NOW() - (${DEPRECATION_LOOKBACK_DAYS} * INTERVAL '1 day')
-        AND e.ts < ${since}
-        AND (e.skill_name IS NOT NULL OR e.slash_command IS NOT NULL)
+      FROM ${skillInvocationsSql(Prisma.sql`
+        user_id IN (${users})
+        AND ts >= NOW() - (${DEPRECATION_LOOKBACK_DAYS} * INTERVAL '1 day')
+        AND ts < ${since}
+      `)} e
       GROUP BY 1, 2
       UNION ALL
       SELECT e.mcp_server, 'mcp_server', COUNT(*)::bigint, MAX(e.ts)
-      FROM interactive_events e
-      WHERE e.user_id IN (${users})
-        AND e.ts >= NOW() - (${DEPRECATION_LOOKBACK_DAYS} * INTERVAL '1 day')
-        AND e.ts < ${since}
-        AND e.event_type = 'PostToolUse'
-        AND e.mcp_server IS NOT NULL
+      FROM ${toolCallsSql(Prisma.sql`
+        user_id IN (${users})
+        AND ts >= NOW() - (${DEPRECATION_LOOKBACK_DAYS} * INTERVAL '1 day')
+        AND ts < ${since}
+        AND mcp_server IS NOT NULL
+      `)} e
       GROUP BY 1, 2
     ),
     recent AS (
@@ -519,7 +529,6 @@ export async function getDeprecationCandidates(
       FROM interactive_events e
       WHERE e.user_id IN (${users})
         AND e.ts >= ${since}
-        AND e.event_type = 'PostToolUse'
         AND e.mcp_server IS NOT NULL
     )
     SELECT h.name, h.kind, h.invocations AS historic, h.last_used_at

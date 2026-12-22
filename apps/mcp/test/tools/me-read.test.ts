@@ -12,7 +12,11 @@ import { type McpHarness, makeMcpHarness, USER_A, USER_B } from '../server/harne
 
 const fx = vi.hoisted(() => ({
   audit: [] as { targetUserId: string; row: Record<string, unknown> }[],
-  calls: { getSession: 0, getSessionDetailsByIds: 0 },
+  calls: {
+    getSession: 0,
+    getSessionDetailsByIds: 0,
+    listSessionsTo: undefined as Date | undefined,
+  },
   feedback: new Map<string, Record<string, unknown> | null>(),
   hits: [] as { userId: string; hit: Record<string, unknown> }[],
   policies: new Map<string, Record<string, boolean>>(),
@@ -51,7 +55,11 @@ vi.mock('@ai-agents-observability/queries/sessions-queries', async (importOrigin
     getSessionVisuals: async () => [],
     listDistinctRepos: async (userId: string) =>
       fx.sessions.some((s) => s.userId === userId) ? ['acme/app'] : [],
-    listSessions: async (userId: string, opts: { page: number; status?: string }) => {
+    listSessions: async (
+      userId: string,
+      opts: { dateTo?: Date; page: number; status?: string },
+    ) => {
+      fx.calls.listSessionsTo = opts.dateTo;
       const rows = fx.sessions
         .filter((s) => s.userId === userId)
         .filter((s) => !opts.status || s.detail.status === opts.status)
@@ -666,6 +674,12 @@ describe('output schema and untrusted wrapping', () => {
     const { h, sessionId, token } = await setup(USER_A);
     const res = await h.call(token, sessionId, 'me_list_sessions', { from: 'not-a-date-value' });
     expect(res.errorBody?.error.code).toBe('invalid_input');
+  });
+
+  it('reads a date-only `to` as the whole of that day', async () => {
+    const { h, sessionId, token } = await setup(USER_A);
+    await h.call(token, sessionId, 'me_list_sessions', { to: '2026-08-20' });
+    expect(fx.calls.listSessionsTo?.toISOString()).toBe('2026-08-20T23:59:59.999Z');
   });
 
   it('rejects a repo that is not owner/name', async () => {

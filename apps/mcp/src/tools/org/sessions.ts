@@ -27,6 +27,7 @@ import {
   orgGetSessionTranscript,
   orgSearchSessions,
   orgSearchTranscripts,
+  parseDayBound,
 } from '@ai-agents-observability/schemas';
 
 import { defineTool, McpToolError, type ToolCtx } from '../registry';
@@ -321,20 +322,20 @@ export const orgSearchSessionsTool = defineTool(orgSearchSessions, async (ctx, i
     }
     repoId = repo.id;
   }
-  const date = (v: string | undefined) => {
+  const date = (v: string | undefined, bound: 'start' | 'end') => {
     if (v === undefined) {
       return undefined;
     }
-    const d = new Date(v);
-    if (Number.isNaN(d.getTime())) {
+    const d = parseDayBound(v, bound);
+    if (!d) {
       throw new McpToolError('invalid_input', 'from and to must be ISO dates.');
     }
     return d;
   };
   const base: SessionSearchFilters = {
     agentTypes: input.agent_type ? [input.agent_type] : undefined,
-    dateFrom: date(input.from),
-    dateTo: date(input.to),
+    dateFrom: date(input.from, 'start'),
+    dateTo: date(input.to, 'end'),
     frictionBand: input.band,
     jiraKey: input.query,
     repoId,

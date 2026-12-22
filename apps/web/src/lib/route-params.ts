@@ -1,4 +1,5 @@
 import { AgentType } from '@ai-agents-observability/db';
+import { isUuid } from '@ai-agents-observability/schemas';
 import { notFound } from 'next/navigation';
 
 import { decodeSegment, teamSlugFromParam } from './team-path';
@@ -6,12 +7,7 @@ import { decodeSegment, teamSlugFromParam } from './team-path';
 // Parsers for values that arrive in a URL. An id or number the database would refuse must end in
 // a 404 or a dropped filter, never in a Prisma error and the error page.
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PG_INT_MAX = 2_147_483_647;
-
-export function isUuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value);
-}
 
 /** A uuid search param, or undefined (the filter is dropped). */
 export function uuidParam(value: string | string[] | undefined): string | undefined {

@@ -20,6 +20,7 @@ import {
 import {
   meGetSession,
   meListSessions,
+  parseDayBound,
   SESSION_SHAPES,
   type SessionSummary as SessionSummarySchema,
 } from '@ai-agents-observability/schemas';
@@ -87,9 +88,9 @@ export async function summariesFor(
 }
 
 /** A `from`/`to` filter date. An unparseable value is the caller's error, not a database one. */
-function parseDay(value: string, field: string): Date {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
+function parseDay(value: string, field: 'from' | 'to'): Date {
+  const parsed = parseDayBound(value, field === 'to' ? 'end' : 'start');
+  if (!parsed) {
     throw new McpToolError('invalid_input', `${field} is not a valid date.`);
   }
   return parsed;

@@ -208,8 +208,8 @@ export async function getUserEffectiveness(
  * stored `friction_score` / `shape_label` columns directly via PERCENTILE_CONT —
  * at aggregate scale the recompute fallback isn't worth the row scan, and the
  * nightly job + P7-001 backfill keep stored coverage high. Pass `userIds` to scope
- * to a team; omit for org-wide. Visibility-policy filtering is the caller's job.
- * Friction is null below `MIN_BUCKET_SCORED` scored sessions (small-n suppression).
+ * to a team. Visibility-policy filtering is the caller's job. Friction is null below
+ * `MIN_BUCKET_SCORED` scored sessions (small-n suppression).
  */
 async function effectivenessDistribution(
   range: DateRange,
@@ -273,10 +273,4 @@ export function getTeamEffectivenessDistribution(
   range: DateRange,
 ): Promise<EffectivenessDistribution> {
   return effectivenessDistribution(range, userIds);
-}
-
-export function getOrgEffectivenessDistribution(
-  range: DateRange,
-): Promise<EffectivenessDistribution> {
-  return effectivenessDistribution(range);
 }

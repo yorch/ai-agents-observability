@@ -7,6 +7,7 @@ import {
 import { daysAgo } from '@ai-agents-observability/queries/time';
 import {
   asUntrusted,
+  isUuid,
   type Panel,
   type ReportOutput,
   type SessionSummary,
@@ -290,12 +291,8 @@ export function emptyPanel(view: string, hint?: string): PanelT {
 
 // ── sessions ─────────────────────────────────────────────────────────────────
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** A malformed id and a missing one answer the same way (404 parity). */
-export function isUuid(value: string): boolean {
-  return UUID_RE.test(value);
-}
+export { isUuid };
 
 export type SessionRowForSummary = {
   agentType: string;

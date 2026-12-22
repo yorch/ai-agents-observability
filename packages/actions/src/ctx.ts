@@ -30,11 +30,6 @@ export type ActionCtx = {
   policy: ActionPolicy;
 };
 
-/** `'web' | 'mcp'` view of the channel, for logging and error mapping. */
-export function channelKind(ctx: Pick<ActionCtx, 'actor'>): 'web' | 'mcp' {
-  return ctx.actor.channel.kind;
-}
-
 /** The mcp client id, when the actor came in over mcp. */
 export function clientId(ctx: Pick<ActionCtx, 'actor'>): string | undefined {
   return ctx.actor.channel.kind === 'mcp' ? ctx.actor.channel.clientId : undefined;

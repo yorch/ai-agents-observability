@@ -25,7 +25,24 @@ type ServerData = {
   totalErrors: number;
 };
 
-function healthProps(errorRate: number): { dotCls: string; label: string; textCls: string } {
+/**
+ * Failed or denied calls over calls whose outcome is known. Null when the agent
+ * reported no outcome at all, which must not read as a healthy 0%.
+ */
+export function mcpErrorRate(d: {
+  totalDenies: number;
+  totalErrors: number;
+  totalKnown: number;
+}): number | null {
+  // A denial is an outcome the hook records itself, so it always counts as known.
+  const known = d.totalKnown + d.totalDenies;
+  return known > 0 ? (d.totalErrors + d.totalDenies) / known : null;
+}
+
+function healthProps(errorRate: number | null): { dotCls: string; label: string; textCls: string } {
+  if (errorRate === null) {
+    return { dotCls: 'bg-text-3', label: 'outcome not reported', textCls: 'text-text-3' };
+  }
   if (errorRate < 0.05) {
     return { dotCls: 'bg-good', label: 'healthy', textCls: 'text-good' };
   }
@@ -43,7 +60,7 @@ export function McpServerCard({
 }: {
   avgDurationMs: number | null;
   data: ServerData;
-  errorRate: number;
+  errorRate: number | null;
   server: string;
 }) {
   const health = healthProps(errorRate);
@@ -81,9 +98,11 @@ export function McpServerCard({
 
       <div className="flex flex-wrap gap-2">
         <MetricPill
-          accent={errorRate >= 0.15 ? 'crit' : errorRate >= 0.05 ? 'warn' : 'none'}
+          accent={
+            errorRate === null || errorRate < 0.05 ? 'none' : errorRate >= 0.15 ? 'crit' : 'warn'
+          }
           label="error rate"
-          value={`${(errorRate * 100).toFixed(1)}%`}
+          value={errorRate === null ? 'not reported' : `${(errorRate * 100).toFixed(1)}%`}
         />
         {avgDurationMs !== null && (
           <MetricPill label="avg latency" value={fmtDuration(avgDurationMs)} />

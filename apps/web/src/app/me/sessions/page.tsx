@@ -1,5 +1,9 @@
 import { getOwnSessionFacets } from '@ai-agents-observability/queries/page-queries/me';
-import { agentDisplayName, PERMISSION_MODES } from '@ai-agents-observability/schemas';
+import {
+  agentDisplayName,
+  PERMISSION_MODES,
+  parseDayBound,
+} from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import { SessionsTable } from '@/components/me/SessionsTable';
 import { Button, ButtonLink, EmptyState, Field, FilterPanel, Input, Select } from '@/components/ui';
@@ -30,14 +34,6 @@ function buildExportUrl(filters: {
     }
   }
   return `/api/me/export?${p.toString()}`;
-}
-
-function parseDate(s: string | undefined): Date | undefined {
-  if (!s) {
-    return undefined;
-  }
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
 function parseBand(s: string | undefined): FrictionBand | undefined {
@@ -76,8 +72,8 @@ export default async function SessionsPage({
     ? params.mode
     : undefined;
   const frictionBand = parseBand(params.band);
-  const dateFrom = parseDate(params.from);
-  const dateTo = parseDate(params.to);
+  const dateFrom = parseDayBound(params.from, 'start');
+  const dateTo = parseDayBound(params.to, 'end');
 
   const sessionOpts = {
     page,

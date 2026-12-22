@@ -18,8 +18,7 @@
     "@ai-agents-observability/access": "workspace:*",
     "@ai-agents-observability/db": "workspace:*",
     "@ai-agents-observability/queries": "workspace:*",
-    "@ai-agents-observability/schemas": "workspace:*",
-    "zod": "catalog:"
+    "@ai-agents-observability/schemas": "workspace:*"
   },
   "devDependencies": {
     "typescript": "catalog:",

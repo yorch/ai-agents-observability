@@ -1,5 +1,5 @@
 import { getOrgSearchFacets } from '@ai-agents-observability/queries/page-queries/org';
-import { agentDisplayName } from '@ai-agents-observability/schemas';
+import { agentDisplayName, parseDayBound } from '@ai-agents-observability/schemas';
 import { FilterChips } from '@/components/FilterChips';
 import {
   Badge,
@@ -47,20 +47,8 @@ export default async function OrgSearchPage({
     bandRaw === 'low' || bandRaw === 'medium' || bandRaw === 'high' ? bandRaw : undefined;
   const page = parsePageParam(params.page);
 
-  let dateFrom: Date | undefined;
-  let dateTo: Date | undefined;
-  if (params.from) {
-    const d = new Date(params.from);
-    if (!Number.isNaN(d.getTime())) {
-      dateFrom = d;
-    }
-  }
-  if (params.to) {
-    const d = new Date(params.to);
-    if (!Number.isNaN(d.getTime())) {
-      dateTo = d;
-    }
-  }
+  const dateFrom = parseDayBound(params.from, 'start');
+  const dateTo = parseDayBound(params.to, 'end');
 
   // Load filter options for dropdowns
   const { agentFacets, models, repos, shapeFacets, teams } = await getOrgSearchFacets();
