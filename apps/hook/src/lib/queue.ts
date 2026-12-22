@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import type { Deadline } from './deadline';
 import { log } from './log';
 import { queuePath } from './paths';
-import { ensureSchema } from './queue-schema';
+import { closeOnFailure, ensureSchema } from './queue-schema';
 
 const HOOK_BUSY_TIMEOUT_MS = 100;
 /**
@@ -155,15 +155,17 @@ export function openQueue(path = queuePath(), opts: { deadline?: Deadline } = {}
   // latency a hook adds to the host agent is ENQUEUE_BUDGET_MS + this, however many
   // events it queues). Set first so the pragmas below, which can also need the
   // write lock, get it too.
-  db.exec(`PRAGMA busy_timeout = ${HOOK_BUSY_TIMEOUT_MS};`);
-  // WAL + NORMAL is the speed/durability sweet spot for an append-only queue.
-  // temp_store=memory keeps spill space off disk.
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA synchronous = NORMAL;');
-  db.exec('PRAGMA temp_store = memory;');
-  // First contact with a legacy queue.db upgrades it in one IMMEDIATE transaction; a hook that
-  // meets another upgrader or a busy flusher waits under the same budget as an enqueue.
-  retryBusy(() => ensureSchema(db), ENQUEUE_BUDGET_MS, deadline);
+  closeOnFailure(db, () => {
+    db.exec(`PRAGMA busy_timeout = ${HOOK_BUSY_TIMEOUT_MS};`);
+    // WAL + NORMAL is the speed/durability sweet spot for an append-only queue.
+    // temp_store=memory keeps spill space off disk.
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA synchronous = NORMAL;');
+    db.exec('PRAGMA temp_store = memory;');
+    // First contact with a legacy queue.db upgrades it in one IMMEDIATE transaction; a hook that
+    // meets another upgrader or a busy flusher waits under the same budget as an enqueue.
+    retryBusy(() => ensureSchema(db), ENQUEUE_BUDGET_MS, deadline);
+  });
 
   const insert = db.prepare(
     'INSERT OR IGNORE INTO events_queue (event_id, ts, payload_json) VALUES (?, ?, ?)',

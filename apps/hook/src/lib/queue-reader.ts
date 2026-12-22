@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite';
 import { chmodSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-import { ensureSchema } from './queue-schema';
+import { closeOnFailure, ensureSchema } from './queue-schema';
 
 export type QueueRow = {
   event_id: string;
@@ -121,11 +121,13 @@ export function openQueueReader(dbPath: string): QueueReader {
   // Default busy_timeout is 0, so any overlap with a hook's enqueue transaction
   // threw SQLITE_BUSY out of the flusher loop. This is a daemon off the hot path
   // (unlike queue.ts), so it can afford to wait much longer than the hook does.
-  db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA synchronous = NORMAL;');
-  db.exec('PRAGMA temp_store = memory;');
-  ensureSchema(db);
+  closeOnFailure(db, () => {
+    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA synchronous = NORMAL;');
+    db.exec('PRAGMA temp_store = memory;');
+    ensureSchema(db);
+  });
 
   const drainStmt = db.prepare<QueueRow, [string, number]>(
     `SELECT event_id, payload_json, ts, attempts, enriched FROM events_queue

@@ -1,4 +1,4 @@
-import type { Database } from 'bun:sqlite';
+import { constants, type Database } from 'bun:sqlite';
 
 /**
  * The queue.db schema, shared by the hook's writer and every reader/daemon so
@@ -97,4 +97,23 @@ export function ensureSchema(db: Database): void {
     db.exec("INSERT OR IGNORE INTO delivery_lease (kind) VALUES ('events'), ('transcripts')");
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }).immediate();
+}
+
+/**
+ * Run `setup` on a connection just opened. If it throws, close the connection now: left to
+ * the garbage collector it closes at some later moment, and closing deletes the -wal. That
+ * file is kept, because a damaged queue is moved aside whole (queue-recovery.ts).
+ */
+export function closeOnFailure(db: Database, setup: () => void): void {
+  try {
+    setup();
+  } catch (err) {
+    try {
+      db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1);
+    } catch {
+      // best-effort: closing matters more
+    }
+    db.close();
+    throw err;
+  }
 }
