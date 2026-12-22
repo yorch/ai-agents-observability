@@ -93,7 +93,11 @@ export default async function OrgBenchmarksPage({
           />
           <MedianCard
             label="Tool success rate"
-            value={`${(medians.toolSuccessRate * 100).toFixed(1)}%`}
+            value={
+              medians.toolSuccessRate !== null
+                ? `${(medians.toolSuccessRate * 100).toFixed(1)}%`
+                : 'not reported'
+            }
           />
         </div>
         <p className="inline-flex flex-wrap items-center gap-1 text-xs text-text-3 mt-3">
@@ -170,12 +174,16 @@ export default async function OrgBenchmarksPage({
                   )}
                 </Cell>
                 <Cell num>
-                  <DeltaBadge
-                    label={`${(t.toolSuccessRate * 100).toFixed(1)}%`}
-                    median={medians.toolSuccessRate}
-                    value={t.toolSuccessRate}
-                    lowerIsBetter={false}
-                  />
+                  {t.toolSuccessRate !== null && medians.toolSuccessRate !== null ? (
+                    <DeltaBadge
+                      label={`${(t.toolSuccessRate * 100).toFixed(1)}%`}
+                      median={medians.toolSuccessRate}
+                      value={t.toolSuccessRate}
+                      lowerIsBetter={false}
+                    />
+                  ) : (
+                    <span className="text-text-3 text-xs">not reported</span>
+                  )}
                 </Cell>
               </Row>
             ))}

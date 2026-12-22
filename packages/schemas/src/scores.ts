@@ -108,8 +108,10 @@ export const STEP_EFFICIENCY_VERSION = 1;
  * the trajectory set: their subjects are org-level artifacts, not sessions, and
  * their windows and thresholds move for different reasons.
  */
-export const SKILL_EFFECTIVENESS_VERSION = 1;
-export const MCP_EFFECTIVENESS_VERSION = 1;
+// 2: the rate is over calls with a reported outcome, counting a failed call that
+// left only its PreToolUse row. Version 1 divided by every completed call.
+export const SKILL_EFFECTIVENESS_VERSION = 2;
+export const MCP_EFFECTIVENESS_VERSION = 2;
 
 /**
  * The scorer registry. The keys are the `scorer_name` values written to the DB.

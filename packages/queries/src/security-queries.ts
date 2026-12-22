@@ -1,4 +1,4 @@
-import { Prisma } from '@ai-agents-observability/db';
+import { Prisma, toolCallsSql } from '@ai-agents-observability/db';
 
 import { getPrisma } from './db';
 
@@ -40,16 +40,10 @@ export async function getCategoryExposure(since: Date): Promise<CategoryExposure
       COUNT(*)                                     AS total_calls,
       COUNT(DISTINCT e.user_id)                    AS distinct_users,
       COUNT(DISTINCT s.repo_id)                    AS distinct_repos
-    -- run-kind-exempt: the INNER JOIN to the guarded sessions scan below drops
-    -- every event whose session is not INTERACTIVE, so a second filter on the
-    -- events scan would be redundant.
-    FROM interactive_events e
+    FROM ${toolCallsSql(Prisma.sql`ts >= ${since} AND tool_category IS NOT NULL`)} e
     ${ORG_VISIBLE}
     JOIN interactive_sessions s ON s.session_id = e.session_id
-    WHERE e.ts >= ${since}
-      AND e.tool_category IS NOT NULL
-      AND e.event_type = 'PostToolUse'
-      AND ${ORG_VISIBLE_FILTER}
+    WHERE ${ORG_VISIBLE_FILTER}
     GROUP BY e.tool_category
     ORDER BY total_calls DESC
   `);
@@ -85,17 +79,13 @@ export async function getRepoExposure(since: Date, limit = 15): Promise<RepoExpo
       COUNT(*) FILTER (WHERE e.tool_category = 'exec')            AS exec_calls,
       COUNT(*) FILTER (WHERE e.tool_category = 'web')             AS web_calls,
       COUNT(*) FILTER (WHERE e.tool_category = 'fs_write')        AS write_calls
-    -- run-kind-exempt: the INNER JOIN to the guarded sessions scan below drops
-    -- every event whose session is not INTERACTIVE, so a second filter on the
-    -- events scan would be redundant.
-    FROM interactive_events e
+    FROM ${toolCallsSql(Prisma.sql`
+      ts >= ${since} AND tool_category IN ('exec', 'web', 'fs_write')
+    `)} e
     ${ORG_VISIBLE}
     JOIN interactive_sessions s ON s.session_id = e.session_id
     JOIN repos r    ON r.id = s.repo_id
-    WHERE e.ts >= ${since}
-      AND e.event_type = 'PostToolUse'
-      AND e.tool_category IN ('exec', 'web', 'fs_write')
-      AND ${ORG_VISIBLE_FILTER}
+    WHERE ${ORG_VISIBLE_FILTER}
     GROUP BY r.github_owner, r.github_name
     HAVING COUNT(*) FILTER (WHERE e.tool_category IN ('exec', 'web')) > 0
     ORDER BY (COUNT(*) FILTER (WHERE e.tool_category = 'exec')
@@ -137,15 +127,10 @@ export async function getEgressServers(since: Date): Promise<EgressServerRow[]> 
       COUNT(DISTINCT e.user_id)                    AS distinct_users,
       COUNT(DISTINCT s.repo_id)                    AS distinct_repos,
       COALESCE(SUM(e.tool_output_bytes), 0)::text  AS total_output_bytes
-    -- run-kind-exempt: the INNER JOIN to the guarded sessions scan below drops
-    -- every event whose session is not INTERACTIVE, so a second filter on the
-    -- events scan would be redundant.
-    FROM interactive_events e
+    FROM ${toolCallsSql(Prisma.sql`ts >= ${since} AND mcp_server IS NOT NULL`)} e
     ${ORG_VISIBLE}
     JOIN interactive_sessions s ON s.session_id = e.session_id
-    WHERE e.ts >= ${since}
-      AND e.mcp_server IS NOT NULL
-      AND ${ORG_VISIBLE_FILTER}
+    WHERE ${ORG_VISIBLE_FILTER}
     GROUP BY e.mcp_server
     ORDER BY total_calls DESC
     LIMIT 100

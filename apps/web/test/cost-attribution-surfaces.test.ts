@@ -187,7 +187,12 @@ describe('the attributed queries keep the visibility and run-kind guards', () =>
     // the FROM clause alone would reject a correctly-guarded query.
     for (const file of QUERY_FILES) {
       for (const sql of attributedSqlBlocks(file)) {
-        expect(sql).toMatch(/(?:FROM|JOIN)\s+interactive_events/);
+        // `toolCallsSql` / `skillInvocationsSql` read the view themselves unless
+        // `allRuns` is asked for, which an attributed read must never do.
+        expect(sql).toMatch(
+          /(?:FROM|JOIN)\s+(?:interactive_events|\$\{(?:toolCallsSql|skillInvocationsSql|calls|invocations)\b)/,
+        );
+        expect(sql).not.toMatch(/allRuns/);
         expect(sql).not.toMatch(/\b(?:FROM|JOIN)\s+events\b/);
       }
     }

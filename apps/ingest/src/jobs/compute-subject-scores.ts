@@ -1,4 +1,10 @@
-import { Prisma } from '@ai-agents-observability/db';
+import {
+  Prisma,
+  skillInvocationsSql,
+  toolCallsSql,
+  toolFailedSql,
+  toolOutcomeKnownSql,
+} from '@ai-agents-observability/db';
 import { type ScoreInput, skillSubjectId, trailingWindow } from '@ai-agents-observability/schemas';
 import type { Logger } from 'pino';
 import { scoreUpserts } from '../lib/scores';
@@ -42,6 +48,8 @@ type SkillRow = {
   distinct_users: bigint;
   downstream_calls: bigint;
   downstream_errors: bigint;
+  /** Calls whose outcome the agent reported: the denominator of the rate. */
+  downstream_known: bigint;
   invocations: bigint;
   kind: string;
   name: string;
@@ -51,6 +59,8 @@ type SkillRow = {
 type McpRow = {
   calls: bigint;
   distinct_users: bigint;
+  /** Calls whose outcome the agent reported: the denominator of the rate. */
+  known: bigint;
   mcp_server: string;
   session_count: bigint;
   tool_errors: bigint;
@@ -63,6 +73,7 @@ type McpRow = {
  * human choosing to invoke a skill, so including it would measure the harness.
  */
 async function skillProfiles(db: Pick<DbWithRaw, '$queryRaw'>): Promise<SkillRow[]> {
+  const inWindow = Prisma.sql`ts >= NOW() - (${WINDOW_DAYS} * INTERVAL '1 day')`;
   return db.$queryRaw<SkillRow[]>(Prisma.sql`
     WITH invocation AS (
       SELECT COALESCE(e.skill_name, e.slash_command)                           AS name,
@@ -70,23 +81,16 @@ async function skillProfiles(db: Pick<DbWithRaw, '$queryRaw'>): Promise<SkillRow
              e.session_id, e.user_id,
              MIN(e.ts)  AS first_ts,
              COUNT(*)   AS invocations
-      FROM interactive_events e
-      WHERE e.ts >= NOW() - (${WINDOW_DAYS} * INTERVAL '1 day')
-        AND (e.skill_name IS NOT NULL OR e.slash_command IS NOT NULL)
+      FROM ${skillInvocationsSql(inWindow)} e
       GROUP BY 1, 2, 3, 4
     ),
     downstream AS (
       SELECT i.name, i.kind,
              COUNT(*)::bigint AS calls,
-             COUNT(*) FILTER (
-               WHERE e.tool_exit_status IS NOT NULL
-                 AND e.tool_exit_status <> 0
-                 AND e.tool_was_denied IS DISTINCT FROM true
-             )::bigint AS errors
+             COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('c')})::bigint AS known,
+             COUNT(*) FILTER (WHERE ${toolFailedSql('c')})::bigint       AS errors
       FROM invocation i
-      JOIN interactive_events e ON e.session_id = i.session_id AND e.ts >= i.first_ts
-      WHERE e.event_type = 'PostToolUse'
-        AND e.tool_name IS NOT NULL
+      JOIN ${toolCallsSql(inWindow)} c ON c.session_id = i.session_id AND c.ts >= i.first_ts
       GROUP BY 1, 2
     )
     SELECT i.name, i.kind,
@@ -94,6 +98,7 @@ async function skillProfiles(db: Pick<DbWithRaw, '$queryRaw'>): Promise<SkillRow
            COUNT(DISTINCT i.user_id)::bigint AS distinct_users,
            COUNT(DISTINCT i.session_id)::bigint AS session_count,
            COALESCE(MAX(d.calls), 0)         AS downstream_calls,
+           COALESCE(MAX(d.known), 0)         AS downstream_known,
            COALESCE(MAX(d.errors), 0)        AS downstream_errors
     FROM invocation i
     LEFT JOIN downstream d ON d.name = i.name AND d.kind = i.kind
@@ -108,26 +113,23 @@ async function skillProfiles(db: Pick<DbWithRaw, '$queryRaw'>): Promise<SkillRow
  * in metadata so the split survives into the trend.
  */
 async function mcpProfiles(db: Pick<DbWithRaw, '$queryRaw'>): Promise<McpRow[]> {
+  const calls = toolCallsSql(
+    Prisma.sql`ts >= NOW() - (${WINDOW_DAYS} * INTERVAL '1 day') AND mcp_server IS NOT NULL`,
+  );
   return db.$queryRaw<McpRow[]>(Prisma.sql`
-    SELECT e.mcp_server,
+    SELECT c.mcp_server,
            COUNT(*)::bigint                     AS calls,
-           COUNT(DISTINCT e.user_id)::bigint    AS distinct_users,
-           COUNT(DISTINCT e.session_id)::bigint AS session_count,
+           COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('c')})::bigint AS known,
+           COUNT(DISTINCT c.user_id)::bigint    AS distinct_users,
+           COUNT(DISTINCT c.session_id)::bigint AS session_count,
            COUNT(*) FILTER (
-             WHERE e.tool_exit_status IS NOT NULL AND e.tool_exit_status <> 0
-               AND e.tool_was_denied IS DISTINCT FROM true
-               AND COALESCE(e.tool_output_bytes, 0) = 0
+             WHERE ${toolFailedSql('c')} AND COALESCE(c.tool_output_bytes, 0) = 0
            )::bigint AS unavailable,
            COUNT(*) FILTER (
-             WHERE e.tool_exit_status IS NOT NULL AND e.tool_exit_status <> 0
-               AND e.tool_was_denied IS DISTINCT FROM true
-               AND COALESCE(e.tool_output_bytes, 0) > 0
+             WHERE ${toolFailedSql('c')} AND COALESCE(c.tool_output_bytes, 0) > 0
            )::bigint AS tool_errors
-    FROM interactive_events e
-    WHERE e.ts >= NOW() - (${WINDOW_DAYS} * INTERVAL '1 day')
-      AND e.event_type = 'PostToolUse'
-      AND e.mcp_server IS NOT NULL
-    GROUP BY e.mcp_server
+    FROM ${calls} c
+    GROUP BY c.mcp_server
   `);
 }
 
@@ -149,12 +151,14 @@ export function buildSubjectScoreInputs(
 
   for (const s of skills) {
     const calls = Number(s.downstream_calls);
+    const known = Number(s.downstream_known);
     const errors = Number(s.downstream_errors);
     inputs.push({
       metadata: {
         distinctUsers: Number(s.distinct_users),
         downstreamCalls: calls,
         downstreamErrors: errors,
+        downstreamKnown: known,
         invocations: Number(s.invocations),
         sessionCount: Number(s.session_count),
         windowDays: WINDOW_DAYS,
@@ -164,18 +168,20 @@ export function buildSubjectScoreInputs(
       subjectId: skillSubjectId(s.kind === 'skill' ? 'skill' : 'slash', s.name),
       // Null below the floor — `scoreUpserts` drops the row entirely, so the
       // trend has a gap where the evidence had a gap.
-      value: calls < MIN_CALLS ? null : errors / calls,
+      value: known < MIN_CALLS ? null : errors / known,
     });
   }
 
   for (const m of mcp) {
     const calls = Number(m.calls);
+    const known = Number(m.known);
     const unavailable = Number(m.unavailable);
     const toolErrors = Number(m.tool_errors);
     inputs.push({
       metadata: {
         calls,
         distinctUsers: Number(m.distinct_users),
+        knownCalls: known,
         sessionCount: Number(m.session_count),
         toolErrors,
         unavailable,
@@ -184,7 +190,7 @@ export function buildSubjectScoreInputs(
       period,
       scorerName: 'mcp_effectiveness',
       subjectId: m.mcp_server,
-      value: calls < MIN_CALLS ? null : (unavailable + toolErrors) / calls,
+      value: known < MIN_CALLS ? null : (unavailable + toolErrors) / known,
     });
   }
 

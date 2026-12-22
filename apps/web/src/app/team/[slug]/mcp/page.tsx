@@ -1,5 +1,5 @@
 import { CostAttributionNote } from '@/components/CostAttributionNote';
-import { McpServerCard } from '@/components/team-org/McpServerCard';
+import { McpServerCard, mcpErrorRate } from '@/components/team-org/McpServerCard';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { SubjectQualityPanel } from '@/components/team-org/SubjectQualityPanel';
 import { EmptyState, Stat } from '@/components/ui';
@@ -46,6 +46,7 @@ export default async function TeamMcpPage({
     totalCalls: number;
     totalDenies: number;
     totalErrors: number;
+    totalKnown: number;
   };
 
   const serverMap = new Map<string, ServerEntry>();
@@ -62,6 +63,7 @@ export default async function TeamMcpPage({
         totalCalls: 0,
         totalDenies: 0,
         totalErrors: 0,
+        totalKnown: 0,
       });
     }
     const entry = serverMap.get(row.mcpServer) as ServerEntry;
@@ -69,6 +71,7 @@ export default async function TeamMcpPage({
     entry.totalCalls += row.callCount;
     entry.totalDenies += row.denyCount;
     entry.totalErrors += row.errorCount;
+    entry.totalKnown += row.knownCount;
     // `null + x` would be 0 + x, which would turn "not attributed" into $0.00
     // the moment one tool on the server had a number and another did not.
     entry.attributedCostUsd = addNullable(entry.attributedCostUsd, row.attributedCostUsd);
@@ -88,8 +91,11 @@ export default async function TeamMcpPage({
   const servers = [...serverMap.entries()].sort(([, a], [, b]) => b.totalCalls - a.totalCalls);
 
   const totalCalls = servers.reduce((s, [, v]) => s + v.totalCalls, 0);
-  const totalUnhealthy = servers.reduce((s, [, v]) => s + v.totalErrors + v.totalDenies, 0);
-  const overallErrorRate = totalCalls > 0 ? totalUnhealthy / totalCalls : 0;
+  const overallErrorRate = mcpErrorRate({
+    totalDenies: servers.reduce((s, [, v]) => s + v.totalDenies, 0),
+    totalErrors: servers.reduce((s, [, v]) => s + v.totalErrors, 0),
+    totalKnown: servers.reduce((s, [, v]) => s + v.totalKnown, 0),
+  });
 
   // The stored series behind the error-rate column (P13-013). Keyed the same
   // way `scores.subject_id` is, so the panel needs no id-shaping of its own.
@@ -109,8 +115,14 @@ export default async function TeamMcpPage({
         <Stat label="Active servers" value={servers.length.toString()} />
         <Stat
           label="Error / deny rate"
-          value={totalCalls > 0 ? `${(overallErrorRate * 100).toFixed(1)}%` : '—'}
-          accent={overallErrorRate > 0.05 ? 'warn' : undefined}
+          value={
+            overallErrorRate !== null
+              ? `${(overallErrorRate * 100).toFixed(1)}%`
+              : totalCalls > 0
+                ? 'not reported'
+                : '—'
+          }
+          accent={overallErrorRate !== null && overallErrorRate > 0.05 ? 'warn' : undefined}
         />
         {/* P14-004. Two lenses on the same dollars — the tile shows the
             issuing-turn share, and the caption below names the other. */}
@@ -136,8 +148,7 @@ export default async function TeamMcpPage({
       ) : (
         <div className="space-y-4">
           {servers.map(([server, data]) => {
-            const errorRate =
-              data.totalCalls > 0 ? (data.totalErrors + data.totalDenies) / data.totalCalls : 0;
+            const errorRate = mcpErrorRate(data);
             const avgDurationMs =
               data.durationCount > 0 ? Math.round(data.durationSum / data.durationCount) : null;
             return (

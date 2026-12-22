@@ -1,4 +1,11 @@
-import { type $Enums, Prisma } from '@ai-agents-observability/db';
+import {
+  type $Enums,
+  Prisma,
+  skillInvocationsSql,
+  toolCallsSql,
+  toolFailedSql,
+  toolOutcomeKnownSql,
+} from '@ai-agents-observability/db';
 import {
   ERROR_RATE_CRITICAL,
   ERROR_RATE_MIN_CALLS,
@@ -653,6 +660,31 @@ export async function getOrgEffectiveness(since: Date): Promise<EffectivenessDis
   return { friction, scoredSessions, shapeMix };
 }
 
+/**
+ * `outcomes(key, known_calls, failed_calls)`: how many tool calls ended in a known
+ * way, and how many of those failed, for org-visible users.
+ *
+ * `sessions.tool_error_count / tool_call_count` cannot give this: neither counter
+ * says whether the agent reports outcomes at all, so an agent that never does reads
+ * as a perfect 0% error rate. Completed rows are enough here (no need for
+ * `toolCallsSql`), because a call with only a `PreToolUse` has no known outcome.
+ */
+function toolOutcomesCte(key: 'agent_type' | 'user_id', since: Date): Prisma.Sql {
+  return Prisma.sql`outcomes AS (
+      SELECT ${Prisma.raw(`e.${key}`)} AS key,
+             COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('e')}) AS known_calls,
+             COUNT(*) FILTER (WHERE ${toolFailedSql('e')})       AS failed_calls
+      FROM interactive_events e
+      JOIN users eu ON eu.id = e.user_id AND eu.deactivated_at IS NULL
+      LEFT JOIN visibility_policies evp ON evp.user_id = eu.id
+      WHERE e.ts >= ${since}
+        AND e.event_type = 'PostToolUse'
+        AND e.tool_name IS NOT NULL
+        AND COALESCE(evp.share_metadata_with_org, true) = true
+      GROUP BY 1
+    )`;
+}
+
 export type AgentComparisonRow = {
   agentType: string;
   /** Null whenever `totalCostUsd` is — see the note on that field. */
@@ -683,7 +715,8 @@ export type AgentComparisonRow = {
  * Side-by-side comparison of the agent products in use (`agent_type`: Claude Code,
  * opencode, Codex, …) on cost efficiency and outcome quality. Same
  * `share_metadata_with_org` visibility filter as the other org aggregates. Median
- * friction / tool-error-rate are null when there's no scored / no tool-call data.
+ * friction / tool-error-rate are null when there's no scored session / no tool call
+ * whose outcome the agent reported.
  */
 export async function getAgentTypeComparison(since: Date): Promise<AgentComparisonRow[]> {
   const rows = await getPrisma().$queryRaw<
@@ -694,23 +727,25 @@ export async function getAgentTypeComparison(since: Date): Promise<AgentComparis
       output_tokens: bigint;
       prompts: bigint;
       sessions: bigint;
-      tool_calls: bigint;
-      tool_errors: bigint;
+      known_calls: bigint | null;
+      tool_errors: bigint | null;
       total_cost: number | null;
     }[]
   >(Prisma.sql`
+    WITH ${toolOutcomesCte('agent_type', since)}
     SELECT s.agent_type,
            COUNT(*)                                                       AS sessions,
            COALESCE(SUM(s.total_cost_usd), 0)                             AS total_cost,
            PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY s.friction_score)  AS median_friction,
-           COALESCE(SUM(s.tool_call_count), 0)                            AS tool_calls,
-           COALESCE(SUM(s.tool_error_count), 0)                           AS tool_errors,
+           MAX(o.known_calls)                                             AS known_calls,
+           MAX(o.failed_calls)                                            AS tool_errors,
            COALESCE(SUM(s.user_message_count), 0)                         AS prompts,
            COALESCE(SUM(s.total_input_tokens), 0)                         AS input_tokens,
            COALESCE(SUM(s.total_output_tokens), 0)                        AS output_tokens
     FROM interactive_sessions s
     JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
+    LEFT JOIN outcomes o ON o.key = s.agent_type::text
     WHERE s.started_at >= ${since}
       AND COALESCE(vp.share_metadata_with_org, true) = true
     GROUP BY s.agent_type
@@ -719,7 +754,7 @@ export async function getAgentTypeComparison(since: Date): Promise<AgentComparis
 
   return rows.map((r) => {
     const sessions = Number(r.sessions);
-    const calls = Number(r.tool_calls);
+    const known = Number(r.known_calls ?? 0);
     const totalCost = Number(r.total_cost ?? 0);
     const totalTokens = Number(r.input_tokens) + Number(r.output_tokens);
     // P14-015. Cost is computed from token counts, so an agent that reported no
@@ -735,7 +770,7 @@ export async function getAgentTypeComparison(since: Date): Promise<AgentComparis
       medianFriction: r.median_friction != null ? Number(r.median_friction) : null,
       prompts: Number(r.prompts),
       sessions,
-      toolErrorRate: calls > 0 ? Number(r.tool_errors) / calls : null,
+      toolErrorRate: known > 0 ? Number(r.tool_errors ?? 0) / known : null,
       totalCostUsd: measured ? totalCost : null,
       totalTokens,
     };
@@ -1018,11 +1053,9 @@ export async function getToolStats(since: Date, limit = 20): Promise<ToolStatRow
       -- lets the UI say "not attributed" instead of "$0.00".
       SUM(attributed_cost_usd)::text                    AS attributed_cost_usd,
       SUM(downstream_cost_usd)::text                    AS downstream_cost_usd
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
-      AND tool_name IS NOT NULL
       -- Sub-agent spawns (PostToolUse rows carrying subagent_type) are counted
       -- by getOrgSubagentStats, not here. No adapter has ever emitted a
       -- 'agent' tool_category (only 'mcp'/'builtin'), so filtering on it did
@@ -1030,6 +1063,7 @@ export async function getToolStats(since: Date, limit = 20): Promise<ToolStatRow
       -- dropped every row with no category at all. subagent_type IS NULL is
       -- NULL-safe and keeps NULL-category rows in the result.
       AND subagent_type IS NULL
+    `)} c
     GROUP BY agent_type, tool_name, tool_category
     ORDER BY call_count DESC
     LIMIT ${limit}
@@ -1062,12 +1096,11 @@ export async function getOrgUniqueToolCount(since: Date): Promise<number> {
   const uuids = Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`));
   const [row] = await getPrisma().$queryRaw<[{ unique_tools: bigint }]>(Prisma.sql`
     SELECT COUNT(DISTINCT (agent_type, tool_name)) AS unique_tools
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
-      AND tool_name IS NOT NULL
       AND subagent_type IS NULL
+    `)} c
   `);
   return Number(row?.unique_tools ?? 0);
 }
@@ -1103,16 +1136,15 @@ export async function getToolCategoryBreakdown(since: Date): Promise<CategorySta
       COALESCE(tool_category, 'other')                  AS category,
       COUNT(*)                                          AS call_count,
       COUNT(*) FILTER (WHERE tool_was_denied = true)    AS deny_count
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
       -- Same population as getToolStats / getOrgUniqueToolCount, so the
       -- headline totals reconcile with the tool table.
-      AND tool_name IS NOT NULL
       -- See getToolStats above: subagent_type IS NULL excludes sub-agent
       -- spawns without dropping NULL-category rows.
       AND subagent_type IS NULL
+    `)} c
     GROUP BY COALESCE(tool_category, 'other')
     ORDER BY call_count DESC
   `);
@@ -1144,11 +1176,11 @@ export async function getMcpServerUsage(since: Date): Promise<McpServerRow[]> {
       mcp_tool,
       COUNT(*)                AS call_count,
       COUNT(DISTINCT user_id) AS distinct_users
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
       AND mcp_server IS NOT NULL
+    `)} c
     GROUP BY mcp_server, mcp_tool
     ORDER BY call_count DESC
     LIMIT 30
@@ -1176,6 +1208,8 @@ export type McpServerDetailRow = {
   distinctUsers: number;
   downstreamCostUsd: number | null;
   errorCount: number;
+  /** Calls whose outcome the agent reported: the denominator of an error rate. */
+  knownCount: number;
   mcpServer: string;
   mcpTool: string | null;
   p95DurationMs: number | null;
@@ -1198,6 +1232,7 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
       distinct_users: bigint;
       downstream_cost_usd: string | null;
       error_count: bigint;
+      known_count: bigint;
       mcp_server: string;
       mcp_tool: string | null;
       p95_duration_ms: number | null;
@@ -1210,9 +1245,8 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
         mcp_tool,
         COUNT(*)                                                                       AS call_count,
         COUNT(*) FILTER (WHERE tool_was_denied = true)                                AS deny_count,
-        COUNT(*) FILTER (WHERE tool_exit_status IS NOT NULL
-                           AND tool_exit_status != 0
-                           AND tool_was_denied IS DISTINCT FROM true)                 AS error_count,
+        COUNT(*) FILTER (WHERE ${toolFailedSql('c')})                                 AS error_count,
+        COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('c')})                           AS known_count,
         AVG(tool_duration_ms)                                                         AS avg_duration_ms,
         PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tool_duration_ms)               AS p95_duration_ms,
         COUNT(DISTINCT user_id)                                                       AS distinct_users,
@@ -1221,11 +1255,11 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
         -- is none. Never summed with each other.
         SUM(attributed_cost_usd)::text                                               AS attributed_cost_usd,
         SUM(downstream_cost_usd)::text                                               AS downstream_cost_usd
-      FROM interactive_events
-      WHERE user_id IN (${uuids})
+      FROM ${toolCallsSql(Prisma.sql`
+        user_id IN (${uuids})
         AND ts >= ${since}
-        AND event_type = 'PostToolUse'
         AND mcp_server IS NOT NULL
+      `)} c
       GROUP BY mcp_server, mcp_tool
     ),
     server_users AS (
@@ -1234,11 +1268,11 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
       -- to be an upper bound on, and an unfiltered scan here can make the server
       -- total exceed the sum of its own tools' users.
       SELECT mcp_server, COUNT(DISTINCT user_id) AS distinct_users
-      FROM interactive_events
-      WHERE user_id IN (${uuids})
+      FROM ${toolCallsSql(Prisma.sql`
+        user_id IN (${uuids})
         AND ts >= ${since}
-        AND event_type = 'PostToolUse'
         AND mcp_server IS NOT NULL
+      `)} c
       GROUP BY mcp_server
     )
     SELECT
@@ -1247,6 +1281,7 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
       t.call_count,
       t.deny_count,
       t.error_count,
+      t.known_count,
       t.avg_duration_ms,
       t.p95_duration_ms,
       t.distinct_users,
@@ -1266,6 +1301,7 @@ export async function getMcpServerDetails(since: Date): Promise<McpServerDetailR
     distinctUsers: Number(r.distinct_users),
     downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
     errorCount: Number(r.error_count),
+    knownCount: Number(r.known_count),
     mcpServer: r.mcp_server,
     mcpTool: r.mcp_tool,
     p95DurationMs: r.p95_duration_ms !== null ? Math.round(Number(r.p95_duration_ms)) : null,
@@ -1302,10 +1338,10 @@ export async function getSkillUsage(since: Date): Promise<SkillRow[]> {
         -- the attribution follows exactly the rows this CTE counts.
         SUM(attributed_cost_usd)                                        AS attributed_cost_usd,
         SUM(downstream_cost_usd)                                        AS downstream_cost_usd
-      FROM interactive_events
-      WHERE user_id IN (${uuids})
+      FROM ${skillInvocationsSql(Prisma.sql`
+        user_id IN (${uuids})
         AND ts >= ${since}
-        AND (skill_name IS NOT NULL OR slash_command IS NOT NULL)
+      `)} c
       GROUP BY
         COALESCE(skill_name, slash_command),
         CASE WHEN skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END,
@@ -1369,12 +1405,9 @@ export async function getTeamSkillMatrix(since: Date): Promise<TeamSkillRow[]> {
       t.name                                                                            AS team_name,
       COUNT(*)::bigint                                                                  AS call_count,
       COUNT(DISTINCT e.user_id)::bigint                                                 AS distinct_users
-    FROM interactive_events e
+    FROM ${skillInvocationsSql(Prisma.sql`user_id IN (${uuids}) AND ts >= ${since}`)} e
     JOIN team_members tm ON e.user_id = tm.user_id AND tm.left_at IS NULL
     JOIN teams t ON tm.team_id = t.id
-    WHERE e.user_id IN (${uuids})
-      AND e.ts >= ${since}
-      AND (e.skill_name IS NOT NULL OR e.slash_command IS NOT NULL)
     GROUP BY
       COALESCE(e.skill_name, e.slash_command),
       CASE WHEN e.skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END,
@@ -1469,10 +1502,10 @@ export async function getOrgSkillSequences(since: Date): Promise<OrgSkillSequenc
         LEAD(COALESCE(skill_name, slash_command)) OVER (
           PARTITION BY session_id ORDER BY ts
         ) AS next_name
-      FROM interactive_events
-      WHERE user_id IN (${uuids})
+      FROM ${skillInvocationsSql(Prisma.sql`
+        user_id IN (${uuids})
         AND ts >= ${since}
-        AND (skill_name IS NOT NULL OR slash_command IS NOT NULL)
+      `)} c
     )
     SELECT
       name             AS from_skill,
@@ -1561,11 +1594,12 @@ export async function getDailyToolVolume(since: Date): Promise<DailyToolVolumeRo
       COUNT(*)                                          AS call_count,
       COUNT(*) FILTER (WHERE tool_was_denied = true)    AS deny_count,
       COUNT(DISTINCT user_id)                           AS distinct_users
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
-      AND tool_name IS NOT NULL
+      -- Same population as getToolStats, so the chart adds up to the table.
+      AND subagent_type IS NULL
+    `)} c
     GROUP BY date_trunc('day', ts)
     ORDER BY day ASC
   `);
@@ -1777,6 +1811,8 @@ export type SessionSearchPage = {
 };
 
 const PAGE_SIZE = 50;
+/** Session ids per statement when a tool filter resolves to a long id list. */
+const TOOL_ID_CHUNK = 10_000;
 
 export async function searchSessions(
   filters: SessionSearchFilters,
@@ -1838,45 +1874,55 @@ export async function searchSessions(
     ...(filters.frictionBand ? { frictionScore: frictionBandWhere(filters.frictionBand) } : {}),
   };
 
-  // Tool filter requires a sub-query on events table (not in Prisma where)
-  let filteredSessionIds: string[] | undefined;
+  // The tool filter lives on `events`, which Prisma cannot reach, so it resolves to
+  // session ids first: newest first, and every match. A cap here silently made
+  // `total` wrong and could drop recent sessions.
+  let idChunks: (string[] | undefined)[] = [undefined];
   if (filters.toolName) {
-    const rows = await prisma.$queryRaw<{ session_id: string }[]>(Prisma.sql`
-      SELECT DISTINCT e.session_id::text
-      -- run-kind-exempt: the INNER JOIN to the guarded sessions scan already drops
-      -- every event belonging to a non-interactive session; the projection is a
-      -- session_id list, so filtering events again would change nothing.
-      FROM interactive_events e
-      JOIN interactive_sessions s ON s.session_id = e.session_id
-      WHERE e.tool_name = ${filters.toolName}
-        AND e.ts >= ${since}
-        AND s.user_id = ANY(${finalUserIds}::uuid[])
-      LIMIT 5000
+    const matches = await prisma.$queryRaw<{ session_id: string }[]>(Prisma.sql`
+      SELECT s.session_id::text AS session_id
+      FROM interactive_sessions s
+      WHERE s.user_id = ANY(${finalUserIds}::uuid[])
+        AND s.started_at >= ${since}
+        ${filters.dateTo ? Prisma.sql`AND s.started_at <= ${filters.dateTo}` : Prisma.empty}
+        AND s.session_id IN (
+          SELECT e.session_id FROM interactive_events e
+          WHERE e.tool_name = ${filters.toolName} AND e.ts >= ${since}
+        )
+      ORDER BY s.started_at DESC, s.session_id
     `);
-    filteredSessionIds = rows.map((r) => r.session_id);
-    if (filteredSessionIds.length === 0) {
-      return { page, pageSize: PAGE_SIZE, results: [], total: 0 };
-    }
-    if (where.sessionId) {
-      // already constrained
-    } else {
-      (where as Record<string, unknown>).sessionId = { in: filteredSessionIds };
-    }
+    // Postgres caps the parameters of one statement, so a long list goes in pieces.
+    // The pieces are in date order, so reading them in turn keeps the list sorted.
+    const ids = matches.map((r) => r.session_id);
+    idChunks = Array.from({ length: Math.ceil(ids.length / TOOL_ID_CHUNK) }, (_, i) =>
+      ids.slice(i * TOOL_ID_CHUNK, (i + 1) * TOOL_ID_CHUNK),
+    );
   }
 
-  const [total, rows] = await Promise.all([
-    prisma.session.count({ where }),
+  const chunkWheres = idChunks.map((ids) => (ids ? { ...where, sessionId: { in: ids } } : where));
+  const counts = await Promise.all(chunkWheres.map((w) => prisma.session.count({ where: w })));
+  const total = counts.reduce((sum, n) => sum + n, 0);
+
+  const findPage = (w: Prisma.SessionWhereInput, skip: number, take: number) =>
     prisma.session.findMany({
       include: {
         repo: { select: { githubName: true, githubOwner: true } },
         user: { select: { displayName: true, githubLogin: true } },
       },
       orderBy: { startedAt: 'desc' },
-      skip: (page - 1) * PAGE_SIZE,
-      take: PAGE_SIZE,
-      where,
-    }),
-  ]);
+      skip,
+      take,
+      where: w,
+    });
+  const rows: Awaited<ReturnType<typeof findPage>> = [];
+  let skip = (page - 1) * PAGE_SIZE;
+  for (const [i, w] of chunkWheres.entries()) {
+    const count = counts[i] ?? 0;
+    if (skip < count && rows.length < PAGE_SIZE) {
+      rows.push(...(await findPage(w, skip, PAGE_SIZE - rows.length)));
+    }
+    skip = Math.max(0, skip - count);
+  }
 
   return {
     page,
@@ -2058,41 +2104,6 @@ export async function getSessionFrequencyDistribution(
   return FREQUENCY_BUCKET_ORDER.map((b) => ({ bucket: b, userCount: map.get(b) ?? 0 }));
 }
 
-export type CostPerDeveloperRow = {
-  githubLogin: string;
-  sessionCount: number;
-  totalCostUsd: number;
-};
-
-/**
- * Admin-only: per-developer cost breakdown, ordered by cost desc. Backed by
- * `daily_cost_by_user` (see the note above `getCostByTeam`); unlike the
- * org-scoped rollups this view is intentionally NOT visibility-filtered —
- * admins see every developer regardless of `share_metadata_with_org`.
- */
-export async function getCostPerDeveloper(since: Date, limit = 20): Promise<CostPerDeveloperRow[]> {
-  const rows = await getPrisma().$queryRaw<
-    { github_login: string; session_count: bigint; total_cost_usd: number }[]
-  >(Prisma.sql`
-    SELECT
-      u.github_login,
-      COALESCE(SUM(d.session_count), 0)     AS session_count,
-      COALESCE(SUM(d.total_cost_usd), 0)    AS total_cost_usd
-    FROM users u
-    JOIN daily_cost_by_user d ON d.user_id = u.id AND d.day >= date_trunc('day', ${since}::timestamptz)
-    WHERE u.deactivated_at IS NULL
-    GROUP BY u.id, u.github_login
-    ORDER BY total_cost_usd DESC
-    LIMIT ${limit}
-  `);
-
-  return rows.map((r) => ({
-    githubLogin: r.github_login,
-    sessionCount: Number(r.session_count),
-    totalCostUsd: Number(r.total_cost_usd),
-  }));
-}
-
 // ── PR delivery analytics (category 4) ───────────────────────────────────────
 
 export type OrgPRDeliveryStats = {
@@ -2241,7 +2252,8 @@ export type TeamBenchmarkRow = {
   sessionsPerUserPerWeek: number;
   teamName: string;
   teamSlug: string;
-  toolSuccessRate: number;
+  /** Null when no call in the window had a known outcome: not reported, not 100%. */
+  toolSuccessRate: number | null;
   userCount: number;
 };
 
@@ -2249,7 +2261,8 @@ export type OrgBenchmarkMedians = {
   avgCostPerSession: number;
   frictionP50: number | null;
   sessionsPerUserPerWeek: number;
-  toolSuccessRate: number;
+  /** Null when no call in the window had a known outcome: not reported, not 100%. */
+  toolSuccessRate: number | null;
 };
 
 export type TeamBenchmarksResult = {
@@ -2257,11 +2270,15 @@ export type TeamBenchmarksResult = {
   teams: TeamBenchmarkRow[];
 };
 
-function arrayMedian(sorted: number[]): number | null {
+/** Median of an ascending-sorted list. Exported for its test. */
+export function arrayMedian(sorted: number[]): number | null {
   if (sorted.length === 0) {
     return null;
   }
-  return sorted[Math.floor(sorted.length / 2)] ?? null;
+  const mid = Math.floor(sorted.length / 2);
+  const upper = sorted[mid] as number;
+  // An even count has no middle value: the median is the mean of the two around it.
+  return sorted.length % 2 === 1 ? upper : ((sorted[mid - 1] as number) + upper) / 2;
 }
 
 export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBenchmarksResult> {
@@ -2272,11 +2289,21 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       session_count: bigint;
       team_name: string;
       team_slug: string;
-      total_tool_calls: bigint;
+      known_tool_calls: bigint;
       total_tool_errors: bigint;
       user_count: bigint;
     }[]
   >(Prisma.sql`
+    WITH ${toolOutcomesCte('user_id', since)},
+    team_outcomes AS (
+      SELECT tm.team_id,
+             SUM(o.known_calls)  AS known_calls,
+             SUM(o.failed_calls) AS failed_calls
+      FROM team_members tm
+      JOIN outcomes o ON o.key = tm.user_id
+      WHERE tm.left_at IS NULL
+      GROUP BY tm.team_id
+    )
     SELECT
       t.name                                                               AS team_name,
       t.github_slug                                                        AS team_slug,
@@ -2285,13 +2312,14 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       COALESCE(AVG(s.total_cost_usd), 0)                                   AS avg_cost_per_session,
       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY s.friction_score)
         FILTER (WHERE s.friction_score IS NOT NULL)                        AS friction_p50,
-      COALESCE(SUM(s.tool_call_count), 0)                                  AS total_tool_calls,
-      COALESCE(SUM(s.tool_error_count), 0)                                 AS total_tool_errors
+      COALESCE(MAX(tmo.known_calls), 0)                                    AS known_tool_calls,
+      COALESCE(MAX(tmo.failed_calls), 0)                                   AS total_tool_errors
     FROM teams t
     JOIN team_members tm ON tm.team_id = t.id AND tm.left_at IS NULL
     JOIN users u ON u.id = tm.user_id AND u.deactivated_at IS NULL
     LEFT JOIN visibility_policies vp ON vp.user_id = u.id
     JOIN interactive_sessions s ON s.user_id = u.id AND s.started_at >= ${since}
+    LEFT JOIN team_outcomes tmo ON tmo.team_id = t.id
     WHERE COALESCE(vp.share_metadata_with_org, true) = true
     GROUP BY t.id, t.name, t.github_slug
     HAVING COUNT(s.session_id) >= 5
@@ -2301,7 +2329,7 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
   const teams: TeamBenchmarkRow[] = rows.map((r) => {
     const sessions = Number(r.session_count);
     const users = Number(r.user_count);
-    const calls = Number(r.total_tool_calls);
+    const known = Number(r.known_tool_calls);
     const errors = Number(r.total_tool_errors);
     return {
       avgCostPerSession: Number(r.avg_cost_per_session),
@@ -2310,7 +2338,7 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       sessionsPerUserPerWeek: users > 0 && weeks > 0 ? sessions / users / weeks : 0,
       teamName: r.team_name,
       teamSlug: r.team_slug,
-      toolSuccessRate: calls > 0 ? 1 - errors / calls : 1,
+      toolSuccessRate: known > 0 ? 1 - errors / known : null,
       userCount: users,
     };
   });
@@ -2321,7 +2349,10 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       (a, b) => (a as number) - (b as number),
     ) as number[],
     spw: [...teams.map((t) => t.sessionsPerUserPerWeek)].sort((a, b) => a - b),
-    success: [...teams.map((t) => t.toolSuccessRate)].sort((a, b) => a - b),
+    success: teams
+      .map((t) => t.toolSuccessRate)
+      .filter((v): v is number => v !== null)
+      .sort((a, b) => a - b),
   };
 
   return {
@@ -2329,7 +2360,7 @@ export async function getTeamBenchmarks(since: Date, weeks = 4): Promise<TeamBen
       avgCostPerSession: arrayMedian(sorted.cost) ?? 0,
       frictionP50: arrayMedian(sorted.friction),
       sessionsPerUserPerWeek: arrayMedian(sorted.spw) ?? 0,
-      toolSuccessRate: arrayMedian(sorted.success) ?? 1,
+      toolSuccessRate: arrayMedian(sorted.success),
     },
     teams,
   };
@@ -2473,7 +2504,8 @@ export type DailySkillVolumeRow = {
 
 export type SkillTopUserRow = {
   displayName: string | null;
-  githubLogin: string;
+  /** Null for a password-login user: show `displayName` instead. */
+  githubLogin: string | null;
   invocationCount: number;
   sessionCount: number;
 };
@@ -2497,10 +2529,10 @@ export async function getDailySkillVolume(since: Date): Promise<DailySkillVolume
       date_trunc('day', ts)          AS day,
       COUNT(*)::bigint               AS invocation_count,
       COUNT(DISTINCT user_id)::bigint AS distinct_users
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${skillInvocationsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND (skill_name IS NOT NULL OR slash_command IS NOT NULL)
+    `)} c
     GROUP BY date_trunc('day', ts)
     ORDER BY day ASC
   `);
@@ -2528,11 +2560,12 @@ export async function getOrgSkillDailyTrend(
       date_trunc('day', ts)          AS day,
       COUNT(*)::bigint               AS invocation_count,
       COUNT(DISTINCT user_id)::bigint AS distinct_users
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${skillInvocationsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
       AND COALESCE(skill_name, slash_command) = ${name}
       AND CASE WHEN skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END = ${kind}
+    `)} c
     GROUP BY date_trunc('day', ts)
     ORDER BY day ASC
   `);
@@ -2556,7 +2589,7 @@ export async function getOrgSkillTopUsers(
   const rows = await getPrisma().$queryRaw<
     {
       display_name: string | null;
-      github_login: string;
+      github_login: string | null;
       invocation_count: bigint;
       session_count: bigint;
     }[]
@@ -2566,13 +2599,13 @@ export async function getOrgSkillTopUsers(
       u.display_name,
       COUNT(*)::bigint                     AS invocation_count,
       COUNT(DISTINCT e.session_id)::bigint AS session_count
-    FROM interactive_events e
+    FROM ${skillInvocationsSql(Prisma.sql`
+      user_id IN (${uuids})
+      AND ts >= ${since}
+      AND COALESCE(skill_name, slash_command) = ${name}
+      AND CASE WHEN skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END = ${kind}
+    `)} e
     JOIN users u ON e.user_id = u.id
-    WHERE e.user_id IN (${uuids})
-      AND e.ts >= ${since}
-      AND COALESCE(e.skill_name, e.slash_command) = ${name}
-      AND CASE WHEN e.skill_name IS NOT NULL THEN 'skill' ELSE 'slash' END = ${kind}
-      AND u.github_login IS NOT NULL
     GROUP BY u.id, u.github_login, u.display_name
     ORDER BY invocation_count DESC
     LIMIT 20
@@ -2750,16 +2783,16 @@ export async function getOrgSubagentStats(since: Date): Promise<SubagentStatRow[
       -- redistribution of the issuing turn's real cost. Not additive.
       SUM(attributed_cost_usd)::text  AS attributed_cost_usd,
       SUM(downstream_cost_usd)::text  AS downstream_cost_usd
-    FROM interactive_events
-    WHERE user_id IN (${uuids})
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id IN (${uuids})
       AND ts >= ${since}
-      AND event_type = 'PostToolUse'
       -- No adapter has ever emitted a 'agent' tool_category (only
       -- 'mcp'/'builtin' — see apps/hook/src/lib/payload.ts and friends).
       -- A sub-agent spawn is identified by carrying a subagent_type instead,
       -- same as getSubagentUsage (insights-queries.ts) and the per-session
       -- breakdown in sessions-queries.ts.
       AND subagent_type IS NOT NULL
+    `)} c
     GROUP BY subagent_type
     ORDER BY spawn_count DESC
   `);

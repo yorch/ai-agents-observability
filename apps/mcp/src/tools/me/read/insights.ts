@@ -75,6 +75,7 @@ async function viewPanel(view: InsightView, userId: string, since: Date): Promis
           { key: 'category', label: 'Category', unit: 'text' },
           { key: 'calls', label: 'Calls', unit: 'count' },
           { key: 'errors', label: 'Errors', unit: 'count' },
+          { key: 'known_outcomes', label: 'Calls with a reported outcome', unit: 'count' },
           { key: 'denied', label: 'Denied', unit: 'count' },
           { key: 'avg_duration', label: 'Average duration', unit: 'ms' },
           { key: 'p95_duration', label: 'P95 duration', unit: 'ms' },
@@ -86,6 +87,7 @@ async function viewPanel(view: InsightView, userId: string, since: Date): Promis
           textOrNull(r.toolCategory),
           r.callCount,
           r.errorCount,
+          r.knownCount,
           r.deniedCount,
           finiteOrNull(r.avgDurationMs),
           finiteOrNull(r.p95DurationMs),
@@ -103,6 +105,7 @@ async function viewPanel(view: InsightView, userId: string, since: Date): Promis
           { key: 'tool', label: 'Tool', unit: 'text' },
           { key: 'calls', label: 'Calls', unit: 'count' },
           { key: 'errors', label: 'Errors', unit: 'count' },
+          { key: 'known_outcomes', label: 'Calls with a reported outcome', unit: 'count' },
           { key: 'avg_duration', label: 'Average duration', unit: 'ms' },
         ],
         rows.map((r) => [
@@ -110,6 +113,7 @@ async function viewPanel(view: InsightView, userId: string, since: Date): Promis
           textOrNull(r.mcpTool),
           r.callCount,
           r.errorCount,
+          r.knownCount,
           finiteOrNull(r.avgDurationMs),
         ]),
       );

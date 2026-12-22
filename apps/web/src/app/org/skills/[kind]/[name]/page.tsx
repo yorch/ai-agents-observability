@@ -198,8 +198,10 @@ export default async function OrgSkillDetailPage({
             {topUsers.map((u, i) => (
               <Row key={u.githubLogin ?? i}>
                 <Cell>
-                  <p className="text-text">{u.displayName ?? u.githubLogin}</p>
-                  {u.displayName && <p className="text-xs text-text-3">@{u.githubLogin}</p>}
+                  <p className="text-text">{u.displayName ?? u.githubLogin ?? 'Unnamed user'}</p>
+                  {u.displayName && u.githubLogin && (
+                    <p className="text-xs text-text-3">@{u.githubLogin}</p>
+                  )}
                 </Cell>
                 <Cell num className="text-text-2">
                   {u.invocationCount.toLocaleString()}

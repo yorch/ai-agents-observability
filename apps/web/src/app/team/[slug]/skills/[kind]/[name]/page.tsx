@@ -154,13 +154,20 @@ export default async function TeamSkillDetailPage({
             {topUsers.map((u, i) => (
               <Row key={u.githubLogin ?? i}>
                 <Cell>
-                  <Link
-                    href={`/team/${slug}/member/${u.githubLogin}`}
-                    className="text-text hover:text-text"
-                  >
-                    {u.displayName ?? u.githubLogin}
-                  </Link>
-                  {u.displayName && <p className="text-xs text-text-3">@{u.githubLogin}</p>}
+                  {u.githubLogin ? (
+                    <Link
+                      href={`/team/${slug}/member/${u.githubLogin}`}
+                      className="text-text hover:text-text"
+                    >
+                      {u.displayName ?? u.githubLogin}
+                    </Link>
+                  ) : (
+                    // The member page is addressed by GitHub login, so there is no link.
+                    <p className="text-text">{u.displayName ?? 'Unnamed user'}</p>
+                  )}
+                  {u.displayName && u.githubLogin && (
+                    <p className="text-xs text-text-3">@{u.githubLogin}</p>
+                  )}
                 </Cell>
                 <Cell num className="text-text-2">
                   {u.invocationCount.toLocaleString()}

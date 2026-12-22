@@ -53,4 +53,14 @@ describe('computeConcurrency', () => {
       sessionCount: 2,
     });
   });
+
+  test('stops at the end of a window that is already over', () => {
+    const points = computeConcurrency(
+      [{ endedAt: at(11), startedAt: at(9) }],
+      new Date('2026-08-27T00:00:00.000Z'),
+      new Date('2026-08-29T00:00:00.000Z'),
+    );
+    expect(points).toHaveLength(2);
+    expect(points[1]).toMatchObject({ peakConcurrent: 1, sessionCount: 1 });
+  });
 });

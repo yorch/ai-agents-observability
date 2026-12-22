@@ -1,4 +1,10 @@
-import { Prisma } from '@ai-agents-observability/db';
+import {
+  Prisma,
+  skillInvocationsSql,
+  toolCallsSql,
+  toolFailedSql,
+  toolOutcomeKnownSql,
+} from '@ai-agents-observability/db';
 import { getPrisma } from './db';
 
 export type SessionSummaryRow = {
@@ -126,6 +132,8 @@ export type McpUsageRow = {
   avgDurationMs: number | null;
   callCount: number;
   errorCount: number;
+  /** Calls whose outcome the agent reported: the denominator of an error rate. */
+  knownCount: number;
   mcpServer: string;
   mcpTool: string | null;
 };
@@ -194,6 +202,8 @@ export type ToolPerfRow = {
   deniedCount: number;
   downstreamCostUsd: number | null;
   errorCount: number;
+  /** Calls whose outcome the agent reported: the denominator of an error rate. */
+  knownCount: number;
   p95DurationMs: number | null;
   toolCategory: string | null;
   toolName: string;
@@ -221,6 +231,7 @@ type McpRawRow = {
   avg_duration_ms: string | null;
   call_count: bigint;
   error_count: bigint;
+  known_count: bigint;
   mcp_server: string;
   mcp_tool: string | null;
 };
@@ -266,6 +277,7 @@ type ToolPerfRawRow = {
   denied_count: bigint;
   downstream_cost_usd: string | null;
   error_count: bigint;
+  known_count: bigint;
   p95_duration_ms: string | null;
   tool_category: string | null;
   tool_name: string;
@@ -291,13 +303,14 @@ export async function getMcpUsage(userId: string, since: Date): Promise<McpUsage
       mcp_server,
       mcp_tool,
       COUNT(*)                                                                AS call_count,
-      COUNT(*) FILTER (WHERE tool_exit_status IS NOT NULL
-                         AND tool_exit_status != 0)                          AS error_count,
+      COUNT(*) FILTER (WHERE ${toolFailedSql('c')})                          AS error_count,
+      COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('c')})                    AS known_count,
       AVG(tool_duration_ms)::text                                            AS avg_duration_ms
-    FROM interactive_events
-    WHERE user_id = ${userId}::uuid
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id = ${userId}::uuid
       AND ts       >= ${since}
       AND mcp_server IS NOT NULL
+    `)} c
     GROUP BY mcp_server, mcp_tool
     ORDER BY call_count DESC
     LIMIT 100
@@ -306,6 +319,7 @@ export async function getMcpUsage(userId: string, since: Date): Promise<McpUsage
     avgDurationMs: r.avg_duration_ms != null ? Math.round(Number(r.avg_duration_ms)) : null,
     callCount: Number(r.call_count),
     errorCount: Number(r.error_count),
+    knownCount: Number(r.known_count),
     mcpServer: r.mcp_server,
     mcpTool: r.mcp_tool,
   }));
@@ -322,10 +336,11 @@ export async function getSkillUsage(userId: string, since: Date): Promise<SkillU
         -- attribution follows exactly the rows this CTE counts.
         SUM(attributed_cost_usd) AS attributed_cost_usd,
         SUM(downstream_cost_usd) AS downstream_cost_usd
-      FROM interactive_events
-      WHERE user_id = ${userId}::uuid
+      FROM ${skillInvocationsSql(Prisma.sql`
+        user_id = ${userId}::uuid
         AND ts       >= ${since}
         AND skill_name IS NOT NULL
+      `)} c
       GROUP BY skill_name, skill_path, session_id
     )
     SELECT
@@ -394,10 +409,11 @@ export async function getSkillTrend(userId: string, since: Date): Promise<SkillT
       date_trunc('day', ts)   AS day,
       skill_name,
       COUNT(*)::bigint         AS use_count
-    FROM interactive_events
-    WHERE user_id    = ${userId}::uuid
+    FROM ${skillInvocationsSql(Prisma.sql`
+      user_id    = ${userId}::uuid
       AND ts         >= ${since}
       AND skill_name IS NOT NULL
+    `)} c
     GROUP BY date_trunc('day', ts), skill_name
     ORDER BY day ASC
   `);
@@ -452,10 +468,11 @@ export async function getSkillSequences(userId: string, since: Date): Promise<Sk
         session_id,
         skill_name,
         LEAD(skill_name) OVER (PARTITION BY session_id ORDER BY ts) AS next_skill
-      FROM interactive_events
-      WHERE user_id    = ${userId}::uuid
+      FROM ${skillInvocationsSql(Prisma.sql`
+        user_id    = ${userId}::uuid
         AND ts         >= ${since}
         AND skill_name IS NOT NULL
+      `)} c
     )
     SELECT
       skill_name           AS from_skill,
@@ -478,10 +495,11 @@ export async function getSkillSequences(userId: string, since: Date): Promise<Sk
 export async function getSlashCommands(userId: string, since: Date): Promise<SlashCommandRow[]> {
   const rows = await getPrisma().$queryRaw<SlashCommandRawRow[]>(Prisma.sql`
     SELECT slash_command, COUNT(*) AS use_count
-    FROM interactive_events
-    WHERE user_id = ${userId}::uuid
+    FROM ${skillInvocationsSql(Prisma.sql`
+      user_id = ${userId}::uuid
       AND ts       >= ${since}
       AND slash_command IS NOT NULL
+    `)} c
     GROUP BY slash_command
     ORDER BY use_count DESC
     LIMIT 50
@@ -502,10 +520,11 @@ export async function getSubagentUsage(userId: string, since: Date): Promise<Sub
       -- sub-agent's result caused on the turn that read it.
       SUM(attributed_cost_usd)::text AS attributed_cost_usd,
       SUM(downstream_cost_usd)::text AS downstream_cost_usd
-    FROM interactive_events
-    WHERE user_id = ${userId}::uuid
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id = ${userId}::uuid
       AND ts       >= ${since}
       AND subagent_type IS NOT NULL
+    `)} c
     GROUP BY subagent_type
     ORDER BY use_count DESC
   `);
@@ -523,8 +542,8 @@ export async function getToolPerf(userId: string, since: Date): Promise<ToolPerf
       tool_name,
       tool_category,
       COUNT(*)                                                                AS call_count,
-      COUNT(*) FILTER (WHERE tool_exit_status IS NOT NULL
-                         AND tool_exit_status != 0)                          AS error_count,
+      COUNT(*) FILTER (WHERE ${toolFailedSql('c')})                          AS error_count,
+      COUNT(*) FILTER (WHERE ${toolOutcomeKnownSql('c')})                    AS known_count,
       COUNT(*) FILTER (WHERE tool_was_denied = true)                        AS denied_count,
       AVG(tool_duration_ms)::text                                            AS avg_duration_ms,
       PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tool_duration_ms)::text  AS p95_duration_ms,
@@ -533,11 +552,10 @@ export async function getToolPerf(userId: string, since: Date): Promise<ToolPerf
       -- P14-004. Two readings of the same dollars — never added together.
       SUM(attributed_cost_usd)::text                                        AS attributed_cost_usd,
       SUM(downstream_cost_usd)::text                                        AS downstream_cost_usd
-    FROM interactive_events
-    WHERE user_id = ${userId}::uuid
+    FROM ${toolCallsSql(Prisma.sql`
+      user_id = ${userId}::uuid
       AND ts       >= ${since}
-      AND event_type = 'PostToolUse'
-      AND tool_name  IS NOT NULL
+    `)} c
     GROUP BY tool_name, tool_category
     ORDER BY call_count DESC
     LIMIT 25
@@ -551,6 +569,7 @@ export async function getToolPerf(userId: string, since: Date): Promise<ToolPerf
     deniedCount: Number(r.denied_count),
     downstreamCostUsd: r.downstream_cost_usd != null ? Number(r.downstream_cost_usd) : null,
     errorCount: Number(r.error_count),
+    knownCount: Number(r.known_count),
     p95DurationMs: r.p95_duration_ms != null ? Math.round(Number(r.p95_duration_ms)) : null,
     toolCategory: r.tool_category,
     toolName: r.tool_name,

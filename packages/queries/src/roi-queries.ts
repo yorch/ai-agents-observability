@@ -119,7 +119,9 @@ export async function getCiCostCorrelation(since: Date): Promise<CiCostCorrelati
 
 // Per-ticket session spend for the window — a single definition shared by the
 // ticket, epic, and project rollups so the dashboards can't disagree on what
-// "session spend" means.
+// "session spend" means. Scoped like every other org aggregate: a ticket is usually
+// one person's work, so without the visibility filter a row would show an opted-out
+// developer's session count and spend.
 function sessionSpendByKeySql(since: Date): Prisma.Sql {
   return Prisma.sql`
     SELECT
@@ -127,7 +129,10 @@ function sessionSpendByKeySql(since: Date): Prisma.Sql {
       COUNT(*)                            AS session_count,
       COALESCE(SUM(s.total_cost_usd), 0)  AS session_cost
     FROM interactive_sessions s
+    JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
+    LEFT JOIN visibility_policies vp ON vp.user_id = u.id
     WHERE s.started_at >= ${since} AND s.jira_key IS NOT NULL
+      AND COALESCE(vp.share_metadata_with_org, true) = true
     GROUP BY s.jira_key
   `;
 }
