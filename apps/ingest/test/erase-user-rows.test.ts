@@ -5,7 +5,10 @@ import { eraseUserRows } from '../src/jobs/run-deletions';
 
 const USER = '00000000-0000-4000-8000-000000000001';
 
-function fakeDb(failOn?: string) {
+const ADMINS = [{ id: 'someone-else' }];
+const noop = async () => {};
+
+function fakeDb(failOn?: string, admins: { id: string }[] = ADMINS) {
   const calls: string[] = [];
   const args: Record<string, unknown> = {};
   const step = (name: string) => async (a?: unknown) => {
@@ -17,9 +20,17 @@ function fakeDb(failOn?: string) {
     return { count: 1 };
   };
   const tx = {
-    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+    $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
       calls.push(`raw:${strings.join('?').replace(/\s+/g, ' ').trim()}`);
-      return [];
+      return 0;
+    }),
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('?').replace(/\s+/g, ' ').trim();
+      calls.push(`raw:${sql}`);
+      if (sql.includes("org_role = 'ORG_ADMIN'")) {
+        return admins;
+      }
+      return sql.startsWith('SELECT id FROM users') ? [{ id: USER }] : [];
     }),
     auditLog: { deleteMany: step('auditLog.deleteMany') },
     oAuthConsent: { updateMany: step('consent.revoke') },
@@ -33,23 +44,51 @@ function fakeDb(failOn?: string) {
 }
 
 describe('eraseUserRows (REVIEW-db m7)', () => {
-  it('locks the user, revokes OAuth access, deletes actor audit rows and the user in one transaction', async () => {
+  // What the statements do to real rows is run-deletions.db.test.ts. This pins the order,
+  // which is about concurrent writers and so not visible in an end state.
+  it('locks first, deletes sessions before events, and saves the S3 keys last', async () => {
     const { calls, db, raw } = fakeDb();
-    await eraseUserRows(db, USER);
+    await eraseUserRows(db, USER, async () => {
+      calls.push('beforeCommit');
+    });
     expect(raw.$transaction).toHaveBeenCalledTimes(1);
-    expect(calls).toEqual([
-      'raw:SELECT id FROM users WHERE id = ?::uuid FOR NO KEY UPDATE',
+    const at = (needle: string) => {
+      const i = calls.findIndex((c) => c.includes(needle));
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const order = [
+      "org_role = 'ORG_ADMIN'",
+      'WHERE id = ?::uuid FOR UPDATE',
       'user.deactivate',
       'consent.revoke',
       'token.revoke',
       'auditLog.deleteMany',
+      'DELETE FROM sessions',
+      'DELETE FROM events',
       'user.delete',
-    ]);
+      'beforeCommit',
+    ].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it('refuses to erase the last active org admin, before writing anything', async () => {
+    const { calls, db } = fakeDb(undefined, [{ id: USER }]);
+    await expect(eraseUserRows(db, USER, noop)).rejects.toThrow('last active org admin');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('rolls back when the S3 keys cannot be saved', async () => {
+    const { db } = fakeDb();
+    const failing = async () => {
+      throw new Error('s3 down');
+    };
+    await expect(eraseUserRows(db, USER, failing)).rejects.toThrow('s3 down');
   });
 
   it('delegates the revoke to revokeAllForUser (reason user_deleted, one shared timestamp)', async () => {
     const { args, db } = fakeDb();
-    await eraseUserRows(db, USER);
+    await eraseUserRows(db, USER, noop);
     const deact = args['user.deactivate'] as { data: { deactivatedAt: Date } };
     expect(args['consent.revoke']).toEqual({
       data: { revokedAt: deact.data.deactivatedAt },
@@ -63,6 +102,6 @@ describe('eraseUserRows (REVIEW-db m7)', () => {
 
   it('propagates a failure so the transaction rolls back', async () => {
     const { db } = fakeDb('user.delete');
-    await expect(eraseUserRows(db, USER)).rejects.toThrow('boom user.delete');
+    await expect(eraseUserRows(db, USER, noop)).rejects.toThrow('boom user.delete');
   });
 });

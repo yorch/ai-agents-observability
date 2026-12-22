@@ -252,7 +252,7 @@ CREATE TABLE sessions (
 
   -- Lifecycle
   started_at              TIMESTAMPTZ NOT NULL,
-  ended_at                TIMESTAMPTZ,
+  ended_at                TIMESTAMPTZ,           -- latest Stop/SessionEnd seen
   last_event_at           TIMESTAMPTZ NOT NULL,
   status                  TEXT NOT NULL CHECK (status IN
                             ('ACTIVE','COMPLETED','CRASHED','TIMED_OUT','ABANDONED')),
@@ -756,7 +756,7 @@ Every failure mode of the read — missing, truncated, locked or malformed trans
 | `sweep-scratch` | hourly | Cleans up orphaned transcript chunk scratch files |
 | `sync-teams` | hourly | GitHub team membership sync for all orgs |
 | `sync-jira` | every 6h when `JIRA_BASE_URL` + `JIRA_API_TOKEN` are set | Resolves every `jira_key` on PRs/sessions (plus linked issues) into `jira_issues` rows (summary, type, status, epic, project, story points, created date, and — when `JIRA_VALUE_FIELD` is set — per-issue `business_value`) and snapshots issue links into `jira_issue_links` — the basis for defect attribution on `/org/quality` and the true business-value join on `/org/roi` |
-| `run-deletions` | every 6h | Processes queued GDPR `DeletionRequest` rows |
+| `run-deletions` | every 6h | Processes queued GDPR `DeletionRequest` rows: erases the user's rows, then their S3 objects, then refreshes the aggregates. The last org admin is held until another exists |
 | `sweep-retention` | configurable, default 02:00 UTC | Deletes transcripts (S3 + `transcript_s3_key`) past the global or per-team retention window |
 | `index-transcripts` | configurable, default 03:30 UTC | Populates `transcript_index` for Postgres FTS |
 | `compute-effectiveness` | configurable, default 05:00 UTC | Computes `friction_score` + `shape_label` on sessions |
@@ -768,6 +768,7 @@ Every failure mode of the read — missing, truncated, locked or malformed trans
 | `rescore-trajectory` | operator-triggered only | The trajectory equivalent of `rescore-effectiveness`: re-scores sessions whose rows are behind the current trajectory scorer versions |
 | `compute-subject-scores` | configurable, default 06:00 UTC | Skill and MCP-server effectiveness (P13-004) — invocation volume against downstream friction, tool-error rate, and PR outcome, written as `scores` rows keyed on `SKILL` / `MCP_SERVER` subjects |
 | `judge-sessions` | configurable, **disabled by default** | Opt-in LLM-as-judge over consented transcripts (P13-009). Sampled and batched; gated by two independent guards (the owner's `allow_judge_analysis` consent **and** an own-sessions-only code constant), audit-logged before every read, rationales stored by reference. Enabling it is an operator decision taken in `/admin/jobs`, not a consequence of deploying |
+| `backfill-session-ends` | operator-triggered via `/admin/jobs` | Moves `sessions.ended_at` to the last `Stop`/`SessionEnd` for sessions stored while ingest kept the first one |
 | `backfill-redaction` | operator-triggered via `/admin/jobs` | Backfills `sessions.redaction_flags` for transcripts archived before the column existed, by scanning stored (already-redacted) transcript text for `[REDACTED:<class>]` markers; drains the whole backlog in one run via a keyset walk (memory-bounded per page) |
 | `reprice-events` / `reprice-events-apply` | operator-triggered via `/admin/jobs` | Recomputes historical `events.cost_usd` from the stored token counts against the **current** price tables, then the `sessions` / `pr_rollups` totals and the two cost continuous aggregates that derive from it. Two names, one job: the bare name only reports what would change, `-apply` writes. Repricing is all-or-nothing — a windowed run would leave sessions straddling the boundary summed from a mix of old and new rates |
 

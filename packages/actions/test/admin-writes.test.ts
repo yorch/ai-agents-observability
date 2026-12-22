@@ -497,8 +497,15 @@ describe('requestAccountDeletion', () => {
     expect(h.ctx.db.$transaction).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses the last active org admin and writes nothing', async () => {
+    const h = harness({ admins: [{ id: ACTOR }] });
+    expect(await requestAccountDeletion(h.ctx)).toMatchObject({ code: 'last_admin', ok: false });
+    expect(h.tx.deletionRequest.create).not.toHaveBeenCalled();
+    expect(h.audits).toHaveLength(0);
+  });
+
   it('defaults the reason and refuses a deactivated user', async () => {
-    const h = harness();
+    const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }] });
     await requestAccountDeletion(h.ctx);
     expect(h.tx.deletionRequest.create).toHaveBeenCalledWith({
       data: { reason: 'user_requested', userId: ACTOR },
@@ -509,7 +516,7 @@ describe('requestAccountDeletion', () => {
   });
 
   it('rolls back (propagates) when the in-tx audit fails', async () => {
-    const h = harness();
+    const h = harness({ actor: { orgRole: 'MEMBER' } });
     h.tx.auditLog.create.mockRejectedValueOnce(new Error('db down'));
     await expect(requestAccountDeletion(h.ctx)).rejects.toThrow('db down');
   });

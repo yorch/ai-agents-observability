@@ -1,16 +1,17 @@
 import type { PrismaClient } from '@ai-agents-observability/db';
 import { Prisma } from '@ai-agents-observability/db';
 import type { S3Client } from '@aws-sdk/client-s3';
-import {
-  DeleteObjectCommand,
-  DeleteObjectsCommand,
-  ListObjectsV2Command,
-} from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import type { Logger } from 'pino';
 
 import { purgeJudgeRationales } from '../lib/judge-rationales';
+import { deleteObjects } from '../lib/s3';
 
 export { effectiveRetentionDays } from './retention-policy';
+
+// An upload writes the object first and records its key on the session afterwards, so an
+// object younger than this may simply not be recorded yet.
+const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
 
 /**
  * Enforces configurable transcript retention, honoring per-team overrides.
@@ -113,18 +114,12 @@ export async function runSweepRetention(
     // conversation past the point where the conversation itself was deleted.
     // The score rows survive (the label is still true of a session that exists);
     // only the now-dangling pointer is cleared.
-    const rationalesPurged = await purgeJudgeRationales(
-      db,
-      s3,
-      bucket,
-      purgedSessionIds,
-      { clearRefs: true },
-      logger,
-    );
+    const rationalesPurged = await purgeJudgeRationales(db, s3, bucket, purgedSessionIds, logger);
 
     // Sweep orphaned S3 keys: list objects under transcripts/ and check for
     // sessions that no longer exist
     let orphans = 0;
+    const orphanCutoff = new Date(startedAt.getTime() - ORPHAN_MIN_AGE_MS);
     let continuationToken: string | undefined;
     const knownKeys = new Set(expired.map((s) => s.transcriptS3Key).filter(Boolean));
 
@@ -138,7 +133,10 @@ export async function runSweepRetention(
         }),
       );
 
-      const keys = (list.Contents ?? []).map((o) => o.Key).filter(Boolean) as string[];
+      const keys = (list.Contents ?? [])
+        .filter((o) => !o.LastModified || o.LastModified < orphanCutoff)
+        .map((o) => o.Key)
+        .filter(Boolean) as string[];
 
       // Batch-check which keys have a matching session
       if (keys.length > 0) {
@@ -149,22 +147,8 @@ export async function runSweepRetention(
         const trackedKeys = new Set(rows.map((r) => r.transcriptS3Key));
 
         const orphanKeys = keys.filter((key) => !trackedKeys.has(key) && !knownKeys.has(key));
-        if (orphanKeys.length > 0) {
-          await s3
-            .send(
-              new DeleteObjectsCommand({
-                Bucket: bucket,
-                Delete: { Objects: orphanKeys.map((Key) => ({ Key })) },
-              }),
-            )
-            .then((res) => {
-              orphans += res.Deleted?.length ?? 0;
-              for (const err of res.Errors ?? []) {
-                logger?.warn({ key: err.Key, message: err.Message }, 'Failed to delete orphan');
-              }
-            })
-            .catch((err) => logger?.warn({ err }, 'Failed to batch-delete orphans'));
-        }
+        const failed = await deleteObjects({ bucket, client: s3 }, orphanKeys, logger);
+        orphans += orphanKeys.length - failed.size;
       }
 
       continuationToken = list.NextContinuationToken;

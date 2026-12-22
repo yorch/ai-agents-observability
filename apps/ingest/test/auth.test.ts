@@ -19,6 +19,7 @@ type FakeToken = {
   kind: 'ACCESS' | 'HOOK' | 'REFRESH';
   revokedAt: Date | null;
   tokenHash: string;
+  user: { deactivatedAt: Date | null };
   userId: string;
 };
 
@@ -33,6 +34,7 @@ function makeTokenStore(overrides?: Partial<FakeToken>) {
     kind: 'HOOK',
     revokedAt: null,
     tokenHash,
+    user: { deactivatedAt: null },
     userId: VALID_USER_ID,
     ...overrides,
   };
@@ -99,6 +101,14 @@ describe('authRequired', () => {
   it('returns 401 for a revoked token', async () => {
     const store = makeTokenStore({ revokedAt: new Date(Date.now() - 1000) });
     const app = makeApp(store);
+    const res = await app.request('/v1/ping', {
+      headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('returns 401 for a deactivated user', async () => {
+    const app = makeApp(makeTokenStore({ user: { deactivatedAt: new Date() } }));
     const res = await app.request('/v1/ping', {
       headers: { Authorization: `Bearer ${VALID_TOKEN}` },
     });

@@ -108,8 +108,8 @@ security issue, please report it responsibly:
 - **`TRUSTED_PROXY_COUNT`** env var controls how the rate limiter and audit
   logger resolve client IPs from the `X-Forwarded-For` header. When set to N,
   the Nth-from-right entry is taken (the real client behind N trusted proxies).
-  When unset, `X-Forwarded-For` is ignored entirely and the socket remote
-  address is used. This prevents clients from spoofing the header to bypass
+  When unset (or when the header has fewer entries than N), `X-Forwarded-For` is
+  ignored and the socket remote address is used. This prevents clients from spoofing the header to bypass
   rate limits or poison audit logs.
 - Set this to the number of reverse proxies in front of the service (typically
   1 for a single Traefik/nginx deployment).
