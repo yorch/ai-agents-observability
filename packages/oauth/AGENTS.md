@@ -28,7 +28,7 @@ package owns the state machine and the database rows.
 | `consent.ts` | The pure remembered-consent rule. A stored consent only PRE-TICKS the screen (same client and redirect, within `CONSENT_MAX_AGE_MS` = 90 days of the explicit grant, never for `https` IP literals); the screen is never skipped. |
 | `codes.ts` | Authorization codes: 256-bit, stored hashed, 60 s TTL (`AUTH_CODE_TTL_MS`), redeemed by one atomic `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING`. PKCE S256 check. |
 | `tokens.ts` | Mint and rotate. Access JWT claims (`iss`, `sub`, `aud`, `client_id`, `scope`, `fam`, `kind`, `jti`) with `TOKEN_LIFETIMES.accessTtlSeconds` = 600. Strict refresh rotation in one transaction (every row carries the family's `absoluteExpiresAt`). Also `verifyAccessToken`. |
-| `revocation.ts` | Revoke a token or a whole family (`revokeFamilyRows`). |
+| `revocation.ts` | Revoke a token or a whole family (`revokeFamilyRows`). `revokeFamily` takes the consent row lock first, like every mint, so a refresh in flight cannot leave a live row behind. |
 | `confirmations.ts` | `OAuthConfirmation` rows for previews: consume (single use, bound to user, family, tool, args hash, session), approval flag. TTL 5 min tier 1, 10 min tier 2. |
 | `crypto.ts` | Random tokens, `sha256Hex`, `constantTimeEqual`, `hashCanonicalArgs`. |
 | `gc.ts` | Expired request, code and confirmation cleanup, old token rows, idle clients. Called from `apps/mcp/src/gc.ts`. |
