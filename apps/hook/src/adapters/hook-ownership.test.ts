@@ -121,6 +121,14 @@ describe('stripOwnedEntries — ownership is structural', () => {
       // apply with an absolute bun path, i.e. exactly what the leak wrote
       expect(cfgFor(agent).apply?.(BUN)).toBeTruthy();
       const written = readHooks(join(tmpHome, rel));
+      if (agent === 'codex') {
+        // The leak predates the matcher-group shape: put each kind back in the flat
+        // argv form it was written in, or this would not test the legacy rule.
+        for (const [event, groups] of Object.entries(written)) {
+          const [{ hooks }] = groups as [{ hooks: [{ command: string }] }];
+          written[event] = [{ command: hooks[0].command.split(' '), type: 'command' }];
+        }
+      }
       const kept = Object.values(written).flatMap((entries) => stripOwnedEntries(entries));
       expect(kept).toEqual([]);
       expect(Object.keys(written).length).toBeGreaterThan(5);
@@ -406,9 +414,9 @@ describe('whole-file agents — nothing is written from the Bun runtime', () => 
       '.codex/aiot-notify.sh',
       '.gemini/settings.json',
       '.copilot/hooks/aiot.json',
-      '.pi/agent/extensions/telemetry.ts',
-      '.omp/agent/hooks/telemetry.ts',
-      '.config/opencode/plugin/telemetry.ts',
+      '.pi/agent/extensions/aiot-telemetry.ts',
+      '.omp/agent/hooks/aiot-telemetry.ts',
+      '.config/opencode/plugin/aiot-telemetry.ts',
     ]) {
       expect(existsSync(join(tmpHome, rel))).toBe(false);
     }

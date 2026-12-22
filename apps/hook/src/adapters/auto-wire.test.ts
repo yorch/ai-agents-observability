@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AdapterInstallConfig } from './index';
@@ -300,15 +310,15 @@ describe('pi auto-wire', () => {
     mkdir('.pi/agent/extensions');
     const result = cfg().apply?.(BIN);
     expect(result).toBeTruthy();
-    expect(exists('.pi/agent/extensions/telemetry.ts')).toBe(true);
+    expect(exists('.pi/agent/extensions/aiot-telemetry.ts')).toBe(true);
   });
 
   it('removes the extension file on uninstall', () => {
     mkdir('.pi/agent/extensions');
     cfg().apply?.(BIN);
-    expect(exists('.pi/agent/extensions/telemetry.ts')).toBe(true);
+    expect(exists('.pi/agent/extensions/aiot-telemetry.ts')).toBe(true);
     cfg().remove?.();
-    expect(exists('.pi/agent/extensions/telemetry.ts')).toBe(false);
+    expect(exists('.pi/agent/extensions/aiot-telemetry.ts')).toBe(false);
   });
 });
 
@@ -333,15 +343,15 @@ describe('omp auto-wire', () => {
     mkdir('.omp/agent/hooks');
     const result = cfg().apply?.(BIN);
     expect(result).toBeTruthy();
-    expect(exists('.omp/agent/hooks/telemetry.ts')).toBe(true);
+    expect(exists('.omp/agent/hooks/aiot-telemetry.ts')).toBe(true);
   });
 
   it('removes the hook module on uninstall', () => {
     mkdir('.omp/agent/hooks');
     cfg().apply?.(BIN);
-    expect(exists('.omp/agent/hooks/telemetry.ts')).toBe(true);
+    expect(exists('.omp/agent/hooks/aiot-telemetry.ts')).toBe(true);
     cfg().remove?.();
-    expect(exists('.omp/agent/hooks/telemetry.ts')).toBe(false);
+    expect(exists('.omp/agent/hooks/aiot-telemetry.ts')).toBe(false);
   });
 });
 
@@ -360,15 +370,15 @@ describe('opencode auto-wire', () => {
     mkdir('.config/opencode/plugin');
     const result = cfg().apply?.(BIN);
     expect(result).toBeTruthy();
-    expect(exists('.config/opencode/plugin/telemetry.ts')).toBe(true);
+    expect(exists('.config/opencode/plugin/aiot-telemetry.ts')).toBe(true);
   });
 
   it('removes the plugin file on uninstall', () => {
     mkdir('.config/opencode/plugin');
     cfg().apply?.(BIN);
-    expect(exists('.config/opencode/plugin/telemetry.ts')).toBe(true);
+    expect(exists('.config/opencode/plugin/aiot-telemetry.ts')).toBe(true);
     cfg().remove?.();
-    expect(exists('.config/opencode/plugin/telemetry.ts')).toBe(false);
+    expect(exists('.config/opencode/plugin/aiot-telemetry.ts')).toBe(false);
   });
 });
 
@@ -515,5 +525,234 @@ describe('remove() reports whether it changed anything', () => {
     expect(cfgFor('gemini-cli').remove?.()).toBe('unchanged');
 
     expect(readJson('.gemini/settings.json')).toEqual({ hooks: { SessionStart: [userHook] } });
+  });
+});
+
+// ── Codex notify path: config.toml edits ──────────────────────────────────────
+
+describe('codex notify wiring in config.toml', () => {
+  const cfg = () => cfgFor('codex');
+  const wrapper = () => join(tmpHome, '.codex/aiot-notify.sh');
+  const toml = () => readFileSync(join(tmpHome, '.codex/config.toml'), 'utf8');
+  const parsed = () => Bun.TOML.parse(toml()) as Record<string, unknown>;
+
+  function captureStderr<T>(run: () => T): { err: string; value: T } {
+    const orig = process.stderr.write;
+    let err = '';
+    process.stderr.write = ((chunk: string) => {
+      err += chunk;
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      const value = run();
+      return { err, value };
+    } finally {
+      process.stderr.write = orig;
+    }
+  }
+
+  it('writes a TOP-LEVEL notify above existing tables and keeps the rest byte-identical', () => {
+    const before = 'model = "gpt-5.2"\n\n[projects."/w/app"]\ntrust_level = "trusted"\n';
+    writeFile('.codex/config.toml', before);
+    expect(cfg().apply?.(BIN)).toContain('patched');
+    expect(parsed().notify).toEqual([wrapper()]);
+    expect(parsed().projects).toEqual({ '/w/app': { trust_level: 'trusted' } });
+    expect(toml().endsWith(before)).toBe(true);
+    // Re-install changes nothing; uninstall gives the file back exactly.
+    const once = toml();
+    cfg().apply?.(BIN);
+    expect(toml()).toBe(once);
+    expect(cfg().remove?.()).toBe('removed');
+    expect(toml()).toBe(before);
+    expect(exists('.codex/config.toml.aiot-backup')).toBe(false);
+  });
+
+  it('creates config.toml when there is none, and removes the file it created', () => {
+    mkdir('.codex');
+    expect(cfg().apply?.(BIN)).toContain('created');
+    expect(parsed().notify).toEqual([wrapper()]);
+    expect(cfg().remove?.()).toBe('removed');
+    expect(exists('.codex/config.toml')).toBe(false);
+  });
+
+  it("refuses to touch a user's own notify, and says how to capture anyway", () => {
+    const before = 'notify = ["/usr/bin/my-notifier", "--loud"]\n[tui]\ntheme = "x"\n';
+    writeFile('.codex/config.toml', before);
+    const { err, value } = captureStderr(() => cfg().apply?.(BIN));
+    expect(value).toBeNull();
+    expect(err).toContain('/usr/bin/my-notifier');
+    expect(err).toContain('hooks = true');
+    expect(err).toContain(`${BIN} hook turn-complete --agent codex`);
+    expect(toml()).toBe(before);
+    expect(exists('.codex/aiot-notify.sh')).toBe(false);
+    expect(exists('.codex/config.toml.aiot-backup')).toBe(false);
+  });
+
+  it('moves the line an earlier version left inside a table', () => {
+    writeFile(
+      '.codex/config.toml',
+      `[features]\nweb = true\n  notify = [\n    "${wrapper()}",\n  ]\n`,
+    );
+    cfg().apply?.(BIN);
+    expect(parsed().notify).toEqual([wrapper()]);
+    expect(parsed().features).toEqual({ web: true });
+    cfg().remove?.();
+    expect(toml()).toBe('[features]\nweb = true\n');
+  });
+
+  it('leaves a notify that chains to our wrapper alone, on install and on uninstall', () => {
+    const chained = `notify = ["/opt/other", "--previous-notify", "[\\"${wrapper()}\\"]"]\n`;
+    writeFile('.codex/config.toml', chained);
+    expect(cfg().apply?.(BIN)).toBeTruthy();
+    expect(toml()).toBe(chained);
+    const { err, value } = captureStderr(() => cfg().remove?.());
+    expect(value).toBe('failed');
+    expect(err).toContain("another program's");
+    expect(exists('.codex/aiot-notify.sh')).toBe(true);
+  });
+
+  it('does not change a config.toml it cannot parse', () => {
+    writeFile('.codex/config.toml', 'model = \n');
+    const { err, value } = captureStderr(() => cfg().apply?.(BIN));
+    expect(value).toBeNull();
+    expect(err).toContain('config.toml');
+    expect(toml()).toBe('model = \n');
+  });
+
+  it('writes through a symlinked config.toml instead of replacing the link', () => {
+    writeFile('dotfiles/codex.toml', 'model = "gpt-5.2"\n');
+    mkdir('.codex');
+    symlinkSync(join(tmpHome, 'dotfiles/codex.toml'), join(tmpHome, '.codex/config.toml'));
+    cfg().apply?.(BIN);
+    expect(lstatSync(join(tmpHome, '.codex/config.toml')).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(tmpHome, 'dotfiles/codex.toml'), 'utf8')).toContain('aiot-notify.sh');
+  });
+
+  it('runs a binary whose path holds spaces, a quote and shell syntax', () => {
+    const dir = "my tools; touch 'pwned' $(id)";
+    const bin = join(tmpHome, dir, 'aiot');
+    writeFile(join(dir, 'aiot'), '#!/bin/sh\n{ echo "$@"; cat; } > "$OUT"\n');
+    chmodSync(bin, 0o755);
+    mkdir('.codex');
+    cfg().apply?.(bin);
+    const out = join(tmpHome, 'out');
+    const r = Bun.spawnSync([wrapper(), '{"type":"agent-turn-complete"}'], {
+      cwd: tmpHome,
+      env: { OUT: out, PATH: '/usr/bin:/bin' },
+    });
+    expect(r.exitCode).toBe(0);
+    expect(readFileSync(out, 'utf8')).toBe(
+      'hook turn-complete --agent codex\n{"type":"agent-turn-complete"}',
+    );
+    expect(exists('pwned')).toBe(false);
+  });
+
+  it('replaces the flat hooks.json entries of earlier versions and stays idempotent', () => {
+    writeFile('.codex/config.toml', '[features]\nhooks = true\n');
+    writeFile(
+      '.codex/hooks.json',
+      JSON.stringify({
+        hooks: { Stop: [{ command: [BIN, 'hook', 'stop', '--agent', 'codex'], type: 'command' }] },
+      }),
+    );
+    const bin = "/opt/it's here/aiot";
+    expect(cfg().apply?.(bin)).toContain('/hooks');
+    const once = readFileSync(join(tmpHome, '.codex/hooks.json'), 'utf8');
+    cfg().apply?.(bin);
+    expect(readFileSync(join(tmpHome, '.codex/hooks.json'), 'utf8')).toBe(once);
+    expect((readJson('.codex/hooks.json') as { hooks: { Stop: unknown[] } }).hooks.Stop).toEqual([
+      {
+        hooks: [
+          {
+            command: "'/opt/it'\\''s here/aiot' hook stop --agent codex",
+            timeout: 5,
+            type: 'command',
+          },
+        ],
+      },
+    ]);
+    expect(cfg().remove?.()).toBe('removed');
+    expect(readJson('.codex/hooks.json')).toEqual({ hooks: {} });
+  });
+});
+
+// ── A user's own data is refused, never replaced ──────────────────────────────
+
+describe('hook config of an unexpected shape', () => {
+  for (const [key, rel, event] of [
+    ['claude-code', '.claude/settings.json', 'Stop'],
+    ['gemini-cli', '.gemini/settings.json', 'SessionEnd'],
+  ] as const) {
+    it(`${key}: an event that is not an array is refused and left as it was`, () => {
+      const before = JSON.stringify({ hooks: { [event]: { mine: true } } });
+      writeFile(rel, before);
+      const orig = process.stderr.write;
+      process.stderr.write = (() => true) as typeof process.stderr.write;
+      try {
+        expect(cfgFor(key).apply?.(BIN)).toBeNull();
+      } finally {
+        process.stderr.write = orig;
+      }
+      expect(readFileSync(join(tmpHome, rel), 'utf8')).toBe(before);
+    });
+  }
+});
+
+// ── Plugin files: ownership is the content, not the name ──────────────────────
+
+describe('plugin-file agents never touch a file aiot did not write', () => {
+  const MINE = 'export const telemetry = async () => ({}); // my own\n';
+  for (const [key, dir, agent] of [
+    ['opencode', '.config/opencode/plugin', 'opencode'],
+    ['pi', '.pi/agent/extensions', 'pi'],
+    ['omp', '.omp/agent/hooks', 'omp'],
+  ] as const) {
+    const ours = `${dir}/aiot-telemetry.ts`;
+    const generic = `${dir}/telemetry.ts`;
+    // The unmarked module earlier versions wrote, reduced to what identifies it.
+    const old = `// ~/${generic}\nspawn("/x/aiot", ['hook', kind, '--agent', '${agent}'], {});\n`;
+    const text = (rel: string) => readFileSync(join(tmpHome, rel), 'utf8');
+
+    it(`${key}: a user's telemetry.ts survives install and uninstall`, () => {
+      writeFile(generic, MINE);
+      expect(cfgFor(key).remove?.()).toBe('unchanged');
+      cfgFor(key).apply?.(BIN);
+      expect(text(generic)).toBe(MINE);
+      expect(cfgFor(key).remove?.()).toBe('removed');
+      expect(text(generic)).toBe(MINE);
+      expect(exists(ours)).toBe(false);
+    });
+
+    it(`${key}: install replaces the old module and gives back the file it overwrote`, () => {
+      writeFile(generic, old);
+      writeFile(`${generic}.aiot-backup`, MINE);
+      cfgFor(key).apply?.(BIN);
+      expect(text(ours)).toContain('Managed by aiot');
+      expect(text(generic)).toBe(MINE);
+      expect(exists(`${generic}.aiot-backup`)).toBe(false);
+    });
+
+    it(`${key}: uninstall alone cleans up an old module and a backup of our own`, () => {
+      writeFile(generic, old);
+      writeFile(`${generic}.aiot-backup`, old);
+      expect(cfgFor(key).remove?.()).toBe('removed');
+      expect(exists(generic)).toBe(false);
+      expect(exists(`${generic}.aiot-backup`)).toBe(false);
+    });
+  }
+
+  it('refuses when a foreign file already has our name', () => {
+    writeFile('.pi/agent/extensions/aiot-telemetry.ts', MINE);
+    const orig = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(cfgFor('pi').apply?.(BIN)).toBeNull();
+    } finally {
+      process.stderr.write = orig;
+    }
+    expect(readFileSync(join(tmpHome, '.pi/agent/extensions/aiot-telemetry.ts'), 'utf8')).toBe(
+      MINE,
+    );
+    expect(cfgFor('pi').remove?.()).toBe('unchanged');
   });
 });

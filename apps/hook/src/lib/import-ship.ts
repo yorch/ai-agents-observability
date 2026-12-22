@@ -2,7 +2,7 @@ import type { Event } from '@ai-agents-observability/schemas';
 
 import { buildBatchEnvelope } from '../flusher';
 import { buildZstdBody } from '../shipper';
-import { getIngestBaseUrl } from './config';
+import { getIngestBaseUrl, isRedirect, jsonObjectBody, notIngestMessage } from './ingest';
 
 export type ServerReadyResult = { ok: true } | { ok: false; message: string };
 
@@ -40,10 +40,14 @@ export async function checkServerReady(
 ): Promise<ServerReadyResult> {
   try {
     const res = await fetch(`${ingestBaseUrl}/health`, {
+      redirect: 'manual',
       signal: AbortSignal.timeout(5000),
     });
     if (res.ok) {
       return { ok: true };
+    }
+    if (isRedirect(res)) {
+      return { message: notIngestMessage(res), ok: false };
     }
     return { message: `Server not ready (${res.status}). Check server logs.`, ok: false };
   } catch (err) {
@@ -64,7 +68,8 @@ export type BatchResult = {
  * POST one batch of events to /v1/events.
  * Returns parsed BatchResult on 2xx.
  * Throws AuthError (a custom Error subclass) on 401 — caller should abort.
- * Throws on network error or 5xx (caller decides retry strategy).
+ * Throws on network error, 5xx, or an answer that is not ingest's (caller decides
+ *   retry strategy).
  * On 4xx (non-401): returns { accepted:0, deduped:0, rejected: events.length }
  *   (bad data the server won't accept — log and continue).
  */
@@ -83,6 +88,7 @@ export async function postEventBatch(
       'Content-Type': 'application/json',
     },
     method: 'POST',
+    redirect: 'manual', // see notIngestMessage
     // Bun's fetch has no default timeout. Only the `/health` probe above was
     // bounded, which made this file look protected while both of its uploads
     // could hang forever — an import against a wedged server would sit here
@@ -101,18 +107,16 @@ export async function postEventBatch(
     return { accepted: 0, deduped: 0, rejected: events.length };
   }
 
-  // 2xx — parse response
-  try {
-    const data = (await res.json()) as { accepted?: number; deduped?: number; rejected?: number };
-    return {
-      accepted: data.accepted ?? 0,
-      deduped: data.deduped ?? 0,
-      rejected: data.rejected ?? 0,
-    };
-  } catch {
-    // Unparseable 2xx body — treat as success
-    return { accepted: events.length, deduped: 0, rejected: 0 };
+  const data = res.ok ? await jsonObjectBody(res) : null;
+  if (typeof data?.accepted !== 'number') {
+    throw new Error(notIngestMessage(res));
   }
+  const count = (value: unknown): number => (typeof value === 'number' ? value : 0);
+  return {
+    accepted: data.accepted,
+    deduped: count(data.deduped),
+    rejected: count(data.rejected),
+  };
 }
 
 /** Thrown on 401 from the server — the import command should abort on this. */
@@ -134,7 +138,7 @@ export type UploadResult =
  * Upload a session transcript via buildZstdBody() → POST /v1/transcripts/{sessionId}.
  * The raw transcript is NEVER sent — buildZstdBody() redacts + compresses first.
  *
- * Returns { ok: true } on 2xx.
+ * Returns { ok: true } on a 2xx that carries ingest's JSON.
  * Returns { ok: false, reason: 'session_not_found' } on 404 (events not yet created, or
  *   session empty — warn, don't retry).
  * Returns { ok: false, reason: 'skipped' } when the compressed body exceeds 16 MB.
@@ -178,13 +182,17 @@ export async function uploadTranscript(
         'X-Content-Hash': hash,
       },
       method: 'POST',
+      redirect: 'manual', // see notIngestMessage
       // Derived, not constant, for the same reason as the shipper's: a large
       // transcript is legitimately slow, so the bound scales with the payload.
       // This one is not throttled, so the floor does the work in practice.
       signal: withTimeout(signal, transcriptTimeoutMs(body.byteLength)),
     });
 
-    if (res.status >= 200 && res.status < 300) {
+    if (isRedirect(res) || (res.ok && (await jsonObjectBody(res)) === null)) {
+      return { message: notIngestMessage(res), ok: false, reason: 'error' };
+    }
+    if (res.ok) {
       return { bytes: body.byteLength, ok: true };
     }
     if (res.status === 404) {

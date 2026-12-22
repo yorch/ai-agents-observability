@@ -1,12 +1,12 @@
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  createBackupIfAbsent,
   dirExists,
   homeDir,
-  removeBackup,
-  writeTextFile,
+  PLUGIN_FILE_NAME,
+  removeOwnedPlugin,
+  writeOwnedPlugin,
 } from '../lib/config-wire';
 
 import type { HookAdapter, RemoveOutcome } from './index';
@@ -78,7 +78,7 @@ function renderSnippet(bin: string): string {
       `// "${bin} hook <kind> --agent omp" there instead. We ship the native module`,
       '// because it needs no third-party package to keep working.',
     ],
-    header: '// ~/.omp/agent/hooks/telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)',
+    header: '// ~/.omp/agent/hooks/aiot-telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)',
     paramName: 'omp',
     sessionFileExpr: 'ctx?.session?.path ?? undefined',
     sessionIdExpr: 'ctx?.session?.id ?? event?.sessionId',
@@ -96,7 +96,12 @@ function ompHooksDir(): string {
 }
 
 function ompPluginFile(): string {
-  return join(ompHooksDir(), 'telemetry.ts');
+  return join(ompHooksDir(), PLUGIN_FILE_NAME);
+}
+
+/** Where earlier versions wrote the module. */
+function ompLegacyFiles(): string[] {
+  return [join(ompHooksDir(), 'telemetry.ts')];
 }
 
 function detectOmp(): boolean {
@@ -110,8 +115,7 @@ function detectOmp(): boolean {
 function applyOmp(bin: string): string | null {
   const pluginFile = ompPluginFile();
   try {
-    createBackupIfAbsent(pluginFile);
-    writeTextFile(pluginFile, renderSnippet(bin));
+    writeOwnedPlugin(pluginFile, renderSnippet(bin), ompLegacyFiles());
     return `wrote ${pluginFile}`;
   } catch (err) {
     process.stderr.write(`Error wiring omp: ${(err as Error).message}\n`);
@@ -122,12 +126,7 @@ function applyOmp(bin: string): string | null {
 function removeOmp(): RemoveOutcome {
   const pluginFile = ompPluginFile();
   try {
-    const existed = existsSync(pluginFile);
-    if (existed) {
-      rmSync(pluginFile, { force: true });
-    }
-    removeBackup(pluginFile);
-    return existed ? 'removed' : 'unchanged';
+    return removeOwnedPlugin(pluginFile, ompLegacyFiles()) ? 'removed' : 'unchanged';
   } catch (err) {
     process.stderr.write(`Error removing omp hook module: ${(err as Error).message}\n`);
     return 'failed';
@@ -142,7 +141,7 @@ export const ompAdapter: HookAdapter = createPiFamilyAdapter({
     detect: detectOmp,
     remove: removeOmp,
     renderSnippet,
-    settingsHint: 'Add an OMP hook module (~/.omp/agent/hooks/telemetry.ts):',
+    settingsHint: 'Add an OMP hook module (~/.omp/agent/hooks/aiot-telemetry.ts):',
   },
   sessionRoots,
 });

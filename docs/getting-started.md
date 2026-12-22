@@ -26,9 +26,9 @@ You can install it for one or more — each agent is wired independently.
 | OpenAI Codex CLI | `codex` | `~/.codex/hooks.json` or `~/.codex/config.toml` | yes |
 | Gemini CLI | `gemini-cli` | `~/.gemini/settings.json` | yes |
 | GitHub Copilot CLI | `copilot` | `~/.copilot/hooks/aiot.json` | no |
-| Pi | `pi` | `~/.pi/agent/extensions/telemetry.ts` | yes |
-| omp (oh-my-pi) | `omp` | `~/.omp/agent/hooks/telemetry.ts` | yes |
-| opencode | `opencode` | `~/.config/opencode/plugin/telemetry.ts` | yes |
+| Pi | `pi` | `~/.pi/agent/extensions/aiot-telemetry.ts` | yes |
+| omp (oh-my-pi) | `omp` | `~/.omp/agent/hooks/aiot-telemetry.ts` | yes |
+| opencode | `opencode` | `~/.config/opencode/plugin/aiot-telemetry.ts` | yes |
 
 ## 1. Install the hook binary
 
@@ -244,13 +244,17 @@ and `chmod +x` it:
 printf '%s' "$1" | ~/.local/bin/aiot hook turn-complete --agent codex
 ```
 
-Then point Codex at the wrapper in `~/.codex/config.toml`:
+Then point Codex at the wrapper in `~/.codex/config.toml`. The line must come
+before every `[table]`; below one it belongs to that table and Codex ignores it:
 
 ```toml
 notify = ["/home/user/.codex/aiot-notify.sh"]
 ```
 
-**Richer capture (lifecycle hooks):** If you enable experimental hooks in
+Codex runs only one `notify`. If you already have your own, `aiot install` leaves
+it alone and tells you the alternatives; the lifecycle hooks below are the simplest.
+
+**Richer capture (lifecycle hooks):** Ask for hooks explicitly in
 `~/.codex/config.toml`:
 
 ```toml
@@ -258,9 +262,11 @@ notify = ["/home/user/.codex/aiot-notify.sh"]
 hooks = true
 ```
 
-then re-run `aiot install --agent codex` and write the output to
-`~/.codex/hooks.json`. This captures per-tool events in addition to turn-level
-data. Not available on Windows.
+then re-run `aiot install --agent codex`, which merges the hooks into
+`~/.codex/hooks.json`. **Then open Codex, run `/hooks`, and trust the aiot
+entries:** Codex skips hooks you have not reviewed, so nothing is captured until
+you do. Do the same after an upgrade that changes the entries. This captures
+per-tool events in addition to turn-level data.
 
 ### Gemini CLI
 
@@ -328,11 +334,11 @@ available for this agent.
 
 ### Pi
 
-Create `~/.pi/agent/extensions/telemetry.ts` (or `.pi/extensions/telemetry.ts`
+Create `~/.pi/agent/extensions/aiot-telemetry.ts` (or `.pi/extensions/aiot-telemetry.ts`
 in a project):
 
 ```typescript
-// ~/.pi/agent/extensions/telemetry.ts  (or .pi/extensions/telemetry.ts)
+// ~/.pi/agent/extensions/aiot-telemetry.ts  (or .pi/extensions/aiot-telemetry.ts)
 import { spawn } from "node:child_process";
 
 const KINDS: Record<string, string> = {
@@ -373,11 +379,11 @@ export default function (pi: any) {
 
 ### omp (oh-my-pi)
 
-Create `~/.omp/agent/hooks/telemetry.ts` (or `~/.oh-omp/agent/hooks/`, or
+Create `~/.omp/agent/hooks/aiot-telemetry.ts` (or `~/.oh-omp/agent/hooks/`, or
 `.omp/hooks/` in a project):
 
 ```typescript
-// ~/.omp/agent/hooks/telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)
+// ~/.omp/agent/hooks/aiot-telemetry.ts   (or ~/.oh-omp/agent/hooks/, or .omp/hooks/)
 import { spawn } from "node:child_process";
 
 const KINDS: Record<string, string> = {
@@ -423,10 +429,10 @@ export default function (omp: any) {
 
 ### opencode
 
-Create `~/.config/opencode/plugin/telemetry.ts`:
+Create `~/.config/opencode/plugin/aiot-telemetry.ts`:
 
 ```typescript
-// ~/.config/opencode/plugin/telemetry.ts
+// ~/.config/opencode/plugin/aiot-telemetry.ts
 import type { Plugin } from '@opencode-ai/plugin';
 export const telemetry: Plugin = async () => ({
   event: async ({ event }) => {
