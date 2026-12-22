@@ -66,7 +66,7 @@ export default async function OrgTrendsPage({
           />
         }
         breadcrumb="Org"
-        description={`Sessions, cost and models per day · ${window.label} · developers who share activity with the org`}
+        description={`${canView ? 'Sessions, cost and models' : 'Sessions and cost'} per day · ${window.label} · developers who share activity with the org`}
         title="Trends"
       />
       <RangeProblem problem={window.problem} shown={`the ${window.label}`} />
