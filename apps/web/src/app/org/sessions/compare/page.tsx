@@ -1,3 +1,4 @@
+import { isUuid } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
@@ -28,13 +29,9 @@ type SearchParams = { left?: string | string[]; right?: string | string[] };
 
 // UUID validation — reject malformed IDs early rather than letting them reach
 // the DB and throw on the ::uuid cast.
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function paramToId(value: string | string[] | undefined): string | null {
-  if (typeof value !== 'string' || !UUID_RE.test(value)) {
-    return null;
-  }
-  return value;
+  return isUuid(value) ? value : null;
 }
 
 export default async function SessionComparePage({

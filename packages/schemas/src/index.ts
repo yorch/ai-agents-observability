@@ -55,6 +55,7 @@ export {
   TOOL_EVENT_TYPE,
   TURN_END_EVENT_TYPE,
 } from './cost-attribution';
+export { parseDayBound } from './date-bound';
 export type {
   FrictionComponents,
   FrictionInputs,
@@ -90,6 +91,8 @@ export {
   EventsBatchSchema,
   EventTypeSchema,
 } from './event';
+export type { GrantScope, GrantTarget } from './grant';
+export { grantCovers } from './grant';
 export { extractJiraKey, extractJiraKeyFromSources } from './jira';
 export { BUG_ISSUE_TYPE_LIST, BUG_ISSUE_TYPES } from './jira-domain';
 export { CONFIGURABLE_JOBS, type ConfigurableJobName } from './jobs';
@@ -161,7 +164,7 @@ export {
   NOTIFICATION_KINDS,
 } from './notification';
 export type { ModelPrice, PriceTable, RequestPricing } from './price-table';
-export { isRequestPriced, PriceTableSchema, requestCostUsd } from './price-table';
+export { isRequestPriced, PriceTableSchema, priceForModel, requestCostUsd } from './price-table';
 export type { RepoConfig } from './repo-config';
 export { parseRepoConfig, RepoConfigSchema } from './repo-config';
 export type {
@@ -256,3 +259,4 @@ export {
 } from './trajectory';
 export type { TranscriptChunkMeta } from './transcript';
 export { TranscriptChunkMetaSchema } from './transcript';
+export { isUuid } from './uuid';

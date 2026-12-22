@@ -1,6 +1,6 @@
 // Dynamic client registration (RFC 7591), public clients only (DESIGN 1.3).
 
-import { formatScopeString, parseScopeString } from '@ai-agents-observability/schemas';
+import { formatScopeString, isUuid, parseScopeString } from '@ai-agents-observability/schemas';
 import type { DbOrTx } from './db';
 import { OAuthError } from './errors';
 import { validateRegisteredRedirectUris } from './redirect';
@@ -208,11 +208,7 @@ export function registrationResponse(r: RegisteredClient): Record<string, unknow
   };
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isUuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value);
-}
+export { isUuid };
 
 /**
  * Load an enabled client. A malformed id short-circuits before the database so a

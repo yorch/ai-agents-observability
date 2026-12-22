@@ -19,7 +19,7 @@ import {
   redirectDisplayHost,
   sanitizeClientName,
 } from '@ai-agents-observability/oauth';
-import { isStepUpScope, SCOPES, type Scope } from '@ai-agents-observability/schemas';
+import { isStepUpScope, isUuid, SCOPES, type Scope } from '@ai-agents-observability/schemas';
 
 // ── Headers ──────────────────────────────────────────────────────────────────
 
@@ -30,15 +30,12 @@ export { OAUTH_SECURITY_HEADERS, withOAuthHeaders } from '../proxy';
 
 /** An authorization request id: 256 random bits as base64url (43 chars), never a uuid. */
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{43}$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isRequestId(v: unknown): v is string {
   return typeof v === 'string' && REQUEST_ID_RE.test(v);
 }
 
-export function isUuid(v: unknown): v is string {
-  return typeof v === 'string' && UUID_RE.test(v);
-}
+export { isUuid };
 
 /** Same-app path of the consent page for a request id; null when the id is malformed. */
 export function consentPath(requestId: unknown, error?: ConsentErrorCode): string | null {

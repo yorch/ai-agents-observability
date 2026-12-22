@@ -1,4 +1,4 @@
-import type { ToolFacts } from '@ai-agents-observability/schemas';
+import { isUuid, type ToolFacts } from '@ai-agents-observability/schemas';
 
 import {
   asUntrusted,
@@ -9,11 +9,7 @@ import {
 } from '../registry';
 
 /** Ids that reach a `@db.Uuid` column must be uuids, or Prisma throws instead of "not found". */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isUuid(id: string): boolean {
-  return UUID_RE.test(id);
-}
+export { isUuid };
 
 export const notFound = (): McpToolError => new McpToolError('not_found', 'Not found.');
 
