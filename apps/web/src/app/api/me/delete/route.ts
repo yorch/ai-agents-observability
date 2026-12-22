@@ -4,11 +4,16 @@ import { NextResponse } from 'next/server';
 
 import { withRouteLogging } from '@/lib/api-logging';
 import { currentUser } from '@/lib/auth';
+import { refuseCrossSite } from '@/lib/same-origin';
 import { webActionCtx } from '@/lib/web-action-ctx';
 
 export const dynamic = 'force-dynamic';
 
 export const POST = withRouteLogging('me.delete', async (req: NextRequest) => {
+  const refused = refuseCrossSite(req, { json: true });
+  if (refused) {
+    return refused;
+  }
   const user = await currentUser();
   if (!user) {
     return new NextResponse('Unauthorized', { status: 401 });

@@ -4,9 +4,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { setKeysForTesting } from '../src/keys';
 import {
+  endWebSessions,
   issueAccessToken,
   issueHookToken,
   issueRefreshToken,
+  RefreshTokenError,
+  refreshTokenUser,
   revokeToken,
   rotateRefreshToken,
   verifyAccessToken,
@@ -38,6 +41,12 @@ type FakeToken = {
   userId: string;
 };
 
+type DeleteWhere = {
+  kind: FakeToken['kind'];
+  OR?: { expiresAt?: { lt: Date }; revokedAt?: { lt: Date } }[];
+  userId: string;
+};
+
 function makeDb(store: Map<string, FakeToken> = new Map()): PrismaClient {
   const db = {
     $transaction: vi.fn(async (fn: (tx: typeof db) => unknown) => fn(db)),
@@ -46,6 +55,21 @@ function makeDb(store: Map<string, FakeToken> = new Map()): PrismaClient {
         const record = { ...data, id: crypto.randomUUID() } as FakeToken;
         store.set(record.tokenHash, record);
         return record;
+      }),
+      deleteMany: vi.fn(async ({ where }: { where: DeleteWhere }) => {
+        const dead = where.OR;
+        for (const [hash, r] of store) {
+          const matches =
+            !dead ||
+            dead.some(
+              (c) =>
+                (c.expiresAt && r.expiresAt && r.expiresAt < c.expiresAt.lt) ||
+                (c.revokedAt && r.revokedAt && r.revokedAt < c.revokedAt.lt),
+            );
+          if (r.kind === where.kind && r.userId === where.userId && matches) {
+            store.delete(hash);
+          }
+        }
       }),
       findFirst: vi.fn(
         async ({ where }: { where: { tokenHash: string } }) => store.get(where.tokenHash) ?? null,
@@ -179,7 +203,83 @@ describe('rotateRefreshToken', () => {
     const refresh = await issueRefreshToken(db, userId);
 
     await rotateRefreshToken(db as never, refresh);
-    await expect(rotateRefreshToken(db as never, refresh)).rejects.toThrow();
+    await expect(rotateRefreshToken(db as never, refresh)).rejects.toMatchObject({
+      reason: 'race',
+    });
+  });
+
+  it('lets one of many parallel refreshes win and signs nobody out', async () => {
+    const db = makeDb();
+    const refresh = await issueRefreshToken(db, 'u-1');
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, () => rotateRefreshToken(db, refresh)),
+    );
+    const won = results.filter((r) => r.status === 'fulfilled');
+    const lost = results.filter((r) => r.status === 'rejected');
+    expect(won).toHaveLength(1);
+    expect(lost.map((r) => r.reason.reason)).toEqual(Array(5).fill('race'));
+    await expect(rotateRefreshToken(db, won[0]?.value.refresh ?? '')).resolves.toBeTruthy();
+  });
+
+  it('leaves the winner of a rotation race signed in', async () => {
+    const db = makeDb();
+    const refresh = await issueRefreshToken(db, 'u-1');
+    const { refresh: winner } = await rotateRefreshToken(db, refresh);
+    await rotateRefreshToken(db, refresh).catch(() => null);
+    await expect(rotateRefreshToken(db, winner)).resolves.toBeTruthy();
+  });
+
+  it('ends every web session, and no hook token, when a spent token comes back later', async () => {
+    const store = new Map<string, FakeToken>();
+    const db = makeDb(store);
+    const stolen = await issueRefreshToken(db, 'u-1');
+    const hook = await issueHookToken(db, 'u-1');
+    const bystander = await issueRefreshToken(db, 'u-2');
+    const { refresh: next } = await rotateRefreshToken(db, stolen);
+    for (const record of store.values()) {
+      if (record.revokedAt) {
+        record.revokedAt = new Date(Date.now() - 61_000);
+      }
+    }
+
+    await expect(rotateRefreshToken(db, stolen)).rejects.toMatchObject({ reason: 'reused' });
+    await expect(rotateRefreshToken(db, next)).rejects.toMatchObject({ reason: 'invalid' });
+    await expect(verifyOpaqueToken(db, hook)).resolves.toBeTruthy();
+    await expect(verifyOpaqueToken(db, bystander)).resolves.toBeTruthy();
+  });
+
+  it('calls an unknown, expired or signed-out token invalid, not reused', async () => {
+    const store = new Map<string, FakeToken>();
+    const db = makeDb(store);
+    await expect(rotateRefreshToken(db, 'cct_nope')).rejects.toBeInstanceOf(RefreshTokenError);
+    const signedOut = await issueRefreshToken(db, 'u-1');
+    expect(await refreshTokenUser(db, signedOut)).toBe('u-1');
+    await endWebSessions(db, 'u-1');
+    await expect(rotateRefreshToken(db, signedOut)).rejects.toMatchObject({ reason: 'invalid' });
+    expect(await refreshTokenUser(db, signedOut)).toBeNull();
+    const old = await issueRefreshToken(db, 'u-1');
+    for (const record of store.values()) {
+      record.expiresAt = new Date(Date.now() - 1000);
+    }
+    await expect(rotateRefreshToken(db, old)).rejects.toMatchObject({ reason: 'invalid' });
+  });
+
+  it('passes a database failure through untyped, so it is not taken for a dead session', async () => {
+    const db = { $transaction: vi.fn().mockRejectedValue(new Error('db down')) };
+    const err = await rotateRefreshToken(db as never, 'cct_x').catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(RefreshTokenError);
+  });
+
+  it('prunes the dead tokens of the user it rotates', async () => {
+    const store = new Map<string, FakeToken>();
+    const db = makeDb(store);
+    await issueRefreshToken(db, 'u-1');
+    for (const record of store.values()) {
+      record.revokedAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    }
+    await rotateRefreshToken(db, await issueRefreshToken(db, 'u-1'));
+    // The spent one just rotated (kept for reuse detection) and its replacement.
+    expect(store.size).toBe(2);
   });
 
   it('refuses to rotate a hook token (privilege-crossing guard)', async () => {

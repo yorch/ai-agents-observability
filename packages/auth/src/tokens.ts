@@ -153,34 +153,111 @@ export async function revokeToken(db: DbClient, id: string): Promise<void> {
   });
 }
 
+/**
+ * Why a refresh was refused.
+ * - `invalid`: unknown, expired, or its session was signed out. The session is over.
+ * - `race`: spent moments ago, so another request of the same browser is installing its
+ *   replacement. Nothing is wrong.
+ * - `reused`: spent long enough ago that no browser should still hold it. Treated as theft.
+ */
+export type RefreshRefusal = 'invalid' | 'race' | 'reused';
+
+export class RefreshTokenError extends Error {
+  override readonly name = 'RefreshTokenError';
+  readonly reason: RefreshRefusal;
+
+  constructor(reason: RefreshRefusal, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+/** A spent token presented within this window lost a race rather than being replayed. */
+const ROTATION_RACE_WINDOW_MS = 60 * 1000;
+/** Spent tokens are kept this long so that a replay is recognised, then pruned. */
+const SPENT_TOKEN_RETENTION_DAYS = 30;
+
+/**
+ * Ends every web session of a user. The rows are deleted, not marked revoked: `revokedAt` on a
+ * REFRESH row means "spent by rotation", and that is what lets a replay be told apart from a
+ * browser that was simply signed out elsewhere. HOOK tokens (CLI telemetry) are never touched.
+ */
+export async function endWebSessions(db: DbClient, userId: string): Promise<void> {
+  await db.authToken.deleteMany({ where: { kind: 'REFRESH', userId } });
+}
+
+/** The user a still-valid refresh token belongs to, or null. */
+export async function refreshTokenUser(
+  db: DbClient,
+  refreshPlaintext: string,
+): Promise<string | null> {
+  const token = await verifyOpaqueToken(db, refreshPlaintext).catch(() => null);
+  return token?.kind === 'REFRESH' ? token.userId : null;
+}
+
+/**
+ * Exchanges a refresh token for a new access and refresh pair. Each token works once. Presenting a
+ * spent one after {@link ROTATION_RACE_WINDOW_MS} ends all of the user's web sessions, because
+ * whoever holds the replacement may be the thief. Refusals are {@link RefreshTokenError}; any
+ * other error means the check itself failed and says nothing about the session.
+ */
 export async function rotateRefreshToken(
   prisma: PrismaClient,
   refreshPlaintext: string,
 ): Promise<{ access: string; refresh: string }> {
-  return prisma.$transaction(async (tx) => {
-    const { kind, tokenId, userId } = await verifyOpaqueToken(tx as DbClient, refreshPlaintext);
+  // A refusal is returned rather than thrown inside the transaction: ending the sessions of a
+  // reused token must commit.
+  const result = await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const record = await tx.authToken.findFirst({
+      where: { tokenHash: hashToken(refreshPlaintext) },
+    });
+    // Only refresh tokens may be rotated into a web session. Without the kind check a leaked
+    // `hook` token could be exchanged for dashboard access tokens (privilege crossing).
+    if (!record || (record.expiresAt && record.expiresAt < now)) {
+      return new RefreshTokenError('invalid', 'Refresh token not found or expired');
+    }
+    if (record.kind !== 'REFRESH') {
+      return new RefreshTokenError('invalid', 'Token is not a refresh token');
+    }
+    const { userId } = record;
 
-    // Only refresh tokens may be rotated into a web session. `verifyOpaqueToken`
-    // also accepts long-lived `hook` tokens; without this guard a leaked hook
-    // token could be exchanged for dashboard access tokens (privilege crossing).
-    if (kind !== 'REFRESH') {
-      throw new Error('Token is not a refresh token');
+    if (record.revokedAt) {
+      if (now.getTime() - record.revokedAt.getTime() < ROTATION_RACE_WINDOW_MS) {
+        return new RefreshTokenError('race', 'Refresh token already rotated');
+      }
+      await endWebSessions(tx, userId);
+      return new RefreshTokenError('reused', `Spent refresh token reused (user ${userId})`);
     }
 
-    const revokedAt = new Date();
     const { count } = await tx.authToken.updateMany({
-      data: { revokedAt },
-      where: { id: tokenId, revokedAt: null },
+      data: { revokedAt: now },
+      where: { id: record.id, revokedAt: null },
     });
     if (count === 0) {
-      throw new Error('Refresh token already rotated');
+      return new RefreshTokenError('race', 'Refresh token already rotated');
     }
 
-    const [newRefresh, access] = await Promise.all([
-      issueOpaqueToken(tx as DbClient, userId, 'REFRESH'),
+    // Every page load rotates, so the user's dead rows are pruned here.
+    await tx.authToken.deleteMany({
+      where: {
+        kind: 'REFRESH',
+        OR: [
+          { expiresAt: { lt: now } },
+          { revokedAt: { lt: addDays(now, -SPENT_TOKEN_RETENTION_DAYS) } },
+        ],
+        userId,
+      },
+    });
+
+    const [refresh, access] = await Promise.all([
+      issueOpaqueToken(tx, userId, 'REFRESH'),
       issueAccessToken(userId),
     ]);
-
-    return { access, refresh: newRefresh };
+    return { access, refresh };
   });
+  if (result instanceof RefreshTokenError) {
+    throw result;
+  }
+  return result;
 }
