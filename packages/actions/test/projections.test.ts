@@ -126,7 +126,7 @@ function projection(over: Partial<StoredProjection> = {}): StoredProjection {
 }
 
 function actuals(over: Partial<PostPeriodActuals> = {}): PostPeriodActuals {
-  return { actualValue: 700, guard: CALM, volume: 500, ...over };
+  return { actualValue: 700, developers: 5, guard: CALM, volume: 500, ...over };
 }
 
 describe('realizeProjection — refusing to answer', () => {

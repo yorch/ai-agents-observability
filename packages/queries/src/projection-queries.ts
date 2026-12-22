@@ -196,6 +196,8 @@ export type StoredIsNotRegistered = AssertTrue<
 export type PostPeriodActuals = {
   /** The measured quantity in the claim's unit (a level, not a delta). */
   actualValue: number;
+  /** People behind it, for the small-group rule. */
+  developers: number;
   guard: GuardMetrics;
   /** Rows behind `actualValue`, checked against the claim's volume floor. */
   volume: number;
@@ -376,11 +378,14 @@ export async function getSpendActuals(
       `
     : Prisma.empty;
 
-  const rows = await getPrisma().$queryRaw<{ session_count: bigint; total_cost: number }[]>(
+  const rows = await getPrisma().$queryRaw<
+    { developers: bigint; session_count: bigint; total_cost: number }[]
+  >(
     Prisma.sql`
       SELECT
         COALESCE(SUM(s.total_cost_usd), 0) AS total_cost,
-        COUNT(*)                           AS session_count
+        COUNT(*)                           AS session_count,
+        COUNT(DISTINCT s.user_id)          AS developers
       FROM interactive_sessions s
       JOIN users u ON u.id = s.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -393,6 +398,7 @@ export async function getSpendActuals(
 
   return {
     actualValue: Number(rows[0]?.total_cost ?? 0),
+    developers: Number(rows[0]?.developers ?? 0),
     guard: await (deps.guardMetrics ?? getGuardMetrics)(from, to),
     volume: Number(rows[0]?.session_count ?? 0),
   };
@@ -442,11 +448,14 @@ export async function getRoutingActuals(
   deps: ActualsDeps = {},
 ): Promise<PostPeriodActuals> {
   const categories = Prisma.join([...CHEAP_SUITABLE_CATEGORIES]);
-  const rows = await getPrisma().$queryRaw<{ call_count: bigint; cheap_cost: string | null }[]>(
+  const rows = await getPrisma().$queryRaw<
+    { call_count: bigint; cheap_cost: string | null; developers: bigint }[]
+  >(
     Prisma.sql`
       SELECT
         SUM(tool.attributed_cost_usd)::text AS cheap_cost,
-        COUNT(*)                            AS call_count
+        COUNT(*)                            AS call_count,
+        COUNT(DISTINCT tool.user_id)        AS developers
       FROM interactive_events tool
       JOIN users u ON u.id = tool.user_id AND u.deactivated_at IS NULL
       LEFT JOIN visibility_policies vp ON vp.user_id = u.id
@@ -467,6 +476,7 @@ export async function getRoutingActuals(
 
   return {
     actualValue: Number(rows[0]?.cheap_cost ?? 0),
+    developers: Number(rows[0]?.developers ?? 0),
     guard: await (deps.guardMetrics ?? getGuardMetrics)(from, to),
     volume: Number(rows[0]?.call_count ?? 0),
   };

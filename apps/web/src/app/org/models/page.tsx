@@ -8,7 +8,6 @@ import { HiddenNote, HiddenOrgView } from '@/components/team-org/HiddenGroups';
 import { PageHeader } from '@/components/team-org/PageHeader';
 import { ProjectionRealization } from '@/components/team-org/ProjectionRealization';
 import { RoutingByTeam } from '@/components/team-org/RoutingByTeam';
-import type { RegisteredRoutingClaim } from '@/components/team-org/RoutingRecommendations';
 import { RoutingRecommendations } from '@/components/team-org/RoutingRecommendations';
 import { RoutingSimulator } from '@/components/team-org/RoutingSimulator';
 import { Card, Cell, EmptyState, Row, SectionHeader, Stat, Table } from '@/components/ui';
@@ -16,6 +15,7 @@ import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { getOrgCacheSavings } from '@/lib/cache-savings';
 import { fmtTokens, fmtUsd, fmtUsdOrDash } from '@/lib/fmt';
 import { getModelPolicies } from '@/lib/model-policy';
+import { outcomeIsShown, registerRoutingClaims, visibleRoutingClaims } from '@/lib/org-claims';
 import {
   getOrgModelDetail,
   getOrgModelRoutingBreakdown,
@@ -24,19 +24,11 @@ import {
   orgVisibleUserIds,
 } from '@/lib/org-queries';
 import { getGuardMetrics, getRoutingActuals } from '@/lib/projection-queries';
-import {
-  listClosedProjections,
-  realizeProjection,
-  recordProjections,
-  startOfUtcDay,
-} from '@/lib/projections';
+import { listClosedProjections, realizeProjection } from '@/lib/projections';
 import { canViewIndividuals, requireOrgViewer } from '@/lib/roles';
-import { computeRoutingRecommendations, type RoutingRecommendation } from '@/lib/routing-queries';
+import { computeRoutingRecommendations } from '@/lib/routing-queries';
 import { daysAgo } from '@/lib/time';
 export const dynamic = 'force-dynamic';
-
-// A routing claim is about the *next* month's retrieval spend for one model.
-const ROUTING_CLAIM_DAYS = 30;
 
 /**
  * The tier to label a model with in the spend-by-model table.
@@ -96,10 +88,15 @@ export default async function OrgModelsPage({
     return <HiddenOrgView range={range} title="Models" />;
   }
   const visibleIds = await orgVisibleUserIds(since);
-  const [models, cacheSavings, routing, coverage] = await Promise.all([
+  const now = new Date();
+  const [models, cacheSavings, registered, coverage] = await Promise.all([
     getOrgModelDetail(since, canView),
     getOrgCacheSavings(since),
-    getOrgModelRoutingBreakdown(since, canView),
+    // P13-006: every recommendation is registered when the page is rendered, from
+    // everybody's spend, so a claim that reaches the screen is on the record.
+    getGuardMetrics(since, now).then((guardBaseline) =>
+      registerRoutingClaims({ guardBaseline, now, rangeDays: range, since }),
+    ),
     // Every dollar in the routing half of this page is a P14-005
     // redistribution, and a redistribution needs the per-turn linkage the agent
     // adapter reports. Where that is missing the figures are absent rather than
@@ -108,6 +105,8 @@ export default async function OrgModelsPage({
     // longest.
     getAttributionCoverage(visibleIds, since),
   ]);
+
+  const routing = canView ? registered.rows : await getOrgModelRoutingBreakdown(since, false);
 
   // Resolve policy once per agent that actually has routing spend, then reuse it
   // for the recommendations, the team accountability table, and the tier labels.
@@ -157,79 +156,20 @@ export default async function OrgModelsPage({
     unpricedModels,
   } = computeRoutingRecommendations(routing, range, policies);
 
-  // A claim is registered per MODEL, not per (agent, model): `getRoutingActuals`
-  // measures `model = segment` across the org, so a segment of `agent:model`
-  // would match no rows and every claim would realize as "not yet measurable"
-  // forever. Recommendations that share a model id are therefore folded into one
-  // claim whose range is the sum of theirs — which also keeps the headline total
-  // from counting the same model twice.
-  const recsByModel = new Map<string, RoutingRecommendation[]>();
-  for (const rec of routingRecs) {
-    const group = recsByModel.get(rec.model);
-    if (group) {
-      group.push(rec);
-    } else {
-      recsByModel.set(rec.model, [rec]);
-    }
-  }
-  const claimGroups = [...recsByModel].map(([model, recs]) => ({ model, recs }));
-
-  // P13-006: register every recommendation as a projection at the moment it is
-  // rendered. `RegisteredProjection` is the only thing RoutingRecommendations
-  // will display a saving from, so a claim that reaches the screen is a claim
-  // that is on the record and can be checked later. Nothing retroactive: claims
-  // made before this existed have no record and are not invented.
-  const now = new Date();
-  const claimStart = startOfUtcDay(now);
-  const claimEnd = new Date(claimStart.getTime() + ROUTING_CLAIM_DAYS * 86_400_000);
-  const guardBaseline = await getGuardMetrics(daysAgo(range), now);
-  const toMonthly = range > 0 ? 30 / range : 0;
-  const projections = await recordProjections(
-    claimGroups.map(({ model, recs }) => ({
-      // The observed retrieval spend the claim is measured against, normalized
-      // to the same monthly basis as the projected saving.
-      baselineValue: recs.reduce((s, r) => s + r.cheapCategorySpend, 0) * toMonthly,
-      baselineWindowDays: range,
-      claimType: 'routing_savings' as const,
-      guardBaseline,
-      // Per-agent provenance, so a later check can tell "the routing worked"
-      // apart from "an admin re-tiered the model in between".
-      metadata: {
-        agents: recs.map((r) => ({
-          agentType: r.agentType,
-          confidence: r.confidence,
-          exampleTargetModel: r.exampleTargetModel,
-          targetTier: r.targetTier,
-          tier: r.tier,
-        })),
-      },
-      periodEnd: claimEnd,
-      periodStart: claimStart,
-      // A recommendation only exists when the model AND a cheaper target are
-      // priced, so every routing claim is price-derived; record which table
-      // produced it so the check replays against it rather than measuring a
-      // repricing as a routing result.
-      priceTableVersion: 'ingest:current',
-      projectedHigh: recs.reduce((s, r) => s + r.monthlySavingHigh, 0),
-      projectedLow: recs.reduce((s, r) => s + r.monthlySavingLow, 0),
-      segment: model,
-    })),
-  );
-  const routingClaims: RegisteredRoutingClaim[] = claimGroups
-    .map(({ model, recs }) => ({
-      projection: projections.find((p) => p.segment === model),
-      recommendations: recs,
-    }))
-    .filter((c): c is RegisteredRoutingClaim => c.projection !== undefined);
+  const routingClaims = visibleRoutingClaims(registered.claims, routingRecs, canView);
+  const hiddenClaims = registered.claims.length - routingClaims.length;
 
   // …and check the ones whose period has closed. `realizeProjection` is pure;
   // everything time- or data-dependent is passed in.
   const closed = await listClosedProjections('routing_savings', now);
-  const realizations = await Promise.all(
-    closed.map(async (p) =>
-      realizeProjection(p, await getRoutingActuals(p.segment, p.periodStart, p.periodEnd), now),
-    ),
-  );
+  const realizations = (
+    await Promise.all(
+      closed.map(async (p) => {
+        const actuals = await getRoutingActuals(p.segment, p.periodStart, p.periodEnd);
+        return outcomeIsShown(p, actuals, canView) ? [realizeProjection(p, actuals, now)] : [];
+      }),
+    )
+  ).flat();
 
   return (
     <div className="space-y-8">
@@ -266,7 +206,7 @@ export default async function OrgModelsPage({
       </div>
 
       <HiddenNote noun="model" rows={models} />
-      <HiddenNote noun="model" rows={routing} />
+      <HiddenNote noun="routing row" rows={routing} />
       {models.length === 0 ? (
         models.hidden ? null : (
           <EmptyState>No model usage recorded in the last {range} days.</EmptyState>
@@ -274,10 +214,16 @@ export default async function OrgModelsPage({
       ) : (
         <>
           {/* Routing recommendations */}
-          <RoutingRecommendations
-            belowConfidenceThreshold={belowConfidenceThreshold}
-            claims={routingClaims}
-            unpricedModels={unpricedModels}
+          {(routingClaims.length > 0 || hiddenClaims === 0) && (
+            <RoutingRecommendations
+              belowConfidenceThreshold={belowConfidenceThreshold}
+              claims={routingClaims}
+              unpricedModels={unpricedModels}
+            />
+          )}
+          <HiddenNote
+            noun="routing recommendation"
+            rows={{ hidden: { count: hiddenClaims, names: [] } }}
           />
           <CostAttributionNote coverage={coverage} />
 

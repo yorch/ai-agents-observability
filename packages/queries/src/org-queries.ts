@@ -446,6 +446,9 @@ export type OrgModelRoutingRow = {
   toolCategory: string;
 };
 
+/** `developers`: how many people are behind the row, for the small-group rule on claims. */
+export type OrgRoutingRow = OrgModelRoutingRow & { developers: number };
+
 /** The raw shape all four web routing reads share. Cost crosses as text — see below. */
 type RoutingRawRow = {
   agent_type: string;
@@ -474,7 +477,7 @@ function toRoutingRow(r: RoutingRawRow): OrgModelRoutingRow {
 export async function getOrgModelRoutingBreakdown(
   since: Date,
   canViewIndividuals: boolean,
-): Promise<Held<OrgModelRoutingRow>> {
+): Promise<Held<OrgRoutingRow>> {
   const userIds = await orgVisibleUserIds(since);
   if (userIds.length === 0) {
     return [];
@@ -502,9 +505,12 @@ export async function getOrgModelRoutingBreakdown(
     GROUP BY turn.agent_type, turn.model, tool.tool_category
     ORDER BY SUM(tool.attributed_cost_usd) DESC NULLS LAST
   `);
-  return holdBack(rows, canViewIndividuals, toRoutingRow, {
-    name: (r) => `${r.model} / ${r.tool_category}`,
-  });
+  return holdBack(
+    rows,
+    canViewIndividuals,
+    (r) => ({ ...toRoutingRow(r), developers: r.user_ids.length }),
+    { name: (r) => `${r.model} / ${r.tool_category}` },
+  );
 }
 
 export type RoutingTeamRow = {
@@ -853,7 +859,9 @@ export async function getWeeklyCostTrend(
 /** Null: fewer than three developers spent it, and the reader may not see individuals. */
 export type SpendForecast = {
   last7Spend: number | null;
+  last7Users: number;
   mtdSpend: number | null;
+  mtdUsers: number;
 };
 
 export async function getSpendForecast(
@@ -884,11 +892,14 @@ export async function getSpendForecast(
   const shown = (users: bigint | undefined) => groupIsShown(Number(users ?? 0), canViewIndividuals);
   return {
     last7Spend: shown(r?.last7_users) ? Number(r?.last7_spend ?? 0) : null,
+    last7Users: Number(r?.last7_users ?? 0),
     mtdSpend: shown(r?.mtd_users) ? Number(r?.mtd_spend ?? 0) : null,
+    mtdUsers: Number(r?.mtd_users ?? 0),
   };
 }
 
 export type TeamSpendForecastRow = {
+  developers: number;
   last7Spend: number;
   teamName: string;
   teamSlug: string;
@@ -923,6 +934,7 @@ export async function getTeamSpendForecast(
     rows,
     canViewIndividuals,
     (r) => ({
+      developers: r.user_ids.length,
       last7Spend: Number(r.last7_spend),
       teamName: r.team_name,
       teamSlug: r.team_slug,
