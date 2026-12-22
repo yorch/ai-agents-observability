@@ -433,6 +433,7 @@ export async function getTeamSummaryWithDelta(
     totalCostUsd: number | null;
     totalHours: number | null;
   };
+  prior: TeamSummary;
 }> {
   const currentStart = daysAgo(range);
   const priorStart = daysAgo(2 * range);
@@ -455,6 +456,7 @@ export async function getTeamSummaryWithDelta(
       totalCostUsd: delta(current.totalCostUsd, prior.totalCostUsd),
       totalHours: delta(current.totalHours, prior.totalHours),
     },
+    prior,
   };
 }
 

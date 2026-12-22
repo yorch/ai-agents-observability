@@ -2346,6 +2346,7 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
     totalCostUsd: number | null;
     totalHours: number | null;
   };
+  prior: OrgSummary;
 }> {
   const currentStart = daysAgo(range);
   const priorStart = daysAgo(2 * range);
@@ -2368,6 +2369,7 @@ export async function getOrgSummaryWithDelta(range: number): Promise<{
       totalCostUsd: delta(current.totalCostUsd, prior.totalCostUsd),
       totalHours: delta(current.totalHours, prior.totalHours),
     },
+    prior,
   };
 }
 
