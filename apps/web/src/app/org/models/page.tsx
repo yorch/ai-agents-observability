@@ -12,7 +12,8 @@ import { RoutingRecommendations } from '@/components/team-org/RoutingRecommendat
 import { RoutingSimulator } from '@/components/team-org/RoutingSimulator';
 import { Card, Cell, EmptyState, Row, SectionHeader, Stat, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
-import { fmtTokens, fmtUsd } from '@/lib/fmt';
+import { getOrgCacheSavings } from '@/lib/cache-savings';
+import { fmtTokens, fmtUsd, fmtUsdOrDash } from '@/lib/fmt';
 import { getModelPolicies } from '@/lib/model-policy';
 import {
   getOrgModelDetail,
@@ -89,8 +90,9 @@ export default async function OrgModelsPage({
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
   const visibleIds = await orgVisibleUserIds(since);
-  const [models, routing, coverage] = await Promise.all([
+  const [models, cacheSavings, routing, coverage] = await Promise.all([
     getOrgModelDetail(since),
+    getOrgCacheSavings(since),
     getOrgModelRoutingBreakdown(since),
     // Every dollar in the routing half of this page is a P14-005
     // redistribution, and a redistribution needs the per-turn linkage the agent
@@ -138,11 +140,6 @@ export default async function OrgModelsPage({
   const totalInput = models.reduce((s, m) => s + m.inputTokens + m.cacheReadTokens, 0);
   const totalCacheRead = models.reduce((s, m) => s + m.cacheReadTokens, 0);
   const orgCacheEfficiency = totalInput > 0 ? totalCacheRead / totalInput : 0;
-
-  // Rough cache savings: cache_read tokens cost ~10% of input tokens for Claude.
-  // Savings = cache_read × 0.9 × (avg_cost_per_input_token).
-  const avgInputCostPerToken = totalInput > 0 ? totalCostUsd / totalInput : 0;
-  const estimatedCacheSavings = totalCacheRead * 0.9 * avgInputCostPerToken;
 
   // Tiers, cheap categories and savings ranges all come from each agent's own
   // resolved policy — never a substring of the model id. An agent whose price
@@ -254,8 +251,12 @@ export default async function OrgModelsPage({
         />
         <Stat
           label="Est. cache savings"
-          value={estimatedCacheSavings > 0 ? fmtUsd(estimatedCacheSavings) : '—'}
-          note="vs. paying full input price"
+          value={fmtUsdOrDash(cacheSavings.savedUsd)}
+          note={
+            cacheSavings.unpricedModels.length > 0
+              ? `vs. each model's input price; excludes ${cacheSavings.unpricedModels.length} unpriced`
+              : "vs. each model's input price"
+          }
         />
         <Stat label="Active models" value={models.length > 0 ? models.length.toString() : '—'} />
       </div>
