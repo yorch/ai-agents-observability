@@ -2,7 +2,8 @@ import { isIP } from 'node:net';
 
 /**
  * The ONE derivation of a request's client address from `TRUSTED_PROXY_COUNT`, shared by
- * `apps/web` and `apps/mcp` so the same deployment variable means the same thing in both.
+ * `apps/web`, `apps/ingest` and `apps/mcp` so the same deployment variable means the same
+ * thing in all of them.
  *
  * `trustedProxyCount` is the number of reverse proxies in front of the service. Each one
  * appends the address it received the connection from to `X-Forwarded-For`, so with N

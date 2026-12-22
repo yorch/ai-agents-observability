@@ -46,6 +46,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const dbStub = deps.db as unknown as {
@@ -82,6 +83,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const dbStub = deps.db as unknown as {
@@ -130,6 +132,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const executeRaw = vi.fn().mockResolvedValue(0);
@@ -172,6 +175,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
     const dbStub = deps.db as unknown as { $queryRaw: ReturnType<typeof vi.fn> };
@@ -200,6 +204,7 @@ describe('POST /v1/events', () => {
       id: 'tok-1',
       kind: 'HOOK',
       revokedAt: null,
+      user: { deactivatedAt: null },
       userId: '00000000-0000-0000-0000-000000000001',
     });
 

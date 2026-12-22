@@ -19,6 +19,7 @@ function authedDeps() {
     id: 'tok-1',
     kind: 'HOOK',
     revokedAt: null,
+    user: { deactivatedAt: null },
     userId: USER_ID,
   });
   return deps;

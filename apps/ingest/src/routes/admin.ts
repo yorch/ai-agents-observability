@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import type { Logger } from 'pino';
 
 import { isKnownJob } from '../jobs/scheduler';
+import { clientIp } from '../lib/request-ip';
 import type { AppEnv } from '../types';
 
 type AdminDb = Pick<PrismaClient, 'auditLog' | 'jobConfig'>;
@@ -18,26 +19,6 @@ function constantTimeCompare(a: string, b: string): boolean {
   const hashA = createHash('sha256').update(a).digest();
   const hashB = createHash('sha256').update(b).digest();
   return timingSafeEqual(hashA, hashB);
-}
-
-// Best-effort client IP for audit logging. When trustedProxyCount is set,
-// uses the same Nth-from-right logic as the rate limiter. When unset, XFF
-// is ignored and x-real-ip is used.
-function adminClientIp(
-  req: { header: (name: string) => string | undefined },
-  trustedProxyCount?: number,
-): string {
-  if (trustedProxyCount !== undefined && trustedProxyCount > 0) {
-    const fwd = req.header('x-forwarded-for');
-    if (fwd) {
-      const hops = fwd.split(',').map((s) => s.trim());
-      const idx = hops.length - trustedProxyCount - 1;
-      if (idx >= 0 && hops[idx]) {
-        return hops[idx];
-      }
-    }
-  }
-  return req.header('x-real-ip') ?? 'unknown';
 }
 
 /**
@@ -114,7 +95,7 @@ export function adminRouter(
         data: {
           action: 'ADMIN_JOB_TRIGGERED',
           actorUserId: null,
-          ip: adminClientIp(c.req, trustedProxyCount),
+          ip: clientIp(c, trustedProxyCount),
         },
       })
       .catch((err) => {

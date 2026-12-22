@@ -46,6 +46,7 @@
       "name": "@ai-agents-observability/ingest",
       "version": "3.3.0",
       "dependencies": {
+        "@ai-agents-observability/access": "workspace:*",
         "@ai-agents-observability/actions": "workspace:*",
         "@ai-agents-observability/auth": "workspace:*",
         "@ai-agents-observability/db": "workspace:*",
