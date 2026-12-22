@@ -11,6 +11,7 @@ import {
   describeRedirect,
   displayClientName,
   grantableScopes,
+  groupChanges,
   groupConnections,
   isSameOriginPost,
   parseConsentError,
@@ -322,6 +323,27 @@ describe('confirmationStatus', () => {
     expect(confirmationStatus({ approvedAt: null, consumedAt: now, expiresAt: future }, now)).toBe(
       'denied',
     );
+    // Approved but not used in time: the agent can no longer apply it.
+    expect(confirmationStatus({ approvedAt: past, consumedAt: null, expiresAt: past }, now)).toBe(
+      'approval_expired',
+    );
+  });
+});
+
+describe('groupChanges', () => {
+  const change = (field: string) => ({ after: 'a', before: null, field });
+  it('puts consecutive changes about one thing together and drops none', () => {
+    const groups = groupChanges([
+      change('role'),
+      change('grant 1 of 2: person'),
+      change('grant 1 of 2: reason'),
+      change('grant 2 of 2: person'),
+    ]);
+    expect(groups.map((g) => [g.label, g.changes.map((c) => c.field)])).toEqual([
+      [null, ['role']],
+      ['grant 1 of 2', ['person', 'reason']],
+      ['grant 2 of 2', ['person']],
+    ]);
   });
 });
 

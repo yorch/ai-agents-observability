@@ -5,6 +5,7 @@ const CONF_ID = '917ae065-bc20-4c85-8fe1-028bcb440839';
 const APP = 'https://app.example.com';
 
 const mocks = vi.hoisted(() => ({
+  appBaseUrl: { value: undefined as string | undefined },
   approveAuthorizationRequest: vi.fn(),
   approveConfirmation: vi.fn(),
   currentUser: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock('@ai-agents-observability/oauth', async () => {
 vi.mock('@/lib/auth', () => ({ currentUser: mocks.currentUser }));
 vi.mock('@/lib/config', () => ({
   getConfig: () => ({
-    appBaseUrl: APP,
+    appBaseUrl: mocks.appBaseUrl.value,
     isProduction: true,
     mcpPublicUrl: 'https://mcp.example.com',
     trustedProxyCount: mocks.proxyCount.value,
@@ -52,10 +53,12 @@ vi.mock('@/lib/oauth-consent', async () => {
 });
 
 import { OAuthError } from '@ai-agents-observability/oauth';
+import { NextRequest } from 'next/server';
 
 import { POST as approvePost } from '../src/app/oauth/approve/decision/route';
 import { POST as consentPost } from '../src/app/oauth/consent/decision/route';
 import { buildOAuthCsp } from '../src/lib/security-headers';
+import { proxy } from '../src/proxy';
 
 function post(
   path: string,
@@ -102,6 +105,7 @@ const consentFields = (over: Record<string, string | string[]> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.appBaseUrl.value = APP;
   mocks.proxyCount.value = undefined;
   mocks.currentUser.mockResolvedValue({ id: 'u1', orgRole: 'MEMBER' });
   mocks.loadGrantableScopes.mockResolvedValue(['me:read', 'me:write', 'me:privacy']);
@@ -120,6 +124,53 @@ beforeEach(() => {
   });
 });
 
+/**
+ * The `Origin` a browser puts on a same-origin form POST, given the referrer policy of the
+ * page holding the form (Fetch, "append a request `Origin` header").
+ */
+function browserOrigin(policy: string | null, pageOrigin: string): string {
+  return policy === 'no-referrer' ? 'null' : pageOrigin;
+}
+
+describe.each([
+  ['consent', '/oauth/consent', consentPost, () => mocks.approveAuthorizationRequest],
+  ['approve', '/oauth/approve', approvePost, () => mocks.approveConfirmation],
+] as const)('a real form submit from the %s page', (_n, path, handler, applied) => {
+  const fields = {
+    ...consentFields(),
+    approval_nonce: 'NONCE',
+    c: CONF_ID,
+    confirmation: CONF_ID,
+  };
+
+  it.each([['https://app.example.com'], ['http://localhost:3000'], ['http://127.0.0.1:3000']])(
+    'is accepted at %s with the Origin the page policy makes the browser send',
+    async (app) => {
+      mocks.appBaseUrl.value = app;
+      const page = proxy(
+        new NextRequest(`${app}${path}?request=x`, { headers: { cookie: 'cc_access=t' } }),
+      );
+      const origin = browserOrigin(page.headers.get('referrer-policy'), app);
+      const res = await handler(
+        post(`${path}/decision`, fields, { origin, 'sec-fetch-site': 'same-origin' }),
+      );
+      expect(res.status).toBe(303);
+      expect(applied()).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([['http://app.example.com'], [undefined]])(
+    'answers with what to fix, not a 500, when APP_BASE_URL is %s',
+    async (app) => {
+      mocks.appBaseUrl.value = app;
+      const res = await handler(post(`${path}/decision`, fields));
+      expect(res.status).toBe(503);
+      expect(await res.text()).toContain('APP_BASE_URL');
+      expect(applied()).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('POST /oauth/consent/decision', () => {
   it('approves and answers 303 to the client redirect with no-store, frame-deny headers', async () => {
     const res = await consentPost(post('/oauth/consent/decision', consentFields()));
@@ -133,7 +184,7 @@ describe('POST /oauth/consent/decision', () => {
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(res.headers.get('content-security-policy')).not.toContain('form-action');
-    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('referrer-policy')).toBe('same-origin');
     expect(mocks.approveAuthorizationRequest).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -150,6 +201,7 @@ describe('POST /oauth/consent/decision', () => {
     ['https', 'https://client.example/cb'],
     ['loopback v4', 'http://127.0.0.1:4455/cb'],
     ['loopback v6', 'http://[::1]:4455/cb'],
+    ['localhost', 'http://localhost:4455/cb'],
     ['custom scheme', 'cursor://anysphere.cursor-mcp/oauth/callback'],
   ])('redirects to a %s client', async (_n, uri) => {
     mocks.getPendingRequest.mockResolvedValue(pendingFor(uri));

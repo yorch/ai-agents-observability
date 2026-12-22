@@ -40,6 +40,24 @@ describe('publicAppOrigin', () => {
       }),
     ).toThrow('APP_BASE_URL must use HTTPS in production');
   });
+
+  it.each(['http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000'])(
+    'accepts plain http on this machine in production: %s',
+    (appBaseUrl) => {
+      expect(publicAppOrigin({ appBaseUrl, isProduction: true, requestUrl: 'http://x/' })).toBe(
+        appBaseUrl,
+      );
+    },
+  );
+
+  it.each(['http://localhost.example.com', 'http://app.localhost:3000', 'http://127.0.0.2'])(
+    'still requires HTTPS for %s',
+    (appBaseUrl) => {
+      expect(() =>
+        publicAppOrigin({ appBaseUrl, isProduction: true, requestUrl: 'http://x/' }),
+      ).toThrow('must use HTTPS');
+    },
+  );
 });
 
 describe('oauthCallbackUrl', () => {

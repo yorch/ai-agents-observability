@@ -20,6 +20,7 @@ import {
   sanitizeClientName,
 } from '@ai-agents-observability/oauth';
 import { isStepUpScope, isUuid, SCOPES, type Scope } from '@ai-agents-observability/schemas';
+import { publicAppOrigin } from './oauth-origin';
 
 // ── Headers ──────────────────────────────────────────────────────────────────
 
@@ -104,6 +105,36 @@ export function isSameOriginPost(headers: Pick<Headers, 'get'>, expectedOrigin: 
   }
   const site = headers.get('sec-fetch-site');
   return site === null || site === 'same-origin';
+}
+
+/**
+ * Why a decision POST cannot be accepted, or null when it can. A server whose public
+ * address is missing or not https cannot check the origin, which is for the operator to fix:
+ * say that, instead of failing with an unexplained 500.
+ */
+export function refuseDecisionPost(
+  req: Request,
+  config: { appBaseUrl?: string | undefined; isProduction: boolean },
+): { body: string; status: number } | null {
+  let expected: string;
+  try {
+    expected = publicAppOrigin({
+      appBaseUrl: config.appBaseUrl,
+      isProduction: config.isProduction,
+      requestUrl: req.url,
+    });
+  } catch {
+    return {
+      body: 'Nothing was approved or denied: this server is not set up for it. Ask your operator to set APP_BASE_URL to the https address you use for this app.',
+      status: 503,
+    };
+  }
+  return isSameOriginPost(req.headers, expected)
+    ? null
+    : {
+        body: 'Cross-origin request refused. Nothing was approved or denied. Open the link from your agent again and decide on that page.',
+        status: 403,
+      };
 }
 
 // ── Scope tiers and the role filter ──────────────────────────────────────────
@@ -381,6 +412,29 @@ export function describeRedirect(uri: string): {
 /** One changed field; `null` means there is no value on that side. */
 export type ApprovalChange = { field: string; before: string | null; after: string | null };
 
+/** Changes that describe one thing (`grant 2 of 20: person`, `grant 2 of 20: id`, ...). */
+export type ApprovalGroup = { label: string | null; changes: ApprovalChange[] };
+
+/**
+ * Group consecutive changes that share a `<thing>: <field>` prefix, so a page shows one block
+ * per thing. Order is kept and no change is dropped; a field without a prefix stands alone.
+ */
+export function groupChanges(changes: readonly ApprovalChange[]): ApprovalGroup[] {
+  const groups: ApprovalGroup[] = [];
+  for (const c of changes) {
+    const at = c.field.indexOf(': ');
+    const label = at > 0 ? c.field.slice(0, at) : null;
+    const change = at > 0 ? { ...c, field: c.field.slice(at + 2) } : c;
+    const last = groups.at(-1);
+    if (last && last.label === label) {
+      last.changes.push(change);
+    } else {
+      groups.push({ changes: [change], label });
+    }
+  }
+  return groups;
+}
+
 export type ApprovalView = {
   /** The tool's fixed sentence, or null when the summary has none. */
   willChange: string | null;
@@ -454,20 +508,30 @@ export function approvalView(summary: unknown): ApprovalView {
   return view;
 }
 
-export type ConfirmationStatus = 'approved' | 'denied' | 'consumed' | 'expired' | 'pending';
+export type ConfirmationStatus =
+  | 'approved'
+  | 'approval_expired'
+  | 'denied'
+  | 'consumed'
+  | 'expired'
+  | 'pending';
 
 /** What an owner sees for their own confirmation that is no longer approvable. */
 export function confirmationStatus(
   row: { approvedAt: Date | null; consumedAt: Date | null; expiresAt: Date },
   now: Date,
 ): ConfirmationStatus {
+  const expired = row.expiresAt.getTime() <= now.getTime();
   if (row.approvedAt) {
-    return row.consumedAt ? 'consumed' : 'approved';
+    if (row.consumedAt) {
+      return 'consumed';
+    }
+    return expired ? 'approval_expired' : 'approved';
   }
   if (row.consumedAt) {
     return 'denied';
   }
-  return row.expiresAt.getTime() <= now.getTime() ? 'expired' : 'pending';
+  return expired ? 'expired' : 'pending';
 }
 
 /**

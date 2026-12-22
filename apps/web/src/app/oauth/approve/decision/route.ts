@@ -10,11 +10,10 @@ import {
   approvalPath,
   approvalView,
   denyConfirmation,
-  isSameOriginPost,
   isUuid,
+  refuseDecisionPost,
   withOAuthHeaders,
 } from '@/lib/oauth-consent';
-import { publicAppOrigin } from '@/lib/oauth-origin';
 import { getPrisma } from '@/lib/prisma';
 import { trustedClientIp } from '@/lib/request-meta';
 
@@ -44,24 +43,26 @@ export async function POST(req: Request): Promise<Response> {
   if (!config.mcpPublicUrl) {
     return text(404, 'Not found');
   }
-  const expected = publicAppOrigin({
-    appBaseUrl: config.appBaseUrl,
-    isProduction: config.isProduction,
-    requestUrl: req.url,
-  });
-  if (!isSameOriginPost(req.headers, expected)) {
-    return text(403, 'Cross-origin request refused');
+  const refused = refuseDecisionPost(req, config);
+  if (refused) {
+    return text(refused.status, refused.body);
   }
 
   let form: FormData;
   try {
     form = await req.formData();
   } catch {
-    return text(400, 'Bad request');
+    return text(
+      400,
+      'This form could not be read, so nothing was approved or denied. Open the link from your agent again.',
+    );
   }
   const id = field(form, 'c');
   if (!isUuid(id)) {
-    return text(400, 'Bad request');
+    return text(
+      400,
+      'This form could not be read, so nothing was approved or denied. Open the link from your agent again.',
+    );
   }
   const page = approvalPath(id) as string;
   const failed = see(approvalPath(id, 'invalid_request') as string);
@@ -105,7 +106,10 @@ export async function POST(req: Request): Promise<Response> {
       }
       return denied ? see(page) : failed;
     }
-    return text(400, 'Bad request');
+    return text(
+      400,
+      'This form could not be read, so nothing was approved or denied. Open the link from your agent again.',
+    );
   } catch (err) {
     if (err instanceof OAuthError) {
       return failed;
