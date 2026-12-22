@@ -30,6 +30,8 @@ async function headers() {
 }
 
 const nextConfig: NextConfig = {
+  // `next dev` would otherwise write its own block into the tracked AGENTS.md on every start.
+  agentRules: false,
   experimental: { useTypeScriptCli: true },
   headers,
   output: 'standalone',

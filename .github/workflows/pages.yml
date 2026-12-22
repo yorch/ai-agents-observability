@@ -8,6 +8,7 @@ on:
       - 'apps/site/**'
       - 'apps/web/src/fonts/**'
       - 'docs/**'
+      - 'packages/schemas/src/agent-registry.ts'
       - 'bun.lock'
       - 'package.json'
   workflow_dispatch:
