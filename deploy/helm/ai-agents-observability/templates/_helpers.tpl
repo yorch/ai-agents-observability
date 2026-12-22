@@ -77,14 +77,115 @@ Resolve pull policy for a service — falls back to global.
 {{- end -}}
 
 {{/*
-Resolve the DATABASE_URL: external if set, otherwise bundled TimescaleDB.
+Resolve the DATABASE_URL: external if set, otherwise bundled TimescaleDB. The
+credentials are URL-encoded: a password with @ : / ? # would otherwise move the
+host. (urlquery writes a space as "+", which a URL's userinfo reads literally.)
+Not used when externalDatabase.existingSecret is set; see databaseUrlEnv.
 */}}
 {{- define "ai-agents-observability.databaseUrl" -}}
 {{- if .Values.externalDatabase.url -}}
 {{- .Values.externalDatabase.url -}}
 {{- else -}}
-{{- printf "postgresql://%s:%s@%s-postgres:5432/%s" .Values.timescaledb.auth.username .Values.timescaledb.auth.password (include "ai-agents-observability.fullname" .) .Values.timescaledb.auth.database -}}
+{{- $user := .Values.timescaledb.auth.username | urlquery | replace "+" "%20" -}}
+{{- $password := .Values.timescaledb.auth.password | urlquery | replace "+" "%20" -}}
+{{- printf "postgresql://%s:%s@%s-postgres:5432/%s" $user $password (include "ai-agents-observability.fullname" .) .Values.timescaledb.auth.database -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Does the application use the database this chart runs? It decides when the
+migrations hook can run on install (templates/migrations.yaml).
+*/}}
+{{- define "ai-agents-observability.usesBundledDatabase" -}}
+{{- if and .Values.timescaledb.enabled (not .Values.externalDatabase.url) (not .Values.externalDatabase.existingSecret) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Name of the Secret the chart always renders for the backend credentials it was
+given as values (templates/backend-secret.yaml). Separate from
+secrets.secretName, which the operator may own (secrets.useExistingSecret).
+*/}}
+{{- define "ai-agents-observability.backendSecretName" -}}
+{{- printf "%s-backend" (include "ai-agents-observability.fullname" .) -}}
+{{- end -}}
+
+{{/*
+The shared env entries below exist once so that no service can drift from the
+others. Credentials always come from a Secret, never from a literal value.
+*/}}
+{{- define "ai-agents-observability.databaseUrlEnv" -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      {{- if .Values.externalDatabase.existingSecret }}
+      name: {{ .Values.externalDatabase.existingSecret }}
+      key: {{ .Values.externalDatabase.existingSecretKey }}
+      {{- else }}
+      name: {{ include "ai-agents-observability.backendSecretName" . }}
+      key: DATABASE_URL
+      {{- end }}
+{{- end -}}
+
+{{- define "ai-agents-observability.s3Env" -}}
+{{- $secret := include "ai-agents-observability.backendSecretName" . -}}
+{{- if and .Values.externalS3.endpoint .Values.externalS3.existingSecret -}}
+{{- $secret = .Values.externalS3.existingSecret -}}
+{{- end -}}
+- name: S3_ENDPOINT
+  value: {{ include "ai-agents-observability.s3Endpoint" . | quote }}
+- name: S3_BUCKET
+  value: {{ include "ai-agents-observability.s3Bucket" . | quote }}
+- name: S3_REGION
+  value: {{ include "ai-agents-observability.s3Region" . | quote }}
+- name: S3_FORCE_PATH_STYLE
+  value: {{ include "ai-agents-observability.s3ForcePathStyle" . | quote }}
+- name: S3_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: S3_ACCESS_KEY_ID
+- name: S3_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: S3_SECRET_ACCESS_KEY
+{{- end -}}
+
+{{/*
+One env entry read from the application Secret (secrets.secretName).
+Usage: {{ include "ai-agents-observability.secretEnv" (list . "KEY") }}, with a
+third argument "optional" when the service starts without it.
+*/}}
+{{- define "ai-agents-observability.secretEnv" -}}
+{{- $root := index . 0 -}}
+- name: {{ index . 1 }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $root.Values.secrets.secretName }}
+      key: {{ index . 1 }}
+      {{- if gt (len .) 2 }}
+      optional: true
+      {{- end }}
+{{- end -}}
+
+{{/*
+Roll the pods when a chart-rendered Secret changes: env from a secretKeyRef is
+only read at container start, and changing it does not change the pod spec.
+*/}}
+{{- define "ai-agents-observability.secretChecksums" -}}
+checksum/secret: {{ include (print .Template.BasePath "/secret.yaml") . | sha256sum }}
+checksum/backend-secret: {{ include (print .Template.BasePath "/backend-secret.yaml") . | sha256sum }}
+{{- end -}}
+
+{{/*
+Is the GitHub App service on? Unset means "when its credentials were given as
+values", so a default install does not run a pod that cannot start. With
+secrets.useExistingSecret the chart cannot see the Secret: set it explicitly.
+*/}}
+{{- define "ai-agents-observability.githubAppEnabled" -}}
+{{- if kindIs "invalid" .Values.githubApp.enabled -}}
+{{- if .Values.secrets.githubAppId -}}true{{- end -}}
+{{- else if .Values.githubApp.enabled -}}true{{- end -}}
 {{- end -}}
 
 {{/*
@@ -98,6 +199,14 @@ leave an install running with defaults the operator never chose.
 {{- end -}}
 {{- if and (not .Values.objectStore.enabled) (not .Values.externalS3.endpoint) -}}
 {{- fail "objectStore.enabled=false requires externalS3.endpoint (and its credentials); otherwise ingest and web point at an object store that does not exist." -}}
+{{- end -}}
+{{- if and (not .Values.timescaledb.enabled) (not .Values.externalDatabase.url) (not .Values.externalDatabase.existingSecret) -}}
+{{- fail "timescaledb.enabled=false requires externalDatabase.url or externalDatabase.existingSecret; otherwise every service points at a database that does not exist." -}}
+{{- end -}}
+{{- if and (include "ai-agents-observability.githubAppEnabled" .) (not .Values.secrets.useExistingSecret) -}}
+{{- if not (and .Values.secrets.githubAppId .Values.secrets.githubAppPrivateKey .Values.secrets.githubAppWebhookSecret) -}}
+{{- fail "The github-app service is enabled but cannot start without secrets.githubAppId, secrets.githubAppPrivateKey and secrets.githubAppWebhookSecret. Set all three, or set githubApp.enabled=false if you do not use the GitHub App." -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.objectStore.enabled (not .Values.externalS3.endpoint) -}}
 {{- if lt (len .Values.objectStore.auth.secretAccessKey) 16 -}}
@@ -165,4 +274,11 @@ Resolve S3 settings: external if set, otherwise the bundled Garage store.
 {{- else -}}
 {{- "true" -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+In-cluster URL of the ingest service.
+*/}}
+{{- define "ai-agents-observability.ingestUrl" -}}
+{{- printf "http://%s-ingest:%v" (include "ai-agents-observability.fullname" .) .Values.ingest.port -}}
 {{- end -}}

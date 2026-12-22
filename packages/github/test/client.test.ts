@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createGitHubClient, resolveApiBase } from '../src/client';
+import { createGitHubClient, normalizeGitHubHost, resolveApiBase } from '../src/client';
 import { getCurrentUser, getOrgTeams, getRepo, getTeamMembers } from '../src/helpers';
 
 // ── Mock fetch factory ────────────────────────────────────────────────────────
@@ -14,6 +14,25 @@ function makeFetch(responseBody: unknown) {
   );
 }
 
+// ── Host normalisation ────────────────────────────────────────────────────────
+
+describe('normalizeGitHubHost', () => {
+  it('prepends https:// to a bare host', () => {
+    expect(normalizeGitHubHost('github.com')).toBe('https://github.com');
+    expect(normalizeGitHubHost('ghe.acme.internal')).toBe('https://ghe.acme.internal');
+  });
+
+  it('leaves a full origin alone, minus a trailing slash', () => {
+    expect(normalizeGitHubHost('https://github.com/')).toBe('https://github.com');
+    expect(normalizeGitHubHost('http://ghe.local')).toBe('http://ghe.local');
+  });
+
+  it('defaults to github.com when unset or empty', () => {
+    expect(normalizeGitHubHost(undefined)).toBe('https://github.com');
+    expect(normalizeGitHubHost('')).toBe('https://github.com');
+  });
+});
+
 // ── URL routing ───────────────────────────────────────────────────────────────
 
 describe('createGitHubClient — base URL routing', () => {
@@ -23,6 +42,14 @@ describe('createGitHubClient — base URL routing', () => {
     await client.rest.users.getAuthenticated();
 
     expect(fetch).toHaveBeenCalledOnce();
+    const [url] = fetch.mock.calls[0] as [string, unknown];
+    expect(url).toMatch(/^https:\/\/api\.github\.com\//);
+  });
+
+  it('treats a bare "github.com" as github.com, not GHES', async () => {
+    const fetch = makeFetch({ email: null, id: 1, login: 'testuser', name: null });
+    const client = createGitHubClient({ fetch, host: 'github.com', token: 'ghs_test' });
+    await client.rest.users.getAuthenticated();
     const [url] = fetch.mock.calls[0] as [string, unknown];
     expect(url).toMatch(/^https:\/\/api\.github\.com\//);
   });

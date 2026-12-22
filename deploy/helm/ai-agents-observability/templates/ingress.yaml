@@ -35,7 +35,7 @@ spec:
     {{- end }}
 {{- end }}
 ---
-{{- if .Values.githubAppIngress.enabled -}}
+{{- if and .Values.githubAppIngress.enabled (include "ai-agents-observability.githubAppEnabled" .) }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -68,6 +68,43 @@ spec:
                 name: {{ include "ai-agents-observability.fullname" $ }}-github-app
                 port:
                   number: {{ $.Values.githubApp.port }}
+          {{- end }}
+    {{- end }}
+{{- end }}
+---
+{{- if and .Values.ingestIngress.enabled .Values.ingest.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "ai-agents-observability.fullname" . }}-ingest
+  labels:
+    {{- include "ai-agents-observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingest
+  {{- with .Values.ingestIngress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingestIngress.className }}
+  ingressClassName: {{ .Values.ingestIngress.className | quote }}
+  {{- end }}
+  {{- with .Values.ingestIngress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingestIngress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path | quote }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "ai-agents-observability.fullname" $ }}-ingest
+                port:
+                  number: {{ $.Values.ingest.port }}
           {{- end }}
     {{- end }}
 {{- end -}}

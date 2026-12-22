@@ -1,6 +1,6 @@
 # Build from source
 
-Deploy the full stack by building all four application images from source on your own infrastructure. No pre-built images are pulled from any external registry.
+Deploy the full stack by building all five application images from source on your own infrastructure. No pre-built images are pulled from any external registry.
 
 ## When to use this path
 
@@ -41,7 +41,7 @@ just prod-source-up
 ```
 
 This single command:
-- Builds all four application images locally (`web`, `ingest`, `github-app`, `migrations-runner`)
+- Builds all five application images locally (`web`, `ingest`, `github-app`, `mcp`, `migrations-runner`)
 - Starts the infra stack (TimescaleDB, Garage object store, Prometheus, Grafana)
 - Runs migrations (one-shot, gates the app services)
 - Starts the app services

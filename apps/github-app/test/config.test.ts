@@ -1,32 +1,11 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadConfig, normalizeHost } from '../src/config';
+import { loadConfig } from '../src/config';
 import { loadAppPrivateKey } from '../src/lib/app-private-key';
 import { getAppJwt } from '../src/lib/installation-token';
 
-describe('normalizeHost', () => {
-  it('prepends https:// to a bare host (shared .env compatibility)', () => {
-    expect(normalizeHost('github.com')).toBe('https://github.com');
-    expect(normalizeHost('ghe.acme.internal')).toBe('https://ghe.acme.internal');
-  });
-
-  it('leaves a full URL untouched', () => {
-    expect(normalizeHost('https://github.com')).toBe('https://github.com');
-    expect(normalizeHost('http://ghe.local')).toBe('http://ghe.local');
-  });
-
-  it('drops a trailing slash', () => {
-    expect(normalizeHost('https://github.com/')).toBe('https://github.com');
-    expect(normalizeHost('ghe.local/')).toBe('https://ghe.local');
-  });
-
-  it('passes through undefined', () => {
-    expect(normalizeHost(undefined)).toBeUndefined();
-  });
-});
-
-describe('GitHub App private key', () => {
+describe('loadConfig', () => {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const pem = (type: 'pkcs1' | 'pkcs8') => privateKey.export({ format: 'pem', type }) as string;
   const b64 = (value: string) => Buffer.from(value).toString('base64');
@@ -58,5 +37,13 @@ describe('GitHub App private key', () => {
     expect(() => configWithKey(b64(ec.export({ format: 'pem', type: 'pkcs8' }) as string))).toThrow(
       /GITHUB_APP_PRIVATE_KEY must be/,
     );
+  });
+
+  // The normalisation rules themselves are tested in packages/github.
+  it('accepts a bare GITHUB_HOST (shared env file compatibility)', () => {
+    vi.stubEnv('GITHUB_HOST', 'github.com');
+    expect(configWithKey(b64(pem('pkcs1'))).github_host).toBe('https://github.com');
+    vi.stubEnv('GITHUB_HOST', undefined);
+    expect(configWithKey(b64(pem('pkcs1'))).github_host).toBe('https://github.com');
   });
 });
