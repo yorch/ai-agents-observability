@@ -20,7 +20,12 @@ per-agent + versioned, ETag'd), `admin.ts` (`POST /admin/jobs/:name/run`).
 `/health` and `/metrics` are public and do no DB work. `/readyz` is public but
 probes Postgres and S3 on every call — it is for internal orchestrators (Docker
 healthcheck, load balancer), not for untrusted clients, and is not exposed
-through the production Traefik allowlist.
+through the production Traefik allowlist. The hook also reads its `checks.postgres`.
+
+**An outage is a 503, never a 500.** The hook deletes a payload after ten 500s, so
+`app.onError` answers 503 with `Retry-After` when Postgres or S3 could not be reached or
+could not serve (`src/lib/unavailable.ts`). A route that catches such an error itself must
+do the same.
 
 ## Redaction is not optional
 
