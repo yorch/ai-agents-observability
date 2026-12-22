@@ -82,7 +82,7 @@ services:
   # it. Permissions are left alone. A filesystem that refuses chown only warns:
   # the service then reports its own error.
   data-permissions:
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     user: "0:0"
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -98,7 +98,7 @@ services:
     restart: "no"
 
   prometheus:
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     depends_on:
       data-permissions:
         condition: service_completed_successfully
