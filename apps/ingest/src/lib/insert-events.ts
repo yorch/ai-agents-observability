@@ -16,21 +16,35 @@ type RawDb = {
 
 export type InsertResult = {
   accepted: number;
-  acceptedEventIds: Set<string>;
+  /** The events this call stored, each once: the only ones to add to session totals. */
+  acceptedEvents: Event[];
   deduped: number;
   /** Models seen in this batch that were absent from the price table. */
   unknownModels: Set<string>;
 };
 
+/** The unique key `events` dedupes on. */
+const eventKey = (eventId: string, ts: Date | string) => `${eventId}|${new Date(ts).getTime()}`;
+
 export async function insertEventsBatch(
   db: RawDb,
-  events: Event[],
+  batch: Event[],
   userId: string,
   priceTables: PriceTableRegistry,
 ): Promise<InsertResult> {
   const unknownModels = new Set<string>();
+  // The INSERT stores a repeated event once and cannot say which copy it kept, so drop
+  // repeats here or the caller would count each copy.
+  const unique = new Map<string, Event>();
+  for (const e of batch) {
+    const key = eventKey(e.event_id, e.ts);
+    if (!unique.has(key)) {
+      unique.set(key, e);
+    }
+  }
+  const events = [...unique.values()];
   if (events.length === 0) {
-    return { accepted: 0, acceptedEventIds: new Set(), deduped: 0, unknownModels };
+    return { accepted: 0, acceptedEvents: [], deduped: 0, unknownModels };
   }
 
   // One run_kind per session for the whole batch, by the same merge rule
@@ -117,10 +131,10 @@ export async function insertEventsBatch(
     )`;
   });
 
-  // RETURNING tells us exactly which event_ids were newly inserted vs dropped
+  // RETURNING tells us exactly which events were newly inserted vs dropped
   // by ON CONFLICT. The caller needs this to avoid double-counting session
   // aggregates when a retry replays an already-accepted batch.
-  const returned = await db.$queryRaw<{ event_id: string }[]>(
+  const returned = await db.$queryRaw<{ event_id: string; ts: Date }[]>(
     Prisma.sql`
       INSERT INTO events (
         event_id, session_id, user_id, ts,
@@ -136,16 +150,16 @@ export async function insertEventsBatch(
         mode, run_kind, notification_kind, metadata
       ) VALUES ${Prisma.join(rows)}
       ON CONFLICT (event_id, ts) DO NOTHING
-      RETURNING event_id
+      RETURNING event_id, ts
     `,
   );
 
-  const acceptedEventIds = new Set(returned.map((r) => r.event_id));
+  const stored = new Set(returned.map((r) => eventKey(r.event_id, r.ts)));
 
   return {
-    accepted: acceptedEventIds.size,
-    acceptedEventIds,
-    deduped: events.length - acceptedEventIds.size,
+    accepted: returned.length,
+    acceptedEvents: events.filter((e) => stored.has(eventKey(e.event_id, e.ts))),
+    deduped: batch.length - returned.length,
     unknownModels,
   };
 }

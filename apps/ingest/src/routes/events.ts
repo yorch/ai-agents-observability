@@ -189,7 +189,7 @@ export function eventsRouter(
 
       // Insert events and aggregate sessions atomically. If aggregation fails
       // after the events commit, a retry would replay the same event_ids — but
-      // ON CONFLICT DO NOTHING swallows them, leaving acceptedEventIds empty and
+      // ON CONFLICT DO NOTHING swallows them, leaving acceptedEvents empty and
       // the session aggregate never updated (permanent, unrecoverable drift). A
       // single transaction makes the retry re-insert AND re-aggregate together.
       const store = () =>
@@ -211,9 +211,7 @@ export function eventsRouter(
             const insertedTx = await insertEventsBatch(tx, ownEvents, userId, priceTables);
 
             // Only feed newly-inserted events into the per-session accumulator.
-            const acceptedEventsTx = ownEvents.filter((e) =>
-              insertedTx.acceptedEventIds.has(e.event_id),
-            );
+            const acceptedEventsTx = insertedTx.acceptedEvents;
             const aggregatedTx = await upsertSessions(
               tx,
               acceptedEventsTx,

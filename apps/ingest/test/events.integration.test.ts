@@ -56,7 +56,12 @@ describe('POST /v1/events', () => {
     // insertEventsBatch now uses RETURNING — surface the inserted id.
     dbStub.$queryRaw = vi
       .fn()
-      .mockResolvedValue([{ event_id: '01906a44-0000-7000-8000-000000000001' }]);
+      .mockResolvedValue([
+        {
+          event_id: BATCH_FIXTURE.events[0]?.event_id,
+          ts: new Date(BATCH_FIXTURE.events[0]?.ts ?? 0),
+        },
+      ]);
     // upsertSessions still uses $executeRaw.
     dbStub.$executeRaw = vi.fn().mockResolvedValue(1);
 
@@ -92,7 +97,12 @@ describe('POST /v1/events', () => {
     };
     dbStub.$queryRaw = vi
       .fn()
-      .mockResolvedValue([{ event_id: '01906a44-0000-7000-8000-000000000001' }]);
+      .mockResolvedValue([
+        {
+          event_id: BATCH_FIXTURE.events[0]?.event_id,
+          ts: new Date(BATCH_FIXTURE.events[0]?.ts ?? 0),
+        },
+      ]);
     dbStub.$executeRaw = vi.fn().mockResolvedValue(1);
 
     // One valid SessionStart + one invalid PostToolUse (missing the required
