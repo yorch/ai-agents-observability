@@ -8,6 +8,7 @@ import { MIN_JUSTIFICATION_LENGTH, normalizeJustification } from '@/lib/audit';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
 import { resolveOrgSessionAccess } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { getSession, getSessionOrgContext } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
@@ -22,7 +23,7 @@ export default async function OrgTranscriptPage({
   params: Promise<PageParams>;
   searchParams: Promise<SearchParams>;
 }) {
-  const { id } = await params;
+  const { id } = await pageParams(params);
   const user = await currentUser();
   if (!user) {
     return redirectToLogin();

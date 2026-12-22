@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { EmptyState, PageHeader } from '@/components/ui';
 import '@/lib/queries-config';
 import { requireOrgViewer } from '@/lib/roles';
+import { teamHref } from '@/lib/team-path';
 export const dynamic = 'force-dynamic';
 
 export default async function OrgTeamsPage() {
@@ -25,7 +26,7 @@ export default async function OrgTeamsPage() {
           {teams.map((team) => (
             <Link
               key={team.id}
-              href={`/team/${team.githubSlug}`}
+              href={teamHref(team.githubSlug)}
               className="group rounded-lg border border-border bg-surface p-4 transition-colors hover:border-border-strong hover:bg-surface-2"
             >
               <div className="flex items-start justify-between gap-2">

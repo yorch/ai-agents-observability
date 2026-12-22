@@ -1,13 +1,14 @@
 import { agentDisplayName } from '@ai-agents-observability/schemas';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { ArrowLeftIcon } from '@/components/icons';
 import { TranscriptPanel } from '@/components/me/TranscriptPanel';
 import { EmptyState } from '@/components/ui';
-import { AuditAction, writeAuditLog } from '@/lib/audit';
 import { fmtDateTime } from '@/lib/fmt';
-import { requireTeamLead } from '@/lib/roles';
+import { getTeamRole, isLeadOrAbove, requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { getSession } from '@/lib/sessions-queries';
+import { teamApiHref, teamHref } from '@/lib/team-path';
 import { getMemberForTeam } from '@/lib/team-queries';
 
 export const dynamic = 'force-dynamic';
@@ -19,8 +20,15 @@ export default async function TeamMemberTranscriptPage({
 }: {
   params: Promise<PageParams>;
 }) {
-  const { id, login, slug } = await params;
+  const { id, login, slug } = await pageParams(params);
   const { teamId, user } = await requireTeamLead(slug);
+
+  // Member transcripts are for the team's own leads: the API route has no org-admin bypass. An
+  // admin reads them on the org path, which has its own justification and audit rules.
+  const role = await getTeamRole(user.id, teamId);
+  if (!role || !isLeadOrAbove(role)) {
+    redirect(`/org/sessions/${id}/transcript`);
+  }
 
   const member = await getMemberForTeam(teamId, login);
   if (!member?.canViewStats) {
@@ -37,7 +45,7 @@ export default async function TeamMemberTranscriptPage({
       <div className="space-y-6">
         <div className="flex items-center gap-3">
           <Link
-            href={`/team/${slug}/member/${login}/sessions/${id}`}
+            href={teamHref(slug, 'member', login, 'sessions', id)}
             className="inline-flex items-center gap-1 text-sm text-text-2 hover:text-text"
           >
             <ArrowLeftIcon /> Session
@@ -48,20 +56,13 @@ export default async function TeamMemberTranscriptPage({
     );
   }
 
-  // P3-005: fire-and-forget audit — never throws, errors logged to stderr.
-  void writeAuditLog({
-    action: AuditAction.VIEW_TRANSCRIPT,
-    actorUserId: user.id,
-    targetSessionId: id,
-    targetUserId: member.userId,
-  });
-
-  const apiUrl = `/api/team/${slug}/member/${login}/transcripts/${id}`;
+  // The API route below is the single audit point for transcript content.
+  const apiUrl = teamApiHref(slug, 'member', login, 'transcripts', id);
 
   return (
     <TranscriptPanel
       apiUrl={apiUrl}
-      backHref={`/team/${slug}/member/${login}/sessions/${id}`}
+      backHref={teamHref(slug, 'member', login, 'sessions', id)}
       hasTranscript={Boolean(session.transcriptS3Key)}
       labels={{
         assistant: agentDisplayName(session.agentType),

@@ -7,6 +7,8 @@ import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { getAttributionCoverage } from '@/lib/attribution-coverage';
 import { fmtUsdOrDash } from '@/lib/fmt';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
+import { teamHref } from '@/lib/team-path';
 import {
   getTeamSkillCostComparison,
   getTeamSkillDailyTrend,
@@ -25,7 +27,7 @@ export default async function TeamSkillDetailPage({
   params: Promise<{ slug: string; kind: string; name: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug, kind: rawKind, name: encodedName } = await params;
+  const { slug, kind: rawKind, name } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
 
@@ -33,7 +35,6 @@ export default async function TeamSkillDetailPage({
     notFound();
   }
   const kind = rawKind as 'skill' | 'slash';
-  const name = decodeURIComponent(encodedName);
 
   const { teamId, teamName } = await requireTeamLead(slug);
   const since = daysAgo(range);
@@ -61,7 +62,7 @@ export default async function TeamSkillDetailPage({
           <p className="text-xs text-text-3 uppercase tracking-wider mb-1">
             <span>{teamName}</span>
             {' / '}
-            <Link href={`/team/${slug}/skills`} className="hover:text-text-2">
+            <Link href={teamHref(slug, 'skills')} className="hover:text-text-2">
               Skills
             </Link>
             {' / '}
@@ -155,7 +156,7 @@ export default async function TeamSkillDetailPage({
               <Row key={u.githubLogin ?? i}>
                 <Cell>
                   <Link
-                    href={`/team/${slug}/member/${u.githubLogin}`}
+                    href={teamHref(slug, 'member', u.githubLogin)}
                     className="text-text hover:text-text"
                   >
                     {u.displayName ?? u.githubLogin}

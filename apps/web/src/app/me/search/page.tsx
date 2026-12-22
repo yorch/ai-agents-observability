@@ -3,6 +3,7 @@ import { Button, Card, Input } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDateTime } from '@/lib/fmt';
 import { parsePageParam } from '@/lib/pagination';
+import { textParam } from '@/lib/route-params';
 import { MIN_QUERY_LENGTH, searchOwnTranscripts } from '@/lib/search-queries';
 
 export const dynamic = 'force-dynamic';
@@ -18,8 +19,7 @@ export default async function MeSearchPage({
   }
 
   const params = await searchParams;
-  const rawQuery = params.q ?? '';
-  const query = rawQuery.trim();
+  const query = textParam(params.q);
   const page = parsePageParam(params.page);
 
   const tooShort = query.length > 0 && query.length < MIN_QUERY_LENGTH;
@@ -42,7 +42,7 @@ export default async function MeSearchPage({
         <Input
           type="text"
           name="q"
-          defaultValue={rawQuery}
+          defaultValue={query}
           placeholder="Search your transcripts…"
           aria-label="Search your transcripts"
           className="flex-1"

@@ -45,8 +45,11 @@ export default async function SettingsAuditPage({
   const page = parsePageParam(params.page);
   const actionFilter =
     params.action && VALID_ACTIONS.has(params.action) ? params.action : undefined;
-  const daysFilter = params.days ? parseInt(params.days, 10) : undefined;
-  const since = daysFilter && daysFilter > 0 ? daysAgo(daysFilter) : undefined;
+  // Only the offered periods: an arbitrary number can fall outside the range of a date.
+  const daysFilter = DATE_OPTIONS.find(
+    (o) => o.days !== null && String(o.days) === params.days,
+  )?.days;
+  const since = daysFilter ? daysAgo(daysFilter) : undefined;
 
   const { rows, total } = await getAuditLog(
     user.id,
@@ -106,8 +109,8 @@ export default async function SettingsAuditPage({
           if (actionFilter) {
             p.set('action', actionFilter);
           }
-          if (params.days) {
-            p.set('days', params.days);
+          if (daysFilter) {
+            p.set('days', String(daysFilter));
           }
           p.set('page', String(n));
           return `?${p.toString()}`;

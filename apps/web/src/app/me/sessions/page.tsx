@@ -7,6 +7,7 @@ import { currentUser, redirectToLogin } from '@/lib/auth';
 import { getJiraBase } from '@/lib/config';
 import { parsePageParam } from '@/lib/pagination';
 import '@/lib/queries-config';
+import { agentParam, textParam } from '@/lib/route-params';
 import { type FrictionBand, listDistinctRepos, listSessions } from '@/lib/sessions-queries';
 
 export const dynamic = 'force-dynamic';
@@ -68,10 +69,10 @@ export default async function SessionsPage({
 
   const params = await searchParams;
   const page = parsePageParam(params.page);
-  const repo = params.repo || undefined;
+  const repo = textParam(params.repo) || undefined;
   const status = params.status || undefined;
-  const shape = params.shape || undefined;
-  const agent = params.agent || undefined;
+  const shape = textParam(params.shape) || undefined;
+  const agent = agentParam(params.agent);
   const mode = (PERMISSION_MODES as readonly string[]).includes(params.mode ?? '')
     ? params.mode
     : undefined;

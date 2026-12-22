@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Cell, EmptyState, Row, Table } from '@/components/ui';
 import { fmtDurationSec, fmtUsdSession } from '@/lib/fmt';
+import { teamApiHref, teamHref } from '@/lib/team-path';
 
 // E4: Client component that subscribes to the active sessions SSE stream and
 // renders a live table of in-progress sessions for team leads.
@@ -35,7 +36,7 @@ export function ActiveSessionStream({ slug }: { slug: string }) {
   const [lastUpdate, setLastUpdate] = useState<number | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
 
-  const streamUrl = `/api/team/${slug}/sessions/stream`;
+  const streamUrl = teamApiHref(slug, 'sessions', 'stream');
 
   const handleData = useCallback((data: StreamData) => {
     if (data.event === 'end') {
@@ -172,14 +173,14 @@ export function ActiveSessionStream({ slug }: { slug: string }) {
         ]}
       >
         {sessions.map((s) => {
-          const sessionPath = `/team/${slug}/sessions/${s.sessionId}`;
+          const sessionPath = teamHref(slug, 'sessions', s.sessionId);
           const lastEventMs = Date.now() - new Date(s.lastEventAt).getTime();
           const startedMs = Date.now() - new Date(s.startedAt).getTime();
           return (
             <Row key={s.sessionId}>
               <Cell className="text-text-2 text-xs">
                 {s.ownerLogin ? (
-                  <Link href={`/team/${slug}/member/${s.ownerLogin}`} className="hover:text-text">
+                  <Link href={teamHref(slug, 'member', s.ownerLogin)} className="hover:text-text">
                     {s.ownerDisplayName ?? `@${s.ownerLogin}`}
                   </Link>
                 ) : (

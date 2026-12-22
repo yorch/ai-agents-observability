@@ -3,7 +3,9 @@ import { ScopedTrendCharts } from '@/components/team-org/ScopedTrendCharts';
 import { EmptyState, PageHeader } from '@/components/ui';
 import { parseReportRange } from '@/lib/reporting-range';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { getTeamCostDuration } from '@/lib/scatter-queries';
+import { teamHref } from '@/lib/team-path';
 import { resolveTeamVisibility } from '@/lib/team-queries';
 import {
   getTeamActivityHeatmap,
@@ -20,7 +22,7 @@ export default async function TeamTrendsPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string; from?: string; to?: string; tz?: string; repo?: string }>;
 }) {
-  const { slug } = await params;
+  const { slug } = await pageParams(params);
   const search = await searchParams;
   const window = parseReportRange(search);
   // A custom from/to window is not a preset — see the note on /org/trends.
@@ -43,7 +45,7 @@ export default async function TeamTrendsPage({
       <PageHeader
         action={
           <ReportRangeControls
-            basePath={`/team/${slug}/trends`}
+            basePath={teamHref(slug, 'trends')}
             range={range}
             from={search.from}
             to={search.to}

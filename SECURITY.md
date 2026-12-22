@@ -30,6 +30,13 @@ security issue, please report it responsibly:
   distinguish `ACCESS`, `REFRESH`, and `HOOK`. A hook token cannot be used as a
   dashboard access token, and a refresh token cannot be used as a hook token —
   each verification path checks the expected kind and rejects mismatches.
+- **Refresh rotation:** Each web refresh token works once. A second use within 60
+  seconds is a benign race between tabs (409, nothing revoked). Later reuse is
+  treated as theft and ends all of that user's web sessions; CLI hook tokens are
+  not affected. Signing out ends all of the user's web sessions.
+- **Cross-site requests:** POST routes that act on the session cookie require
+  `Sec-Fetch-Site: same-origin` or, over plain HTTP, an `Origin` matching the
+  request host or `APP_BASE_URL`.
 - **Password hashing:** scrypt with timing-safe comparison. Parameters are
   tuned for a server-side cost of ~100 ms. A dummy hash is verified on every
   login attempt (even for non-existent emails) so response time does not reveal
@@ -37,7 +44,9 @@ security issue, please report it responsibly:
 - **Login rate limiting:** In-process rate limiting on both password-based
   login endpoints (dashboard `/api/auth/password` and CLI `/api/auth/token`) —
   5 failed attempts per (IP, email) pair per 15-minute window before a 429 is
-  returned. Successful logins reset the counter. See "Known limitations" for
+  returned, and 20 per email from any address. An attempt counts before the
+  password is checked, so a parallel burst cannot exceed the limit, and at most 4
+  checks run at once (overflow gets a 503). Successful logins reset the counter. See "Known limitations" for
   the multi-instance caveat.
 
 ## Authorization
@@ -191,8 +200,9 @@ HSTS, Content-Security-Policy, X-Frame-Options (`DENY`), X-Content-Type-Options
 Permissions-Policy. The CSP allows `'unsafe-inline'` on `script-src` and
 `style-src` because Next.js injects inline hydration scripts and the theme
 toggle uses `dangerouslySetInnerHTML`. The reverse proxy (Traefik, nginx, or a
-CDN) can tighten these further — e.g. submit the domain to the HSTS preload
-list, or switch to a nonce-based CSP generated per-request in middleware.
+CDN) can tighten these further — e.g. add `includeSubDomains; preload` to HSTS
+(the app sends only `max-age`, because the rest affects your other hosts) and submit
+the domain to the preload list, or switch to a nonce-based CSP generated per-request in middleware.
 
 ## Known limitations
 

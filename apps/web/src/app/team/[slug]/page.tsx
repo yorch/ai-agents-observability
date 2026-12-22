@@ -17,6 +17,7 @@ import { fmtUsd } from '@/lib/fmt';
 import { getModelPolicies } from '@/lib/model-policy';
 import { getTeamOversight } from '@/lib/oversight-queries';
 import { requireTeamLead } from '@/lib/roles';
+import { pageParams } from '@/lib/route-params';
 import { computeRoutingRecommendations } from '@/lib/routing-queries';
 import {
   getTeamModelMix,
@@ -36,7 +37,7 @@ export default async function TeamOverviewPage({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ range?: string }>;
 }) {
-  const { slug } = await params;
+  const { slug } = await pageParams(params);
   const { range: rangeParam } = await searchParams;
   const range = ([7, 30, 90].includes(Number(rangeParam)) ? Number(rangeParam) : 30) as 7 | 30 | 90;
   const since = daysAgo(range);
