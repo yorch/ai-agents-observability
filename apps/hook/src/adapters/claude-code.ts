@@ -9,6 +9,7 @@ import {
   isAssistantEntry,
   isTranscriptEntry,
   type NumberedTurn,
+  type OpenCall,
   type RejectedCall,
   RejectionReader,
   subagentMetadata,
@@ -116,6 +117,8 @@ function renderSnippet(bin: string): string {
  * was measured in; `turns` is the assistant-turn ordinal, carried across reads so
  * `turn_number` keeps counting from where the previous Stop left off. `messageIds`
  * are the last API messages read, so one whose lines straddle two reads is billed once.
+ * `openCalls` are the tool calls read without their result, so a refusal that is written (or
+ * read) later still finds its call.
  *
  * WHY HERE AND NOT THE SQLITE QUEUE. The queue (lib/queue.ts) is the transport's,
  * opened by `hook-entry` purely to append rows; adding a cursor table would put a
@@ -126,7 +129,13 @@ function renderSnippet(bin: string): string {
  * once survived a "delete all local telemetry data". Codex's rollout cursors and
  * Gemini's token accumulators are already there; this is the same kind of thing.
  */
-type TurnCursor = { messageIds: string[]; offset: number; path: string | null; turns: number };
+type TurnCursor = {
+  messageIds: string[];
+  offset: number;
+  openCalls: OpenCall[];
+  path: string | null;
+  turns: number;
+};
 
 function cursorDir(): string {
   return agentStateDir('claude-code');
@@ -162,6 +171,7 @@ function readCursor(key: string, forPath: string): { cursor: TurnCursor; existed
         cursor: {
           messageIds: parsed.messageIds,
           offset: parsed.offset,
+          openCalls: Array.isArray(parsed.openCalls) ? parsed.openCalls : [],
           path: forPath,
           turns: typeof parsed.turns === 'number' ? parsed.turns : 0,
         },
@@ -171,7 +181,10 @@ function readCursor(key: string, forPath: string): { cursor: TurnCursor; existed
   } catch {
     // no cursor yet, or an unreadable one — start from the top of the file
   }
-  return { cursor: { messageIds: [], offset: 0, path: forPath, turns: 0 }, existed: false };
+  return {
+    cursor: { messageIds: [], offset: 0, openCalls: [], path: forPath, turns: 0 },
+    existed: false,
+  };
 }
 
 function writeCursor(key: string, cursor: TurnCursor): void {
@@ -288,7 +301,7 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
     const { lines, newOffset } = readNewLines(transcriptPath, cursor.offset);
 
     const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
-    const rejections = new RejectionReader();
+    const rejections = new RejectionReader(cursor.openCalls);
     const rejected: ConformantEvent[] = [];
     const minted: NewTurn[] = [];
     for (const line of lines) {
@@ -323,6 +336,7 @@ function stopWithUsage(raw: Record<string, unknown>): ConformantEvent[] | null {
       writeCursor(template.session_id, {
         messageIds: grouper.messageIdsThrough(grouper.count),
         offset: newOffset,
+        openCalls: rejections.open,
         path: transcriptPath,
         turns: grouper.count,
       }),
@@ -503,7 +517,7 @@ function* transcriptTail(
     return; // SessionEnd reads this file, after the parent's
   }
   const grouper = new TurnGrouper(cursor.turns, cursor.messageIds);
-  const rejections = new RejectionReader();
+  const rejections = new RejectionReader(cursor.openCalls);
   let rejected: ConformantEvent[] = [];
   let pending: NewTurn[] = [];
   let offset = cursor.offset; // where the next window starts
@@ -515,6 +529,7 @@ function* transcriptTail(
     const next: TurnCursor = {
       messageIds: grouper.messageIdsThrough(turns),
       offset: covered,
+      openCalls: rejections.open,
       path: transcriptPath,
       turns,
     };

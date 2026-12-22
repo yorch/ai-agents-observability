@@ -390,6 +390,7 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     JSON.parse(readFileSync(join(agentStateDir('claude-code'), `${SESSION_ID}.json`), 'utf8')) as {
       messageIds: string[];
       offset: number;
+      openCalls: [string, string][];
       path: string;
       turns: number;
     };
@@ -461,6 +462,10 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     expect(cursor()).toEqual({
       messageIds: [],
       offset: statSync(transcript).size,
+      openCalls: [
+        ['toolu_01A09q90qw90lq917835lq9', 'Bash'],
+        ['toolu_01B7XnkR3wQm2sLzH8yTqPaV', 'Read'],
+      ],
       path: transcript,
       turns: 3,
     });
@@ -488,6 +493,7 @@ describe('claudeCodeAdapter SessionEnd tail', () => {
     expect(cursor()).toEqual({
       messageIds: [],
       offset: through10,
+      openCalls: [],
       path: transcript,
       turns: 10,
     });
@@ -869,6 +875,51 @@ describe('claudeCodeAdapter refused calls', () => {
       }) ?? []),
     ];
     expect(denials(chunks.flatMap((c) => c.events)).map((e) => e.tool?.was_denied)).toEqual([true]);
+  });
+
+  it('finds the refusal when a Stop read the call but not yet its result', () => {
+    const [call, result] = refusedTurn().split(/(?<=\n)/) as [string, string];
+    writeFileSync(transcript, call);
+    expect(denials(batch())).toEqual([]);
+    writeFileSync(transcript, call + result);
+    const denied = denials(batch());
+    expect(denied.map((e) => [e.tool?.name, e.tool?.tool_use_id])).toEqual([['Bash', 'toolu_1']]);
+    expect(denials(batch())).toEqual([]);
+  });
+
+  it('finds the refusal when SessionEnd ran out of time between the two', () => {
+    // More than one read window, so the deadline falls between the call and its result.
+    const [call, result] = refusedTurn().split(/(?<=\n)/) as [string, string];
+    const filler = `${JSON.stringify({ text: 'x'.repeat(5 * 1024 * 1024), type: 'progress' })}\n`;
+    writeFileSync(transcript, call + filler + result);
+    const read = (windows: number) => {
+      let asked = 0;
+      const events: ConformantEvent[] = [];
+      for (const chunk of claudeCodeAdapter.tail?.('session-end', stopPayload(), {
+        chunkSize: 50,
+        shouldStop: () => asked++ >= windows,
+      }) ?? []) {
+        events.push(...chunk.events);
+        chunk.commit();
+      }
+      return events;
+    };
+    expect(read(1).map((e) => e.event_type)).toEqual(['Stop']);
+    expect(denials(read(Number.POSITIVE_INFINITY)).map((e) => e.tool?.name)).toEqual(['Bash']);
+  });
+
+  it('a call that never gets a result does not hold the cursor back or pile up', () => {
+    const calls = Array.from({ length: 100 }, (_, i) =>
+      assistantLine(`a${i}`, '2026-08-20T10:00:05.000Z', USAGE, { id: `toolu_${i}`, name: 'Bash' }),
+    ).join('');
+    writeFileSync(transcript, calls);
+    expect(batch()).toHaveLength(100);
+    const stored = JSON.parse(
+      readFileSync(join(agentStateDir('claude-code'), `${SESSION_ID}.json`), 'utf8'),
+    );
+    expect(stored.offset).toBe(statSync(transcript).size);
+    expect(stored.openCalls).toHaveLength(64);
+    expect(stored.openCalls.at(-1)).toEqual(['toolu_99', 'Bash']);
   });
 
   it('gives the call the same id, time and outcome as an import does', () => {
