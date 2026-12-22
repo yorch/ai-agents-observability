@@ -40,6 +40,8 @@ describe('reporting renderers', () => {
   });
 
   test('protects CSV cells from spreadsheet formula injection', () => {
+    expect(csvCell('-2.1')).toBe('-2.1');
+    expect(csvCell('-2+3')).toBe(`"'-2+3"`);
     expect(csvCell('=HYPERLINK("https://bad.example")')).toBe(
       `"'=HYPERLINK(""https://bad.example"")"`,
     );
@@ -70,5 +72,24 @@ describe('reporting renderers', () => {
     const html = reportHtml({ ...report, scope: { label: '<Org>', type: 'org' } });
     expect(html).toContain('&lt;Org&gt;');
     expect(html).not.toContain('<Org>');
+  });
+});
+
+describe('the change columns of the CSV', () => {
+  const change = (current: number, prior: number, unit: 'count' | 'percent' | 'usd') =>
+    reportCsv({ ...report, metrics: [{ current, label: 'M', prior, unit }] }).split('\n')[1];
+
+  test('are plain numbers, without the apostrophe the formula guard adds', () => {
+    expect(change(9.26, 5.23, 'usd')).toBe('summary,M,$9.26,$5.23,4.03,77.1');
+    expect(change(32.9, 35, 'percent')).toBe('summary,M,32.9%,35.0%,-2.1,-6');
+    expect(change(4, 0, 'count')).toBe('summary,M,4,0,4,');
+  });
+
+  test('give every row the same number of columns', () => {
+    const rows = reportCsv(report).trim().split('\n');
+    expect(rows[0]?.split(',')).toHaveLength(6);
+    for (const row of rows.filter((line) => !line.includes('"'))) {
+      expect(row.split(','), row).toHaveLength(6);
+    }
   });
 });
