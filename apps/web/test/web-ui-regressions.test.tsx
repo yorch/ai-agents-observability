@@ -68,7 +68,9 @@ describe('SessionVisuals', () => {
     subagent: false,
     subagentCalls: 0,
     toolCalls: 0,
+    toolDenies: 0,
     toolErrors: 0,
+    toolUnknown: 0,
     turn: 1,
   };
   const html = (...models: string[]) =>

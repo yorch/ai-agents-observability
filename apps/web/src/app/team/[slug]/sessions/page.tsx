@@ -139,10 +139,20 @@ export default async function TeamSessionsPage({
             </Select>
           </Field>
           <Field label="From" htmlFor="team-from-filter">
-            <Input id="team-from-filter" type="date" name="from" defaultValue={search.from} />
+            <Input
+              id="team-from-filter"
+              type="date"
+              name="from"
+              defaultValue={search.from?.slice(0, 10)}
+            />
           </Field>
           <Field label="To" htmlFor="team-to-filter">
-            <Input id="team-to-filter" type="date" name="to" defaultValue={search.to} />
+            <Input
+              id="team-to-filter"
+              type="date"
+              name="to"
+              defaultValue={search.to?.slice(0, 10)}
+            />
           </Field>
         </div>
         <Button type="submit" size="sm">

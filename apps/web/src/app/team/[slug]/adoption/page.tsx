@@ -28,7 +28,8 @@ export default async function TeamAdoptionPage({
   const activeCount = distribution
     .filter((b) => b.bucket !== 'Inactive')
     .reduce((s, b) => s + b.userCount, 0);
-  const adoptionRate = totalCount > 0 ? activeCount / totalCount : 0;
+  const adoptionRate = visibleIds.length > 0 ? activeCount / visibleIds.length : 0;
+  const notShared = totalCount - visibleIds.length;
   const maxCount = Math.max(...distribution.map((b) => b.userCount), 1);
 
   return (
@@ -41,9 +42,17 @@ export default async function TeamAdoptionPage({
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Stat label="Total members" value={totalCount.toString()} />
+        <Stat
+          label="Total members"
+          value={totalCount.toString()}
+          {...(notShared > 0 ? { sub: `${notShared} not shared` } : {})}
+        />
         <Stat label={`Active (${range}d)`} value={activeCount.toString()} />
-        <Stat label="Adoption rate" value={`${Math.round(adoptionRate * 100)}%`} />
+        <Stat
+          label="Adoption rate"
+          value={visibleIds.length > 0 ? `${Math.round(adoptionRate * 100)}%` : '—'}
+          sub="of members who share"
+        />
       </div>
 
       <Card>
