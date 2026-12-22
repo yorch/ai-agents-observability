@@ -21,7 +21,8 @@ services:
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_APP_WEBHOOK_SECRET: ${GITHUB_APP_WEBHOOK_SECRET:-}
       GITHUB_HOST: ${GITHUB_HOST:-https://github.com}
-      GITHUB_APP_PORT: ${GITHUB_APP_PORT:-4001}
+      # Container side of the mapping below, not the host port from .env.
+      GITHUB_APP_PORT: 4001
       PORT: 4001
       HOSTNAME: 0.0.0.0
       GIT_SHA: ${GIT_SHA:-dev}
@@ -102,7 +103,7 @@ services:
       TRUSTED_PROXY_COUNT: "0"
       WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-http://localhost:3000}
     ports:
-      - "${MCP_PORT:-5000}:5000"
+      - "${MCP_BIND:-127.0.0.1}:${MCP_PORT:-5000}:5000"
     volumes:
       - ./apps/mcp/src:/app/apps/mcp/src:ro
       - ./packages:/app/packages:ro
@@ -126,6 +127,9 @@ services:
       INGEST_URL: http://ingest:4000
       JWT_ED25519_PRIVATE_KEY: ${JWT_ED25519_PRIVATE_KEY:-}
       JWT_ED25519_PUBLIC_KEY: ${JWT_ED25519_PUBLIC_KEY:-}
+      # Must equal the mcp service's value: it is the OAuth issuer, and the consent
+      # and approval pages answer 404 without it.
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:5000}
       NODE_ENV: development
       PORT: 3000
       HOSTNAME: 0.0.0.0

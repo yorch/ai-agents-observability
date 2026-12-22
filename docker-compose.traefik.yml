@@ -17,9 +17,6 @@ services:
 
   prometheus:
     ports: !reset []
-    volumes:
-      - ./infra/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
-    extra_hosts: !reset []
 
   grafana:
     ports: !reset []

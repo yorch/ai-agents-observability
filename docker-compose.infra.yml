@@ -1,13 +1,19 @@
+# Every port published here defaults to loopback: these are data stores and
+# unauthenticated monitoring UIs. Set the matching *_BIND (for example
+# GRAFANA_BIND=0.0.0.0) to reach one from another host.
 services:
   postgres:
-    image: timescale/timescaledb:latest-pg18
+    # Exact tag: a floating one would change the TimescaleDB version under a
+    # persistent data directory on any pull, and there is no downgrade.
+    # Upgrade steps: docs/deploy/README.md#upgrading-timescaledb
+    image: timescale/timescaledb:2.32.3-pg18
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-ai_agents_observability}
       # POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --locale=C"
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - ./data/postgres:/var/lib/postgresql
     healthcheck:
@@ -52,7 +58,7 @@ services:
       # grants nothing to other containers. Must be exactly 64 hex characters.
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0}
     ports:
-      - "${S3_PORT:-${MINIO_PORT:-9000}}:9000"
+      - "${S3_BIND:-127.0.0.1}:${S3_PORT:-${MINIO_PORT:-9000}}:9000"
     volumes:
       - ./infra/garage/garage.toml:/etc/garage.toml:ro
       - ./data/garage/meta:/var/lib/garage/meta
@@ -69,13 +75,38 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  # One-shot. On Linux, dockerd creates a missing bind-mount directory as
+  # root:root, and these two images run as an unprivileged user, so on a fresh
+  # host both would crash-loop on "permission denied". Hand each directory (not
+  # its contents, which the services create themselves) to the uid that writes
+  # it. Permissions are left alone. A filesystem that refuses chown only warns:
+  # the service then reports its own error.
+  data-permissions:
+    image: prom/prometheus:v3.16.0
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        chown 65534:65534 /data/prometheus || echo "WARN could not chown ./data/prometheus"
+        chown 472:0 /data/grafana || echo "WARN could not chown ./data/grafana"
+    volumes:
+      - ./data/prometheus:/data/prometheus
+      - ./data/grafana:/data/grafana
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    restart: "no"
+
   prometheus:
     image: prom/prometheus:v3.16.0
+    depends_on:
+      data-permissions:
+        condition: service_completed_successfully
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./data/prometheus:/prometheus
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "${PROMETHEUS_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=15d
@@ -99,7 +130,10 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:-admin}"
     ports:
-      - "${GRAFANA_PORT:-3001}:3000"
+      - "${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3001}:3000"
     depends_on:
-      - prometheus
+      data-permissions:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
     restart: unless-stopped

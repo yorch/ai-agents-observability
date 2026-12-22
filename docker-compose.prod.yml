@@ -8,6 +8,48 @@
 #
 # APP_ENV_FILE selects the raw application env file. `just prod-*` sets it to the
 # same file passed through ENV_FILE (default: .env.production).
+#
+# env_file hands a service the WHOLE env file, so each service blanks the secrets
+# it does not read (`environment` wins over `env_file`). Otherwise a compromised
+# mcp or github-app could sign web sessions. A new secret must be added to the
+# group of the service that reads it: scripts/deploy-env.test.ts fails otherwise.
+x-foreign-secrets:
+  # Read by no application service: Compose turns these into the DATABASE_URL and
+  # S3_* values set below, or passes them to the infra containers.
+  stack: &no-stack-secrets
+    DATABASE_URL_OVERRIDE: ""
+    GARAGE_RPC_SECRET: ""
+    GRAFANA_PASSWORD: ""
+    MINIO_ROOT_PASSWORD: ""
+    MINIO_ROOT_USER: ""
+    POSTGRES_PASSWORD: ""
+    S3_ACCESS_KEY_ID_OVERRIDE: ""
+    S3_SECRET_ACCESS_KEY_OVERRIDE: ""
+  web: &no-web-secrets
+    GITHUB_OAUTH_CLIENT_SECRET: ""
+    JWT_ED25519_PRIVATE_KEY: ""
+  ingest: &no-ingest-secrets
+    ANTHROPIC_ADMIN_KEY: ""
+    GITHUB_BILLING_TOKEN: ""
+    GITHUB_SYNC_TOKEN: ""
+    JIRA_API_TOKEN: ""
+    JUDGE_ANTHROPIC_API_KEY: ""
+    OPENAI_API_KEY: ""
+    SMTP_PASSWORD: ""
+  github-app: &no-github-app-secrets
+    GITHUB_APP_PRIVATE_KEY: ""
+    GITHUB_APP_WEBHOOK_SECRET: ""
+  mcp: &no-mcp-secrets
+    MCP_HMAC_KEY: ""
+    MCP_JWT_ED25519_PRIVATE_KEY: ""
+  # Shared by ingest and github-app (the /admin endpoints).
+  admin: &no-admin-secret
+    ADMIN_SECRET: ""
+  # Shared by web, ingest and mcp.
+  s3: &no-s3-secrets
+    S3_ACCESS_KEY_ID: ""
+    S3_SECRET_ACCESS_KEY: ""
+
 services:
   postgres:
     environment:
@@ -20,8 +62,16 @@ services:
       GARAGE_DEFAULT_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-${MINIO_ROOT_USER:-${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID must be set in the production env file}}}
       GARAGE_DEFAULT_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_ROOT_PASSWORD:-${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY must be set in the production env file (at least 16 characters)}}}
 
+  prometheus:
+    volumes:
+      # Scrapes the services over the Compose network, so it does not depend on
+      # which host ports are published.
+      - ./infra/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts: !reset []
+
   grafana:
     environment:
+      GF_AUTH_ANONYMOUS_ENABLED: ${GRAFANA_ANONYMOUS_ENABLED:-false}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD must be set in the production env file}
 
   web:
@@ -35,11 +85,12 @@ services:
       migrations:
         condition: service_completed_successfully
     ports:
-      - "${WEB_PORT:-3000}:3000"
+      - "${WEB_BIND:+$WEB_BIND:}${WEB_PORT:-3000}:3000"
     env_file:
       - path: ${APP_ENV_FILE:-.env.production}
         format: raw
     environment:
+      <<: [*no-stack-secrets, *no-ingest-secrets, *no-github-app-secrets, *no-mcp-secrets, *no-admin-secret]
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
@@ -64,11 +115,16 @@ services:
       migrations:
         condition: service_completed_successfully
     ports:
-      - ${INGEST_PORT:-4000}:4000
+      # All interfaces by default: hooks on developer machines post here.
+      - ${INGEST_BIND:+$INGEST_BIND:}${INGEST_PORT:-4000}:4000
     env_file:
       - path: ${APP_ENV_FILE:-.env.production}
         format: raw
     environment:
+      <<: [*no-stack-secrets, *no-web-secrets, *no-github-app-secrets, *no-mcp-secrets]
+      # The app listens on INGEST_PORT. In the env file that is the HOST port, so
+      # pin the container side: the port mapping, healthcheck and scrapes use 4000.
+      INGEST_PORT: "4000"
       PORT: "4000"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
@@ -93,11 +149,15 @@ services:
       migrations:
         condition: service_completed_successfully
     ports:
-      - ${GITHUB_APP_PORT:-4001}:4001
+      # All interfaces by default: GitHub delivers webhooks here.
+      - ${GITHUB_APP_BIND:+$GITHUB_APP_BIND:}${GITHUB_APP_PORT:-4001}:4001
     env_file:
       - path: ${APP_ENV_FILE:-.env.production}
         format: raw
     environment:
+      <<: [*no-stack-secrets, *no-web-secrets, *no-ingest-secrets, *no-mcp-secrets, *no-s3-secrets]
+      # Container side of GITHUB_APP_PORT; see INGEST_PORT above.
+      GITHUB_APP_PORT: "4001"
       PORT: "4001"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
@@ -135,6 +195,7 @@ services:
       - path: ${APP_ENV_FILE:-.env.production}
         format: raw
     environment:
+      <<: [*no-stack-secrets, *no-web-secrets, *no-ingest-secrets, *no-github-app-secrets, *no-admin-secret]
       PORT: "5000"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
@@ -155,8 +216,6 @@ services:
       postgres:
         condition: service_healthy
     restart: "no"
-    env_file:
-      - path: ${APP_ENV_FILE:-.env.production}
-        format: raw
+    # No env_file: DATABASE_URL is all the runner reads.
     environment:
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_agents_observability}}
