@@ -397,15 +397,24 @@ describe('Stop hook: the transcript cursor follows the whole batch, never part o
 });
 
 describe('the note a later import reads', () => {
-  it('is left by a session hook, not by a tool hook', async () => {
-    makeTranscript(1);
-    const restore = stubStdin(JSON.stringify({ session_id: sessionId, tool_name: 'Bash' }));
-    await runHook('pre-tool-use', { quiet: true }, claudeCodeAdapter).finally(restore);
-    expect(rows()).toHaveLength(1);
-    expect(liveSince('CLAUDE_CODE', sessionId)).toBeNull();
+  it('is left by a session hook, and goes back to the first tool call still queued', async () => {
+    makeTranscript(1); // its turn is years older than the capture, which must not matter
+    const tool = async (session_id: string) => {
+      const restore = stubStdin(JSON.stringify({ session_id, tool_name: 'Bash' }));
+      await runHook('pre-tool-use', { quiet: true }, claudeCodeAdapter).finally(restore);
+      await Bun.sleep(5);
+    };
+    await tool(newSessionId());
     const before = Date.now();
+    await tool(sessionId);
+    const after = Date.now();
+    await tool(sessionId);
+    expect(rows()).toHaveLength(3);
+    expect(liveSince('CLAUDE_CODE', sessionId)).toBeNull(); // a tool hook leaves none
     await hook('stop', 'Stop');
-    expect(Date.parse(liveSince('CLAUDE_CODE', sessionId) ?? '')).toBeGreaterThanOrEqual(before);
+    const since = Date.parse(liveSince('CLAUDE_CODE', sessionId) ?? '');
+    expect(since).toBeGreaterThanOrEqual(before);
+    expect(since).toBeLessThan(after);
   });
 });
 
@@ -415,7 +424,8 @@ describe('SubagentStop hook', () => {
     const dir = join(home, 'projects', sessionId, 'subagents');
     mkdirSync(dir, { recursive: true });
     const agentFile = join(dir, 'agent-abc.jsonl');
-    writeFileSync(agentFile, `${full.join('\n')}\n`);
+    // Its own lines: ones with the parent's uuids would be copies of the parent's turns.
+    writeFileSync(agentFile, `${full.join('\n').replaceAll('"uuid":"', '"uuid":"agent-')}\n`);
     await hook('subagent-stop', 'SubagentStop', claudeCodeAdapter, {
       agent_transcript_path: agentFile,
     });

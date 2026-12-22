@@ -178,7 +178,9 @@ Claude Code JSONL, Codex rollout JSONL, OpenCode's read-only SQLite store, and t
 Pi/OMP session JSONL family. Imported events use deterministic IDs and original
 timestamps so reruns deduplicate. Live events do not (only Claude Code's turns share
 their ids with import), so importing a live-captured session would count it twice:
-`hook-entry` notes each session it captures (`lib/live-sessions.ts`, non-tool hooks only)
+`hook-entry` notes each session it captures (`lib/live-sessions.ts`, non-tool hooks only;
+when capture starts mid-turn the note goes back to the first tool call still in the queue, so
+only calls already delivered by then can be imported twice)
 and import leaves out what `ImportSource.importsBesideLive` rejects. Imports must still walk skipped history to preserve
 turn ordinals and cumulative token baselines. Never put prompt, response, or tool
 content into event metadata. Transcript sources pass through the same client-side

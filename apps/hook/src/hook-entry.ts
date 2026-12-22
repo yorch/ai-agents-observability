@@ -18,7 +18,7 @@ import {
   takeDrops,
 } from './lib/drop-counter';
 import { getGitContext } from './lib/git';
-import { noteLiveSession } from './lib/live-sessions';
+import { firstQueuedToolTs, hasLiveNote, noteLiveSession } from './lib/live-sessions';
 import { log } from './lib/log';
 import { pausedPath, queuePath } from './lib/paths';
 import { openQueue, type Queue, type QueuedEvent } from './lib/queue';
@@ -346,7 +346,13 @@ export async function runHook(
     // they do no file work, and every session has other hooks.
     const first = events.find((e) => !e.tool);
     if (enqueued > 0 && first && first.session_id !== NIL_UUID) {
-      noteLiveSession(first.agent_type, first.session_id, startedAt);
+      const { agent_type, event_type, session_id } = first;
+      if (!hasLiveNote(agent_type, session_id)) {
+        // A session or turn that starts here has no earlier tool calls to look for.
+        const midTurn = event_type !== 'SessionStart' && event_type !== 'UserPromptSubmit';
+        const queued = midTurn ? firstQueuedToolTs(queue.db, session_id) : null;
+        noteLiveSession(agent_type, session_id, Math.min(startedAt, queued ?? startedAt));
+      }
     }
 
     // For terminal events, the adapter tells us where the transcript lives; write
