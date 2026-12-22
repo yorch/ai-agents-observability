@@ -116,4 +116,4 @@ Every dep is pinned via the root `package.json` catalog. Sub-packages reference 
 
 ## Next.js docs
 
-This Next.js version has APIs and conventions newer than most training data. Read the relevant guide in `node_modules/next/dist/docs/` (at the repo root, the workspace is hoisted) before using an API you are not sure of, and heed deprecation notices. `next dev` can write a longer version of this note into this file by itself; `agentRules: false` in `next.config.ts` turns that off.
+This Next.js version has APIs and conventions newer than most training data. Read the relevant guide in `node_modules/next/dist/docs/` (at the repo root, the workspace is hoisted) before using an API you are not sure of, and heed deprecation notices. `next dev` can add its own blocks to this file; `agentRules` and `experimental.agentUpgrade`, both `false` in `next.config.ts`, turn that off.

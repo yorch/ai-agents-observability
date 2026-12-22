@@ -30,9 +30,10 @@ async function headers() {
 }
 
 const nextConfig: NextConfig = {
-  // `next dev` would otherwise write its own block into the tracked AGENTS.md on every start.
+  // `next dev` would otherwise write its own blocks into the tracked AGENTS.md on every start.
+  // `experimental.agentUpgrade` below is the second of the two.
   agentRules: false,
-  experimental: { useTypeScriptCli: true },
+  experimental: { agentUpgrade: false, useTypeScriptCli: true },
   headers,
   // The app never uses next/image. Without this, /_next/image is still served
   // and decodes images with sharp: an unauthenticated native-code surface that
