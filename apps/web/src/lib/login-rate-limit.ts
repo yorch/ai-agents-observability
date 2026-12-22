@@ -1,3 +1,5 @@
+import { ipRateKey } from '@ai-agents-observability/access';
+
 // Best-effort in-process rate limit for password-based login endpoints.
 // Tracks attempts per (IP, email) pair in a Map with stale-entry eviction.
 // Limits: 5 failed attempts per 15-minute window; the 6th attempt within the
@@ -7,7 +9,7 @@
 // Tradeoff: this is in-process and per-instance, so multi-instance deployments
 // need a shared store (e.g. Redis) for true brute-force protection.
 //
-// Two counters, deliberately:
+// Three counters, deliberately:
 //
 //   (ip, email) — the narrow one. Catches an ordinary attacker but is only as
 //                 trustworthy as the IP, and `clientIp()` reads `X-Real-IP`
@@ -18,6 +20,11 @@
 //                 lockout never fired.
 //   email        — the one no header can vary. This is what actually bounds
 //                 online guessing against a single account.
+//
+//   ip           — bounds one client that changes the email on every request. It never
+//                 trips the other two, but each guess costs a password check, and there
+//                 are few slots for those (see password-login.ts). Loose, because an
+//                 office can share one address. Skipped when the address is unknown.
 //
 // The file previously claimed the second protection ("the email dimension
 // prevents distributed attacks from overwhelming a single account") while
@@ -32,10 +39,15 @@ const WINDOW_MS = 15 * 60 * 1_000;
 const MAX_FAILURES = 5;
 /** Ceiling across all source IPs for one account in the window. */
 const MAX_FAILURES_PER_EMAIL = 20;
+/** Ceiling across all accounts for one source address in the window. */
+const MAX_FAILURES_PER_IP = 100;
+/** Attempts one source address may have running or queued at once. */
+const MAX_IN_FLIGHT_PER_IP = 8;
 const MAX_TRACKED = 10_000;
 
 type Entry = { count: number; firstTs: number };
 const failures = new Map<string, Entry>();
+const inFlight = new Map<string, number>();
 
 function evictStale(): void {
   const cutoff = Date.now() - WINDOW_MS;
@@ -53,6 +65,11 @@ function rateKey(ip: string | null, email: string): string {
 /** Key for the per-account counter. The space keeps it clear of rateKey's `ip:email`. */
 function emailKey(email: string): string {
   return `email ${email.toLowerCase()}`;
+}
+
+/** Key for the per-address counter. IPv6 counts by /64: one host can use any address in it. */
+function ipKey(ip: string): string {
+  return `ip ${ipRateKey(ip)}`;
 }
 
 function retryAfterFor(key: string, max: number): number | null {
@@ -76,6 +93,8 @@ export type LoginAttempt = {
   succeeded(): void;
   /** The attempt never got an answer (an error, or the server was busy): take it back. */
   abandoned(): void;
+  /** The attempt is over, whatever the outcome. Call it exactly once. */
+  finished(): void;
 };
 
 /**
@@ -102,22 +121,49 @@ export function beginLoginAttempt(
   const keys = [rateKey(ip, email), emailKey(email)] as const;
   // Either dimension can throttle. The per-email one is the load-bearing check
   // when the IP is attacker-controlled.
+  const source = ip === null ? null : ipKey(ip);
   const retryAfter =
-    retryAfterFor(keys[0], MAX_FAILURES) ?? retryAfterFor(keys[1], MAX_FAILURES_PER_EMAIL);
+    retryAfterFor(keys[0], MAX_FAILURES) ??
+    retryAfterFor(keys[1], MAX_FAILURES_PER_EMAIL) ??
+    (source ? retryAfterFor(source, MAX_FAILURES_PER_IP) : null);
   if (retryAfter !== null) {
     return { retryAfter };
   }
-  const entries = keys.map((key) => ({ entry: bump(key), key }));
+  const running = source ? (inFlight.get(source) ?? 0) : 0;
+  if (running >= MAX_IN_FLIGHT_PER_IP) {
+    return { retryAfter: 2 };
+  }
+  if (source) {
+    inFlight.set(source, running + 1);
+  }
+  const entries = keys.map(bump);
+  const sourceEntry = source ? bump(source) : null;
+  const takeBackFromSource = () => {
+    if (sourceEntry) {
+      sourceEntry.count -= 1;
+    }
+  };
   return {
     abandoned() {
-      for (const { entry } of entries) {
+      for (const entry of entries) {
         entry.count -= 1;
+      }
+      takeBackFromSource();
+    },
+    finished() {
+      const left = source ? (inFlight.get(source) ?? 0) - 1 : 0;
+      if (source && left > 0) {
+        inFlight.set(source, left);
+      } else if (source) {
+        inFlight.delete(source);
       }
     },
     succeeded() {
-      for (const { key } of entries) {
+      for (const key of keys) {
         failures.delete(key);
       }
+      // Only this attempt: signing in to one's own account must not clear the guesses at others.
+      takeBackFromSource();
     },
   };
 }
@@ -128,4 +174,5 @@ export function beginLoginAttempt(
  */
 export function __clearAll(): void {
   failures.clear();
+  inFlight.clear();
 }

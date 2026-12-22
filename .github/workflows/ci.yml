@@ -53,7 +53,7 @@ jobs:
         run: bun run test
 
   # The DB-gated suites (packages/db schema/oauth-migration, apps/ingest/test/*.db.test.ts,
-  # packages/{oauth,actions}, apps/mcp/test/auth/live.db.test.ts,
+  # packages/{auth,oauth,actions}, apps/mcp/test/auth/live.db.test.ts,
   # apps/github-app/test/pr-loop.db.test.ts) require RUN_DB_TESTS=1 plus DATABASE_URL.
   # Their explicit test:db scripts set the opt-in, so this is the only job where
   # they execute.
@@ -116,15 +116,16 @@ jobs:
         run: bun run --cwd packages/db test:db && bun run --cwd apps/ingest test:db
 
       # The remaining DB-gated suites, each behind its own `test:db` script (which sets
-      # RUN_DB_TESTS=1): packages/oauth (gc.db + concurrency.db: real row locking and the
+      # RUN_DB_TESTS=1): packages/auth (sessions.db: sign-out racing a refresh), packages/oauth (gc.db + concurrency.db: real row locking and the
       # idle-client GC), packages/actions (locking.db: actor/admin lock ordering) and
       # apps/mcp (auth/live.db: assertLiveInTx). packages/queries (tool-calls.db) runs the
       # one-row-per-tool-call SQL, which mocks cannot. The in-memory fakes used by the plain
       # `ci` job serialise transactions and cannot show any of this. The schema was
       # applied above by `db:deploy`, so Layer 2 / Timescale SQL is exercised too.
       # These suites delete rows: the service container is the only valid target.
-      - name: Test (oauth, actions, queries, mcp, github-app DB-gated)
+      - name: Test (auth, oauth, actions, queries, mcp, github-app DB-gated)
         run: |
+          bun run --cwd packages/auth test:db
           bun run --cwd packages/oauth test:db
           bun run --cwd packages/actions test:db
           bun run --cwd packages/queries test:db

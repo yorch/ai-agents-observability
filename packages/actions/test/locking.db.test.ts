@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type ActionCtx, webActionPolicy } from '../src/ctx';
 import { updateProfile } from '../src/profile';
 import { lockActiveAdmins, lockActor, setOrgRole } from '../src/roles';
+import { lookupShareRecipient, SHARE_LOOKUPS_PER_DAY, shareSession } from '../src/share';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const RUN_DB_TESTS = process.env.RUN_DB_TESTS === '1' && !!DATABASE_URL;
@@ -66,6 +67,42 @@ describe.skipIf(!RUN_DB_TESTS)('actor lock ordering (real Postgres)', () => {
         ),
       );
       expect(outcomes.map((o) => o.ok)).toEqual([true, true, true, true]);
+    }
+  }, 60_000);
+
+  it('caps parallel share lookups, then shares with the confirmed account only', async () => {
+    const owner = await mkUser('owner', 'MEMBER');
+    const recipientId = await mkUser('recipient', 'MEMBER');
+    const email = `${tag}@example.com`;
+    await db.user.update({ data: { email }, where: { id: recipientId } });
+    const { sessionId } = await db.session.create({
+      data: {
+        lastEventAt: new Date(),
+        sessionId: crypto.randomUUID(),
+        startedAt: new Date(),
+        status: 'ACTIVE',
+        userId: owner,
+      },
+    });
+    const input = { email: email.toUpperCase(), sessionId };
+    try {
+      const lookups = await Promise.all(
+        Array.from({ length: SHARE_LOOKUPS_PER_DAY + 5 }, () =>
+          lookupShareRecipient(ctxFor(owner), input),
+        ),
+      );
+      const found = lookups.filter((o) => o.ok);
+      expect(found).toHaveLength(SHARE_LOOKUPS_PER_DAY);
+      expect(found[0]).toMatchObject({ value: { githubLogin: `${tag}-recipient`, recipientId } });
+      expect(await db.accessGrant.count({ where: { targetSessionId: sessionId } })).toBe(0);
+
+      const moved = await shareSession(ctxFor(owner), { ...input, recipientId: owner });
+      expect(moved).toMatchObject({ code: 'conflict', ok: false });
+      const shared = await shareSession(ctxFor(owner), { ...input, recipientId });
+      expect(shared.ok).toBe(true);
+    } finally {
+      await db.accessGrant.deleteMany({ where: { targetSessionId: sessionId } });
+      await db.session.deleteMany({ where: { sessionId } });
     }
   }, 60_000);
 
