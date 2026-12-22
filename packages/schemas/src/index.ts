@@ -9,6 +9,7 @@ export {
   AUTONOMY_SURGE_MIN_SESSIONS,
   AUTONOMY_SURGE_WARN,
   AUTONOMY_SURGE_WINDOW_DAYS,
+  alertAuditPath,
   BUDGET_THRESHOLD_CRITICAL_RATIO,
   BUDGET_THRESHOLD_WARN_RATIO,
   BUDGET_THRESHOLD_WINDOW_DAYS,
@@ -99,13 +100,13 @@ export type { GrantScope, GrantTarget } from './grant';
 export { grantCovers } from './grant';
 export { extractJiraKey, extractJiraKeyFromSources } from './jira';
 export { BUG_ISSUE_TYPE_LIST, BUG_ISSUE_TYPES } from './jira-domain';
-export { CONFIGURABLE_JOBS, type ConfigurableJobName } from './jobs';
 export {
   describeJobRun,
   JOB_DESCRIPTIONS,
   jobRunWarning,
   jobScheduleWarning,
 } from './job-descriptions';
+export { CONFIGURABLE_JOBS, type ConfigurableJobName } from './jobs';
 export type {
   JudgeCoherenceLabel,
   JudgeCompletionLabel,

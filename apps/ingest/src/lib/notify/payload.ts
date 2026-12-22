@@ -1,4 +1,4 @@
-import type { AlertSeverity } from '@ai-agents-observability/schemas';
+import { type AlertSeverity, alertAuditPath } from '@ai-agents-observability/schemas';
 
 // The notification payload (P9-002). TRUST GUARDRAIL (non-negotiable): this is
 // AGGREGATE-ONLY. It must never carry a session id, user id, login handle, or any
@@ -135,6 +135,6 @@ export function buildAlertPayload(rule: RuleLike, event: EventLike, baseUrl = ''
     firedAt: event.firedAt.toISOString(),
     ruleName: rule.name,
     severity: event.severity,
-    url: `${baseUrl}/org/dashboard`,
+    url: `${baseUrl}${alertAuditPath(rule.ruleType) ?? '/org/dashboard'}`,
   };
 }

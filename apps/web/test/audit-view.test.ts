@@ -1,8 +1,9 @@
 import type { OwnAuditEntry } from '@ai-agents-observability/queries/me-read-queries';
+import type { AdminAuditEntry } from '@ai-agents-observability/queries/page-queries/admin-ops';
 import { auditUserRef } from '@ai-agents-observability/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { AUDIT_LABELS, describeAudit } from '../src/lib/audit-view';
+import { AUDIT_LABELS, describeAdminAudit, describeAudit } from '../src/lib/audit-view';
 
 const ME = '00000000-0000-4000-8000-000000000001';
 const INES = '00000000-0000-4000-8000-000000000002';
@@ -74,5 +75,69 @@ describe('describeAudit', () => {
     expect(view({ action: 'MCP_TOKEN_REVOKED', justification: 'user_revoked' }).details).toBeNull();
     // No label is a raw enum name.
     expect(Object.values(AUDIT_LABELS).filter((l) => /[A-Z]{3,}_/.test(l))).toEqual([]);
+  });
+});
+
+describe('describeAdminAudit', () => {
+  const GONE = '00000000-0000-4000-8000-000000000009';
+  const admin = (over: Partial<AdminAuditEntry>) =>
+    describeAdminAudit(
+      {
+        action: 'GRANT_APPROVED',
+        actor: ines,
+        actorUserId: INES,
+        id: '1',
+        justification: null,
+        target: null,
+        targetSessionId: null,
+        targetTeam: null,
+        targetUserId: null,
+        ts: new Date('2026-01-01T00:00:00Z'),
+        via: null,
+        ...over,
+      },
+      people,
+    );
+
+  it('shows names for ids, and says so when the account is gone', () => {
+    const grant = (id: string) =>
+      admin({ justification: `Approved access for ${auditUserRef(id)}`, target: ines });
+    expect(grant(INES)).toMatchObject({ about: 'Ines', details: 'Approved access for Ines' });
+    expect(grant(GONE).details).toBe('Approved access for a deleted account');
+    expect(admin({ action: 'ROLE_GRANT' }).about).toBe('a deleted account');
+    expect(admin({ action: 'GRANT_REQUESTED' }).about).toBe('an account that does not exist');
+  });
+
+  it('names the client and the tool behind the MCP security alerts', () => {
+    expect(
+      admin({ action: 'MCP_STEPUP_DENIED', justification: 'admin_trigger_job', via: 'Desk agent' }),
+    ).toMatchObject({
+      details: 'Tool: admin_trigger_job',
+      via: 'Desk agent',
+      what: 'refused a change an agent asked for',
+      who: 'Ines',
+    });
+    // The stored text is an internal code.
+    expect(
+      admin({ action: 'MCP_TOKEN_REUSE_DETECTED', justification: 'rotated_token_presented' }),
+    ).toMatchObject({ details: null, what: 'used an old agent token (connection ended)' });
+  });
+
+  it('tells a decline from an ended access and from an owner who stops sharing', () => {
+    const revoked = (justification: string | null, targetSessionId: string | null = null) =>
+      admin({ action: 'GRANT_REVOKED', justification, targetSessionId }).what;
+    expect(revoked(`Ended the access of ${auditUserRef(INES)}`)).toBe('ended access');
+    expect(revoked(`Declined the access request of ${auditUserRef(INES)}`)).toBe(
+      'declined a request',
+    );
+    expect(revoked('Closed: the requested target user no longer exists')).toBe('closed a request');
+    expect(revoked(null, SESSION)).toBe('stopped sharing a session');
+  });
+
+  it('leaves out the record id in front of a rule or channel name', () => {
+    expect(
+      admin({ action: 'ALERT_RULE_CHANGED', justification: `rule ${GONE} "Spend" enabled` })
+        .details,
+    ).toBe('rule "Spend" enabled');
   });
 });

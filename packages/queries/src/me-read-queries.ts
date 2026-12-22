@@ -1,6 +1,6 @@
 import { type AuditAction, Prisma } from '@ai-agents-observability/db';
-import { auditUserRefs } from '@ai-agents-observability/schemas';
 
+import { AUDIT_PERSON, type AuditPerson, auditNames } from './audit-names';
 import { getAllRunsPrisma, getPrisma } from './db';
 import { getUserEffectiveness } from './effectiveness-queries';
 import {
@@ -52,12 +52,7 @@ export async function getOwnProfile(userId: string): Promise<OwnProfile | null> 
   };
 }
 
-/** The fields `personLabel` picks a name from. */
-export type AuditPerson = {
-  displayName: string | null;
-  email: string | null;
-  githubLogin: string | null;
-};
+export type { AuditPerson } from './audit-names';
 
 export type OwnAuditEntry = {
   action: AuditAction;
@@ -77,8 +72,6 @@ export type OwnAuditEntry = {
   /** The MCP client's registered name, when an MCP client was involved. */
   via: string | null;
 };
-
-const AUDIT_PERSON = { displayName: true, email: true, githubLogin: true } as const;
 
 /**
  * Which audit rows are about the caller: those that name them as the target, and those they wrote
@@ -125,30 +118,21 @@ export async function listOwnAuditLog(
     where: { id: { in: ids.map((r) => r.id) } },
   });
 
-  const unique = (values: (string | null | undefined)[]) => [
-    ...new Set(values.filter((v): v is string => Boolean(v))),
-  ];
-  const mentioned = unique(rows.flatMap((r) => auditUserRefs(r.justification ?? '')));
-  const [clients, people, own] = await Promise.all([
-    prisma.oAuthClient.findMany({
-      select: { clientName: true, id: true },
-      where: { id: { in: unique(rows.map((r) => r.context?.clientId)) } },
-    }),
-    prisma.user.findMany({
-      select: { ...AUDIT_PERSON, id: true },
-      where: { id: { in: mentioned } },
-    }),
+  const [{ people, viaOf }, own] = await Promise.all([
+    auditNames(prisma, rows),
     // run-kind-exempt: which of the named sessions are the caller's own, whatever kind of run.
     getAllRunsPrisma('ownership of the sessions named by audit rows').session.findMany({
       select: { sessionId: true },
-      where: { sessionId: { in: unique(rows.map((r) => r.targetSessionId)) }, userId },
+      where: {
+        sessionId: { in: rows.flatMap((r) => (r.targetSessionId ? [r.targetSessionId] : [])) },
+        userId,
+      },
     }),
   ]);
-  const clientName = new Map(clients.map((c) => [c.id, c.clientName]));
   const ownIds = new Set(own.map((s) => s.sessionId));
 
   return {
-    people: new Map(people.map(({ id, ...person }) => [id, person])),
+    people,
     rows: rows.map((r) => ({
       action: r.action,
       actor: r.actor,
@@ -160,10 +144,7 @@ export async function listOwnAuditLog(
       targetSessionId: r.targetSessionId,
       targetUserId: r.targetUserId,
       ts: r.ts,
-      via:
-        r.context?.channel === 'MCP'
-          ? (clientName.get(r.context.clientId ?? '') ?? r.context.clientId ?? null)
-          : null,
+      via: viaOf(r),
     })),
     total: count?.n ?? 0,
   };
