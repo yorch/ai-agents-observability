@@ -151,7 +151,10 @@ aiot login`}
           <code className="font-mono">aiot login</code> prints a URL and a short device code — open
           the URL in your browser and enter the code to authorize. It also sends this machine&apos;s
           hostname, so you can tell your tokens apart under{' '}
-          <Link href="/me/settings/tokens" className="text-accent hover:underline">
+          <Link
+            href="/me/settings/tokens"
+            className="text-accent underline underline-offset-2 hover:no-underline"
+          >
             Tokens
           </Link>
           . Your auth token is stored locally in{' '}

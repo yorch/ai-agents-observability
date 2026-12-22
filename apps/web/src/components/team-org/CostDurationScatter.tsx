@@ -30,6 +30,8 @@ export function durationTicks(maxSeconds: number): number[] {
 
 const MIN_DOT_PX = 12;
 const MAX_DOT_PX = 30;
+/** Below this plot width circles shrink with it, or neighbours cover each other's number. */
+const FULL_SIZE_PLOT_PX = 440;
 
 /** Aggregate buckets are labelled by their range, never a lone edge that reads as an exact value. */
 function bucketLabels(point: CostDurationPoint, aggregate: boolean) {
@@ -147,7 +149,12 @@ export function CostDurationScatter({
                   'absolute flex -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border border-accent outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent',
                   aggregate ? 'bg-surface font-mono text-[10px] text-text' : 'bg-accent/60',
                 )}
-                style={{ bottom: `${bottom}%`, height: size, left: `${left}%`, width: size }}
+                style={{
+                  aspectRatio: 1,
+                  bottom: `${bottom}%`,
+                  left: `${left}%`,
+                  width: `clamp(${MIN_DOT_PX}px, ${(size / FULL_SIZE_PLOT_PX) * 100}%, ${size}px)`,
+                }}
               >
                 {aggregate && size >= 18 ? point.sessionCount : null}
               </span>

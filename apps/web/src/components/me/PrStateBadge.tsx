@@ -17,3 +17,19 @@ export function PrStateBadge({ state }: { state: string }) {
   const tone = state === 'open' ? 'good' : state === 'closed' ? 'crit' : 'neutral';
   return <Badge tone={tone}>{state}</Badge>;
 }
+
+/** What stands in for the cost of a pull request that has none: it is counted at the merge. */
+export function noPrCost(state: string): { cell: string; text: string } {
+  if (state === 'open') {
+    return {
+      cell: 'after merge',
+      text: 'The cost is counted when this PR is merged. Check back then.',
+    };
+  }
+  return state === 'closed'
+    ? {
+        cell: 'not merged',
+        text: 'This PR was closed without being merged, so no cost was counted for it.',
+      }
+    : { cell: '—', text: 'No sessions were linked to this PR.' };
+}

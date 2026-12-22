@@ -43,10 +43,24 @@ export const AUDIT_LABELS: Record<AuditAction, string> = {
   VIEW_TRANSCRIPT: 'read a transcript',
 };
 
+const capitalized = (label: string) => label.charAt(0).toUpperCase() + label.slice(1);
+
 /** The label as a filter option. */
 export function auditActionOption(action: AuditAction): string {
-  const label = AUDIT_LABELS[action];
-  return label.charAt(0).toUpperCase() + label.slice(1);
+  return capitalized(AUDIT_LABELS[action]);
+}
+
+/** The actions whose rows {@link describeAudit} words in more than one way: all of them. */
+const OWN_LABELS: Partial<Record<AuditAction, string>> = {
+  DELETE_REQUEST: 'asked for or cancelled the data deletion',
+  GRANT_APPROVED: 'gave access or shared a session',
+  GRANT_REQUESTED: 'asked for access or looked up who to share with',
+  GRANT_REVOKED: 'ended access, declined a request or stopped sharing',
+};
+
+/** The filter option on a person's own audit page. */
+export function ownAuditActionOption(action: AuditAction): string {
+  return capitalized(OWN_LABELS[action] ?? AUDIT_LABELS[action]);
 }
 
 export function isAuditAction(value: string | undefined): value is AuditAction {
