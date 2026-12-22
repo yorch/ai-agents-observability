@@ -35,7 +35,7 @@ describe('POST /oauth/register', () => {
     expect(secret.status).toBe(400);
     expect(((await secret.json()) as { error: string }).error).toBe('invalid_client_metadata');
 
-    for (const uri of ['http://evil.example/cb', 'javascript:alert(1)', 'http://localhost/cb']) {
+    for (const uri of ['http://evil.example/cb', 'javascript:alert(1)', 'https://localhost/cb']) {
       const res = await h.req('/oauth/register', json({ redirect_uris: [uri] }));
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toBe('invalid_redirect_uri');

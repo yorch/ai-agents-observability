@@ -100,7 +100,7 @@ describe('validateClientRegistration', () => {
   it('reports bad redirect URIs as invalid_redirect_uri', () => {
     for (const bad of [
       [],
-      ['http://localhost/cb'],
+      ['https://localhost/cb'],
       ['https://x.example.com/cb#f'],
       ['javascript:1'],
       undefined,

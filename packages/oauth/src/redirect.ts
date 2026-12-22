@@ -3,12 +3,16 @@
 //   https://...                     exact match
 //   http://127.0.0.1[:port]/path    loopback IP literal: port ignored at authorize time
 //   http://[::1][:port]/path        loopback IP literal: port ignored at authorize time
+//   http://localhost[:port]/path    loopback by name: a port is required at authorize time and
+//                                   then ignored like the others (shipped CLI clients register
+//                                   this form and cannot be told to use an IP literal)
 //   reverse-DNS private-use scheme  exact match (com.example.app:/cb): lowercase, contains a
 //                                   dot, dot-separated labels of [a-z0-9-], first char a letter
 //   well-known editor schemes       exact match, from the closed EDITOR_SCHEMES list below
 //                                   (cursor://, vscode://, vscode-insiders://)
 //
-// Rejected: `localhost` (RFC 8252 section 8.3), fragments, userinfo, wildcards,
+// The three loopback hosts never match each other. Rejected: `*.localhost`, https localhost,
+// fragments, userinfo, wildcards,
 // whitespace/control characters, non-loopback http, and script/data-like schemes.
 
 export type RedirectKind = 'https' | 'loopback' | 'custom';
@@ -18,7 +22,7 @@ export type ParsedRedirect =
   | { ok: false; reason: string };
 
 const MAX_REDIRECT_URI_LENGTH = 2048;
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]']);
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 /** Schemes that must never be a redirect target, even as a "custom scheme". */
 const FORBIDDEN_SCHEMES: ReadonlySet<string> = new Set([
@@ -104,14 +108,12 @@ export function parseRedirectUri(raw: unknown): ParsedRedirect {
 
   if (scheme === 'http') {
     const host = url.hostname.toLowerCase();
-    if (host === 'localhost' || host.endsWith('.localhost')) {
+    if (!LOOPBACK_HOSTS.has(host)) {
       return {
         ok: false,
-        reason: 'localhost is not accepted; use the loopback IP literal 127.0.0.1 or [::1]',
+        reason:
+          'http is only accepted for 127.0.0.1, [::1] or localhost; use https for other hosts',
       };
-    }
-    if (!LOOPBACK_HOSTS.has(host)) {
-      return { ok: false, reason: 'http is only accepted for the loopback IP literals' };
     }
     return { kind: 'loopback', normalized: url.href, ok: true, url };
   }
@@ -159,15 +161,22 @@ export function validateRegisteredRedirectUris(
   return { ok: true, uris: out };
 }
 
+/** `localhost` with its port written out; `URL` drops a default port, so the raw text decides. */
+const LOCALHOST_WITH_PORT = /^http:\/\/localhost:\d+(?:[/?]|$)/i;
+
 /**
  * Match a presented `redirect_uri` against the registered ones. Returns the
  * registered entry that matched, or null. Exact match on the parsed-and-normalised
  * form (no prefix, substring or case folding on the path), except that loopback
- * entries ignore the port.
+ * entries ignore the port. The host must be the same one: `localhost` is a name that can
+ * resolve elsewhere, so it never matches an IP literal, and it must come with a port.
  */
 export function matchRedirectUri(registered: readonly string[], presented: unknown): string | null {
   const p = parseRedirectUri(presented);
   if (!p.ok) {
+    return null;
+  }
+  if (p.url.hostname === 'localhost' && !LOCALHOST_WITH_PORT.test(String(presented))) {
     return null;
   }
   for (const entry of registered) {
