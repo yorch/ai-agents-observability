@@ -476,6 +476,15 @@ describe('credential formats', () => {
     expect(text).toContain('bob');
   });
 
+  it.each([
+    ['a quote that never closes', 'export DB_PASSWORD="hunter2-abc'],
+    ['a very long quoted value', `DB_PASSWORD="hunter2-${'a'.repeat(20_000)}"`],
+    ['a long name', `${'A'.repeat(300)}_KEY=hunter2`],
+  ])('env assignment with %s', (_name, sample) => {
+    expect(redact(sample).text).not.toContain('hunter2');
+    expect(redact(JSON.stringify({ text: sample })).text).not.toContain('hunter2');
+  });
+
   it('is stable: a second pass changes nothing and reports the same classes', () => {
     for (const [, sample] of cases) {
       const once = redact(JSON.stringify({ text: sample }));
