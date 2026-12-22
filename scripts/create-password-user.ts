@@ -5,12 +5,13 @@
  *
  * Usage:
  *   bun run scripts/create-password-user.ts --email user@example.com \
- *     [--name "Display Name"] [--role org-admin] [--password "s3cr3t"]
+ *     [--name "Display Name"] [--role org-admin] [--reset-password] [--password "..."]
  *   bun run scripts/create-password-user.ts --github-login octocat --role org-admin
  *
  * The first form creates the account, or updates the one with that email. It asks for the
  * password when --password is omitted (recommended: the password then stays out of the shell
- * history), except that --role alone on an existing account leaves its password as it is.
+ * history). --role on an existing account leaves its password as it is, and says so, unless
+ * --reset-password or --password asks for a new one.
  * The second form sets the role of someone who has already signed in with GitHub.
  *
  * Needs DATABASE_URL. The migrations-runner image carries this file, so a production stack can
@@ -33,7 +34,7 @@ import {
 import { z } from 'zod';
 
 const USAGE = `Usage:
-  create-password-user.ts --email <email> [--name <display name>] [--role <role>] [--password <password>]
+  create-password-user.ts --email <email> [--name <display name>] [--role <role>] [--reset-password] [--password <password>]
   create-password-user.ts --github-login <login> --role <role>
 Roles: member, org-admin, viewer-aggregate, investigator`;
 
@@ -44,6 +45,8 @@ const ROLES: Record<string, OrgRole> = {
   'viewer-aggregate': 'VIEWER_AGGREGATE',
 };
 
+/** As for the secrets `scripts/prod-env.py` checks. Nothing else in the product sets a password. */
+const MIN_PASSWORD_LENGTH = 12;
 /** The sign-in form accepts no more. */
 const MAX_PASSWORD_LENGTH = 1024;
 
@@ -58,6 +61,7 @@ function readOptions() {
       help: { short: 'h', type: 'boolean' },
       name: { type: 'string' },
       password: { type: 'string' },
+      'reset-password': { type: 'boolean' },
       role: { type: 'string' },
     },
   });
@@ -68,10 +72,11 @@ function readOptions() {
   if (values.role !== undefined && !role) {
     throw new Refused(`Unknown role: ${values.role}\n${USAGE}`);
   }
+  const reset = values['reset-password'] === true;
   const githubLogin = values['github-login']?.trim().replace(/^@/, '');
   const email = normalizeEmail(values.email);
   if (githubLogin) {
-    if (!role || email || values.password !== undefined || values.name !== undefined) {
+    if (!role || email || reset || values.password !== undefined || values.name !== undefined) {
       throw new Refused(`--github-login only goes with --role.\n${USAGE}`);
     }
     return { githubLogin, role };
@@ -83,11 +88,12 @@ function readOptions() {
   if (!z.string().email().safeParse(email).success) {
     throw new Refused(`Not a valid email address: ${email}`);
   }
-  return { email, name: values.name?.trim() || undefined, password: values.password, role };
+  return { email, name: values.name?.trim() || undefined, password: values.password, reset, role };
 }
 
-function askPassword(): string {
-  process.stdout.write('Password: ');
+/** One line from the terminal, not echoed, or from a pipe. */
+function readPassword(prompt: string): string {
+  process.stdout.write(prompt);
   // POSIX sh, because the container image has no bash. stty fails when stdin is a pipe: fine.
   const { stdout } = Bun.spawnSync(
     [
@@ -102,9 +108,25 @@ function askPassword(): string {
   return stdout.toString();
 }
 
+/** Typed twice at a terminal, where nobody sees a slip. A pipe holds it once. */
+function askPassword(): string {
+  const password = checkPassword(
+    readPassword(`Password (at least ${MIN_PASSWORD_LENGTH} characters): `),
+  );
+  if (process.stdin.isTTY && readPassword('The same password again: ') !== password) {
+    throw new Refused('The two passwords are not the same. Nothing was changed.');
+  }
+  return password;
+}
+
 function checkPassword(password: string): string {
   if (!password) {
     throw new Refused('Password is required');
+  }
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    throw new Refused(
+      `The password must be at least ${MIN_PASSWORD_LENGTH} characters long. Nothing was changed.`,
+    );
   }
   if (password.length > MAX_PASSWORD_LENGTH) {
     throw new Refused(`The password can be at most ${MAX_PASSWORD_LENGTH} characters long.`);
@@ -165,17 +187,30 @@ async function run(db: PrismaClient, opts: NonNullable<ReturnType<typeof readOpt
     user = await findByGitHubLogin(db, who);
     refuseDeactivated(user, who);
   } else {
-    const { email, name, role } = opts;
+    const { email, name, reset, role } = opts;
     who = email;
     const existing = await findUserForLogin(db, email);
     if (existing) {
       refuseDeactivated(existing, who);
+    } else if (reset) {
+      throw new Refused(`No account with email ${who}. Leave out --reset-password to create one.`);
     }
-    // Asked for only when it is needed: a role change alone keeps the password.
-    const passwordHash =
-      existing && role && opts.password === undefined
-        ? undefined
-        : await hashPassword(checkPassword(opts.password ?? askPassword()));
+    // Asked for only when it is needed: a role change alone keeps the password, and says so,
+    // because someone who mistyped it the first time runs the same command again.
+    const keep = existing && role && !reset && opts.password === undefined;
+    if (existing) {
+      const state = existing.passwordHash ? 'Its password is' : 'It has no password, and that is';
+      console.log(
+        keep
+          ? `${who} already has an account. ${state} not changed. To set one, run this again with --reset-password.`
+          : `${who} already has an account. This sets a new password for it.`,
+      );
+    }
+    const passwordHash = keep
+      ? undefined
+      : await hashPassword(
+          opts.password === undefined ? askPassword() : checkPassword(opts.password),
+        );
     user = existing
       ? await db.user.update({
           data: { ...(name ? { displayName: name } : {}), ...(passwordHash && { passwordHash }) },
