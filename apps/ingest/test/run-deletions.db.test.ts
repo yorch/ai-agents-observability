@@ -66,6 +66,7 @@ describe.skipIf(!RUN_DB_TESTS)('runDeletions (against a real Timescale)', () => 
     await db.accessGrant.deleteMany({ where: { targetUserId: { in: USERS } } });
     await db.session.deleteMany({ where: { userId: { in: USERS } } });
     await db.repo.deleteMany({ where: { id: REPO } });
+    await db.auditLog.deleteMany({ where: { actorUserId: { in: USERS } } });
     await db.user.deleteMany({ where: { id: { in: USERS } } });
     await db.jobRun.deleteMany({ where: { jobName: 'run-deletions' } });
   }
@@ -181,6 +182,34 @@ describe.skipIf(!RUN_DB_TESTS)('runDeletions (against a real Timescale)', () => 
     const rollup = await db.pRRollup.findFirstOrThrow({ where: { repoId: REPO } });
     expect(rollup.contributingSessionIds).toEqual([session(STAYS)]);
     expect(Number(rollup.totalCostUsd)).toBe(100);
+  }, 60_000);
+
+  it('takes the email and login of the user out of the audit rows of others', async () => {
+    await db.user.update({
+      data: { email: 'go.ne@corp.example', githubLogin: 'gone_dev' },
+      where: { id: GONE },
+    });
+    const texts = [
+      ['Shared with Go.Ne@corp.example for 7 days', 'Shared with [deleted account] for 7 days'],
+      ['[@Gone_Dev] INC-1', '[deleted account] INC-1'],
+      // Addresses that only contain theirs, and `.`/`_` as literals, belong to someone else.
+      ['notgo.ne@corp.example', 'notgo.ne@corp.example'],
+      ['go.ne@corp.example.org', 'go.ne@corp.example.org'],
+      ['goXne@corp.example [@goneXdev]', 'goXne@corp.example [@goneXdev]'],
+      ['ask go.ne@corp.example.', 'ask [deleted account].'],
+    ];
+    for (const [justification] of texts) {
+      await db.auditLog.create({
+        data: { action: 'GRANT_APPROVED', actorUserId: STAYS, justification: justification ?? '' },
+      });
+    }
+    await run();
+    expect(errors).toEqual([]);
+    const rows = await db.auditLog.findMany({
+      orderBy: { id: 'asc' },
+      where: { actorUserId: STAYS },
+    });
+    expect(rows.map((r) => r.justification)).toEqual(texts.map(([, after]) => after));
   }, 60_000);
 
   it('erases a user who asked twice without reporting a failure', async () => {

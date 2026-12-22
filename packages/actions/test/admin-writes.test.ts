@@ -5,6 +5,7 @@ import {
   type ActionCtx,
   approveAllPending,
   approveGrant,
+  cancelAccountDeletion,
   requestAccountDeletion,
   requestGrant,
   revokeGrant,
@@ -27,6 +28,8 @@ type Opts = {
   pending?: Row[];
   grant?: Row | null;
   updateCount?: number;
+  /** Users with a pending deletion request. */
+  leaving?: string[];
   /** User ids that exist (default: LIVE). */
   users?: string[];
 };
@@ -69,7 +72,11 @@ function harness(opts: Opts = {}, policy = webActionPolicy()) {
         audits.push(data);
       }),
     },
-    deletionRequest: { create: vi.fn(async () => ({})) },
+    deletionRequest: {
+      create: vi.fn(async () => ({})),
+      deleteMany: vi.fn(async () => ({ count: opts.updateCount ?? 1 })),
+      findMany: vi.fn(async () => (opts.leaving ?? []).map((userId) => ({ userId }))),
+    },
     session: {
       findFirst: vi.fn(async (a: { where: { sessionId: string } }) =>
         a.where.sessionId === SESSION ? { userId: OTHER } : null,
@@ -556,6 +563,25 @@ describe('requestAccountDeletion', () => {
     expect(h.audits).toHaveLength(0);
   });
 
+  it('does not count an admin who already asked to be deleted as staying', async () => {
+    const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }], leaving: [OTHER] });
+    expect(await requestAccountDeletion(h.ctx)).toMatchObject({ code: 'last_admin', ok: false });
+    expect(h.tx.deletionRequest.create).not.toHaveBeenCalled();
+    // Someone who is not an admin can still leave.
+    const m = harness({
+      actor: { orgRole: 'MEMBER' },
+      admins: [{ id: OTHER }],
+      leaving: [OTHER],
+    });
+    expect(await requestAccountDeletion(m.ctx)).toMatchObject({ ok: true });
+  });
+
+  it('refuses a second request while one is pending', async () => {
+    const h = harness({ actor: { orgRole: 'MEMBER' }, leaving: [ACTOR] });
+    expect(await requestAccountDeletion(h.ctx)).toMatchObject({ code: 'conflict', ok: false });
+    expect(h.audits).toHaveLength(0);
+  });
+
   it('defaults the reason and refuses a deactivated user', async () => {
     const h = harness({ admins: [{ id: ACTOR }, { id: OTHER }] });
     await requestAccountDeletion(h.ctx);
@@ -571,5 +597,26 @@ describe('requestAccountDeletion', () => {
     const h = harness({ actor: { orgRole: 'MEMBER' } });
     h.tx.auditLog.create.mockRejectedValueOnce(new Error('db down'));
     await expect(requestAccountDeletion(h.ctx)).rejects.toThrow('db down');
+  });
+});
+
+describe('cancelAccountDeletion', () => {
+  it('drops only the pending request of the actor and says so in the audit log', async () => {
+    const h = harness({ actor: { orgRole: 'MEMBER' } });
+    expect(await cancelAccountDeletion(h.ctx)).toMatchObject({ ok: true });
+    expect(h.tx.deletionRequest.deleteMany).toHaveBeenCalledWith({
+      where: { processedAt: null, userId: ACTOR },
+    });
+    expect(h.audits[0]).toMatchObject({
+      action: 'DELETE_REQUEST',
+      justification: expect.stringContaining('cancelled'),
+      targetUserId: ACTOR,
+    });
+  });
+
+  it('refuses when nothing is pending', async () => {
+    const h = harness({ actor: { orgRole: 'MEMBER' }, updateCount: 0 });
+    expect(await cancelAccountDeletion(h.ctx)).toMatchObject({ code: 'conflict', ok: false });
+    expect(h.audits).toHaveLength(0);
   });
 });
