@@ -6,6 +6,17 @@ The format is based on [Conventional Commits](https://conventionalcommits.org/)
 and generated automatically by `scripts/prepare-release.sh` as part of the
 release workflow (`.github/workflows/release.yml`).
 
+## v4.0.0 (2026-12-23)
+
+### Breaking Changes
+
+- fix MCP connections, sign-in recovery, privacy leaks and disagreeing numbers (#308)
+- harden security, correct usage numbers and fix deployments across the stack (#303)
+
+### Bug Fixes
+
+- close remaining privacy gaps and complete the upgrade path (#309)
+
 ## v3.3.0 (2026-12-07)
 
 ### Features
