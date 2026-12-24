@@ -429,6 +429,7 @@ jobs:
           done
 
           require_asset SHA256SUMS-binaries
+          require_asset SHA256SUMS-binaries.sigstore.json
           require_asset SHA256SUMS-hook
           require_asset SHA256SUMS-images
           require_asset SHA256SUMS-helm
