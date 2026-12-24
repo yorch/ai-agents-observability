@@ -249,13 +249,10 @@ jobs:
       - name: Sign SHA256SUMS-binaries (keyless via OIDC)
         working-directory: release/
         run: |
+          # One bundle holds the signature, certificate and transparency-log proof. cosign 3
+          # refuses the separate --output-signature and --output-certificate files.
           cosign sign-blob --yes SHA256SUMS-binaries \
-            --output-signature SHA256SUMS-binaries.sig \
-            --output-certificate SHA256SUMS-binaries.crt
-          echo "Signature:"
-          cat SHA256SUMS-binaries.sig
-          echo "Certificate:"
-          cat SHA256SUMS-binaries.crt
+            --bundle SHA256SUMS-binaries.sigstore.json
 
       - name: Compute checksum digest for attestation
         id: digest

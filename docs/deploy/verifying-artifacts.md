@@ -3,6 +3,10 @@
 All release artifacts are cryptographically signed and have build provenance
 attestations. This document describes how to verify them before deployment.
 
+Releases from v4.0.0 are signed with cosign 3. Use cosign 3 to verify them. Older
+releases have `SHA256SUMS-binaries.sig` and `SHA256SUMS-binaries.crt` in place of the
+`.sigstore.json` bundle.
+
 ## Docker images
 
 Docker images are signed with [cosign](https://github.com/sigstore/cosign)
@@ -29,16 +33,15 @@ gh attestation verify ghcr.io/yorch/ai-agents-observability/web:v2.1.0 \
 ## Server binaries and web tarball
 
 The `SHA256SUMS-binaries` file (attached to each GitHub Release) is signed with
-cosign keyless via OIDC. The signature is in `SHA256SUMS-binaries.sig`.
+cosign keyless via OIDC. The signature is in `SHA256SUMS-binaries.sigstore.json`.
 
 ### Verify the checksums signature
 
 ```bash
-# Download SHA256SUMS-binaries, SHA256SUMS-binaries.sig, and
-# SHA256SUMS-binaries.crt from the GitHub Release page.
+# Download SHA256SUMS-binaries and SHA256SUMS-binaries.sigstore.json
+# from the GitHub Release page.
 cosign verify-blob SHA256SUMS-binaries \
-  --signature SHA256SUMS-binaries.sig \
-  --certificate SHA256SUMS-binaries.crt \
+  --bundle SHA256SUMS-binaries.sigstore.json \
   --certificate-identity-regexp 'https://github.com/yorch/ai-agents-observability/' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
 ```
