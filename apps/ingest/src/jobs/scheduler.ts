@@ -658,8 +658,29 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
               continue;
             }
             launch([cfg.jobName], 'manual');
+            continue;
           }
-          continue;
+
+          // A run that started after the request has already answered it (a scheduled
+          // run that was queued when the admin clicked, say). The flag was left set
+          // here, and since this branch never reached the scheduled path below, the job
+          // then ran neither by hand nor on its schedule again, with nothing logged.
+          // Clear it and carry on to the scheduled check like any other job.
+          logger?.info(
+            { jobName: cfg.jobName },
+            'Scheduler: manual run already satisfied by a later run',
+          );
+          try {
+            await db.jobConfig.update({
+              data: { runRequestedAt: null },
+              where: { jobName: cfg.jobName },
+            });
+          } catch (err) {
+            logger?.warn(
+              { err, jobName: cfg.jobName },
+              'Scheduler: failed to clear a satisfied run_requested_at',
+            );
+          }
         }
 
         // Scheduled-run path.
