@@ -71,7 +71,7 @@ On each release, `release.yml` explicitly dispatches four workflow definitions f
 |---|---|---|
 | `docker.yml` | OCI image tarballs, SBOMs | `SHA256SUMS-images` |
 | `build-binaries.yml` | Server binaries (4 platforms), web tarball | `SHA256SUMS-binaries` |
-| `build-hook.yml` | Hook binaries (4 platforms) | `SHA256SUMS-hook` |
+| `build-hook.yml` | Hook binaries (4 platforms) | `SHA256SUMS-hook`, signed (`SHA256SUMS-hook.sigstore.json`) |
 | `helm-chart.yml` | Helm chart `.tgz` (also pushed to GHCR as an OCI artifact) | `SHA256SUMS-helm` |
 
 The Helm chart is pushed to `oci://ghcr.io/yorch/ai-agents-observability/charts/ai-agents-observability` at the release version (chart `version` and `appVersion` are stamped from the tag, so `appVersion` is also the default image tag), then signed and attested like the images. GHCR creates the package private; make it public once if consumers should pull it without credentials.

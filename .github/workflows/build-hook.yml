@@ -153,7 +153,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
+      attestations: write
       contents: write
+      id-token: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -169,8 +171,39 @@ jobs:
       - name: Generate SHA256SUMS-hook
         working-directory: release/
         run: |
-          sha256sum aiot-* aiot-runtime-* > SHA256SUMS-hook
+          # aiot-* already matches the aiot-runtime-* files; naming both listed each twice.
+          sha256sum aiot-* > SHA256SUMS-hook
           cat SHA256SUMS-hook
+
+      # The hook is the artifact that runs on every developer machine and reads
+      # transcripts, and it was the only one published with a bare checksum file:
+      # whoever could replace a binary could replace its checksum with it. Signed and
+      # attested the same way build-binaries.yml does SHA256SUMS-binaries.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign SHA256SUMS-hook (keyless via OIDC)
+        working-directory: release/
+        run: |
+          # One bundle holds the signature, certificate and transparency-log proof. cosign 3
+          # refuses the separate --output-signature and --output-certificate files.
+          cosign sign-blob --yes SHA256SUMS-hook \
+            --bundle SHA256SUMS-hook.sigstore.json
+
+      - name: Compute checksum digest for attestation
+        id: digest
+        working-directory: release/
+        run: |
+          DIGEST="sha256:$(sha256sum SHA256SUMS-hook | cut -d' ' -f1)"
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "Digest: ${DIGEST}"
+
+      - name: Generate build provenance attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.RELEASE_TAG }}-hook
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: false
 
       - name: Upload to GitHub Release
         env:

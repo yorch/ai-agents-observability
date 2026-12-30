@@ -65,11 +65,27 @@ checksums file.
 ## Hook binaries
 
 The `SHA256SUMS-hook` file (attached to each GitHub Release) contains
-checksums for the hook CLI binaries. Verify with:
+checksums for the hook CLI binaries. Releases after v4.0.0 sign it the same way as
+`SHA256SUMS-binaries`, with the signature in `SHA256SUMS-hook.sigstore.json`; earlier
+releases published the checksum file alone.
+
+Verify the signature and provenance first, then the binaries against it:
 
 ```bash
+cosign verify-blob SHA256SUMS-hook \
+  --bundle SHA256SUMS-hook.sigstore.json \
+  --certificate-identity-regexp 'https://github.com/yorch/ai-agents-observability/' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+
+gh attestation verify SHA256SUMS-hook \
+  --repo yorch/ai-agents-observability
+
 sha256sum -c SHA256SUMS-hook
 ```
+
+`scripts/install.sh` checks each binary against `SHA256SUMS-hook` but does not verify
+the signature: the checksum file comes from the same release as the binaries, so run
+the two commands above if you need more than transport integrity.
 
 ## SBOMs
 
