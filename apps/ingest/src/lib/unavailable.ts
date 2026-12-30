@@ -44,6 +44,8 @@ const PG_MESSAGE =
   /^(Connection terminated|Client has encountered a connection error|timeout exceeded when trying to connect)/;
 
 type ErrorLike = {
+  $fault?: unknown;
+  $metadata?: { httpStatusCode?: unknown };
   cause?: unknown;
   code?: unknown;
   kind?: unknown;
@@ -71,6 +73,18 @@ export function isUnavailable(err: unknown): boolean {
       }
     }
     if (e.kind === 'DatabaseNotReachable') {
+      return true;
+    }
+    // The object store answered, but with its own outage: an AWS SDK service error whose
+    // fault is the server's (Garage without quorum says 503) or a throttle. Only socket
+    // failures were recognised, so these became a 500, and the hook abandons a transcript
+    // after ten of those. `$metadata` is on SDK errors alone, so no other 5xx-shaped
+    // error is swept in.
+    if (e.$fault === 'server') {
+      return true;
+    }
+    const status = e.$metadata?.httpStatusCode;
+    if (typeof status === 'number' && (status >= 500 || status === 429)) {
       return true;
     }
     if (typeof e.message === 'string') {

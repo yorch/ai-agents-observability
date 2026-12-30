@@ -586,7 +586,9 @@ export async function listTeamSessions(
         repo: { select: { githubName: true, githubOwner: true } },
         user: { select: { displayName: true, email: true, githubLogin: true } },
       },
-      orderBy: { startedAt: 'desc' },
+      // The id breaks ties: sessions sharing a started_at (an import, the seed) otherwise
+      // repeat or go missing across page boundaries.
+      orderBy: [{ startedAt: 'desc' }, { sessionId: 'desc' }],
       skip: (safePage - 1) * TEAM_PAGE_SIZE,
       take: TEAM_PAGE_SIZE,
       where,

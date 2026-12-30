@@ -14,7 +14,14 @@ import { OAUTH_ERROR_MESSAGES } from '@/lib/oauth-errors';
 import { getPrisma } from '@/lib/prisma';
 import { getRequestId } from '@/lib/request-context';
 
-const PollBody = z.object({ device_code: z.string().min(1), machine: machineLabelField });
+// GitHub's device codes are 40 characters. The bound matters because the code is a key in
+// the map below before anything has validated it: with no maximum, an unauthenticated
+// caller could park arbitrarily large strings in this process for 15 minutes each.
+const MAX_DEVICE_CODE_LENGTH = 128;
+const PollBody = z.object({
+  device_code: z.string().min(1).max(MAX_DEVICE_CODE_LENGTH),
+  machine: machineLabelField,
+});
 
 // GitHub device codes expire after ~15 minutes
 const DEVICE_CODE_TTL_MS = 15 * 60 * 1_000;
@@ -23,6 +30,9 @@ const MIN_INTERVAL_MS = 5_000;
 // Best-effort in-process rate limit. In multi-instance deployments each instance
 // has its own map, so this only prevents rapid polling within a single instance.
 const pollTimestamps = new Map<string, number>();
+// A real cap on that map, like MAX_TRACKED in login-rate-limit.ts. Dropping the oldest
+// entry only costs that code its 5-second spacing; GitHub enforces its own interval.
+const MAX_TRACKED_CODES = 10_000;
 
 function evictStale(): void {
   const cutoff = Date.now() - DEVICE_CODE_TTL_MS;
@@ -45,6 +55,15 @@ export const POST = withRouteLogging('auth.device.poll', async (request: Request
   const last = pollTimestamps.get(device_code) ?? 0;
   if (Date.now() - last < MIN_INTERVAL_MS) {
     return NextResponse.json({ status: 'pending' });
+  }
+  // Re-inserted, so the map stays in last-poll order and its first key is the oldest.
+  pollTimestamps.delete(device_code);
+  while (pollTimestamps.size >= MAX_TRACKED_CODES) {
+    const oldest = pollTimestamps.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    pollTimestamps.delete(oldest);
   }
   pollTimestamps.set(device_code, Date.now());
 

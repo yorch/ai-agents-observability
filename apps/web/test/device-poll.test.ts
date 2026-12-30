@@ -66,6 +66,12 @@ describe('POST /api/auth/device/poll', () => {
     expect(mocks.issueHookToken).toHaveBeenCalledWith(expect.anything(), 'u1', 365, label);
   });
 
+  it('refuses an oversized device code before it is stored or sent anywhere', async () => {
+    const res = await poll({ device_code: 'x'.repeat(129) });
+    expect(res.status).toBe(400);
+    expect(mocks.identity).not.toHaveBeenCalled();
+  });
+
   it('issues an audited hook token', async () => {
     const res = await poll();
     expect(await res.json()).toEqual({

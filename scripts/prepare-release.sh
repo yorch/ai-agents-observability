@@ -62,7 +62,10 @@ elif [[ -n "${PKG_VERSION}" && "${PKG_VERSION}" != "0.0.0" && -n "${LAST_TAG}" &
   # searches the full commit message (subject + body), so a PR body that
   # mentions "chore: release v..." in an explanation would match the wrong
   # commit (e.g. #214's body explains the v2.1.0 bug and contains that string).
-  RELEASE_COMMIT=$(git log --format='%H %s' --no-merges | grep "chore: release v${CURRENT}" | head -1 | cut -d' ' -f1)
+  # `|| true`: under `set -o pipefail` a grep that matches nothing fails the assignment
+  # and `set -e` ends the script here, so the fallback below was unreachable and the
+  # workflow, which treats empty output as "nothing to release", reported exactly that.
+  RELEASE_COMMIT=$(git log --format='%H %s' --no-merges | grep "chore: release v${CURRENT}" | head -1 | cut -d' ' -f1 || true)
   if [[ -n "${RELEASE_COMMIT}" ]]; then
     RANGE="${RELEASE_COMMIT}..HEAD"
     START_COMMIT="${RELEASE_COMMIT}"

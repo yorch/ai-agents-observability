@@ -1,3 +1,4 @@
+import { ipRateKey, UNKNOWN_IP } from '@ai-agents-observability/access';
 import type { MiddlewareHandler } from 'hono';
 
 import { clientIp } from '../lib/request-ip';
@@ -10,7 +11,11 @@ type WindowEntry = { count: number; windowStart: number };
 
 const MAX_TRACKED_IPS = 10_000;
 
-export function rateLimitMiddleware(trustedProxyCount?: number): MiddlewareHandler<AppEnv> {
+export function rateLimitMiddleware(
+  trustedProxyCount?: number,
+  /** Test seam: how many keys are tracked. */
+  maxTracked = MAX_TRACKED_IPS,
+): MiddlewareHandler<AppEnv> {
   const windows = new Map<string, WindowEntry>();
 
   function pruneStale(now: number): void {
@@ -22,13 +27,28 @@ export function rateLimitMiddleware(trustedProxyCount?: number): MiddlewareHandl
   }
 
   return async (c, next) => {
-    const ip = clientIp(c, trustedProxyCount) ?? 'unknown';
+    // The shared key, as web and mcp use: an IPv6 client is one /64, not one address.
+    // Keyed on the raw address, a client rotating through its /64 got a fresh
+    // 1,000-request window per address and this limit never applied to it.
+    const address = clientIp(c, trustedProxyCount);
+    const ip = address ? ipRateKey(address) : UNKNOWN_IP;
     const now = Date.now();
     const entry = windows.get(ip);
 
     if (!entry || now - entry.windowStart >= WINDOW_MS) {
-      if (windows.size >= MAX_TRACKED_IPS) {
+      if (windows.size >= maxTracked) {
         pruneStale(now);
+      }
+      // Re-inserted, so the map stays in window-start order and its first key is the oldest.
+      windows.delete(ip);
+      // A real cap: when pruning freed nothing, the oldest window goes. Without this the
+      // map grew past the limit while every new key paid for a full scan.
+      while (windows.size >= maxTracked) {
+        const oldest = windows.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        windows.delete(oldest);
       }
       windows.set(ip, { count: 1, windowStart: now });
     } else if (entry.count >= LIMIT) {

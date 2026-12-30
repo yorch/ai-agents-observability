@@ -148,7 +148,9 @@ export type Config = z.infer<typeof ConfigSchema>;
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const result = ConfigSchema.safeParse({
     database_url: env.DATABASE_URL,
-    git_sha: env.GIT_SHA ?? env.COMMIT_SHA,
+    // `||`, not `??`: the production env file ships `GIT_SHA=` blank, and an empty string
+    // is not nullish, so the image's own COMMIT_HASH (baked by the Dockerfile) never showed.
+    git_sha: env.GIT_SHA || env.COMMIT_SHA || env.COMMIT_HASH || undefined,
     github_allowed_org: env.GITHUB_ALLOWED_ORG,
     ingest_url: env.INGEST_URL,
     log_level: env.LOG_LEVEL,

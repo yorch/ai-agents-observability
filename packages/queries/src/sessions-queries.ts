@@ -179,7 +179,9 @@ export async function listSessions(
       include: {
         repo: { select: { githubName: true, githubOwner: true } },
       },
-      orderBy: { startedAt: 'desc' },
+      // The id breaks ties: sessions sharing a started_at (an import, the seed) otherwise
+      // repeat or go missing across page boundaries.
+      orderBy: [{ startedAt: 'desc' }, { sessionId: 'desc' }],
       skip: (safePage - 1) * SESSIONS_PAGE_SIZE,
       take: SESSIONS_PAGE_SIZE,
       where,

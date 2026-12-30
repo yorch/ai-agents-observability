@@ -4,6 +4,7 @@ import { createApp } from './app';
 import { loadConfig } from './config';
 import { ROLLUP_REFRESH_INTERVAL_MS, refreshPRRollups } from './jobs/refresh-pr-rollups';
 import { SWEEP_INTERVAL_MS, sweepStaleDeliveries } from './jobs/sweep-stale-deliveries';
+import { drainInFlight, inFlightCount } from './lib/in-flight';
 
 const config = loadConfig();
 
@@ -55,12 +56,35 @@ const rollupTimer = setInterval(
 );
 rollupTimer.unref();
 
-process.on('SIGTERM', () => {
-  logger.info('SIGTERM received, starting graceful shutdown');
-  server.stop(false);
-  const timeout = setTimeout(() => {
-    logger.warn('shutdown timeout');
+// Container runtimes send SIGKILL about 10 s after the first signal, so finish before that.
+const SHUTDOWN_GRACE_MS = 8_000;
+
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  logger.info({ inFlight: inFlightCount(), signal }, 'starting graceful shutdown');
+  setTimeout(() => {
+    logger.warn('graceful shutdown timeout exceeded, forcing exit');
     process.exit(1);
-  }, 10_000);
-  timeout.unref();
-});
+  }, SHUTDOWN_GRACE_MS + 1_000).unref();
+
+  // Stop taking deliveries, then let the handlers already acknowledged with a 202
+  // finish: GitHub counts those as delivered and will not send them again. An idle
+  // keep-alive connection can hold server.stop() open, so it gets the same limit.
+  const [drained] = await Promise.all([
+    drainInFlight(SHUTDOWN_GRACE_MS),
+    Promise.race([server.stop(false), Bun.sleep(SHUTDOWN_GRACE_MS)]),
+  ]);
+  if (!drained) {
+    // The stale-delivery sweep reports these on the next start, for redelivery.
+    logger.warn({ inFlight: inFlightCount() }, 'webhook handlers still running at shutdown');
+  }
+  await db.$disconnect();
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));

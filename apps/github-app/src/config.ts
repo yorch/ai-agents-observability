@@ -54,7 +54,9 @@ export function loadConfig(): Config {
     admin_secret: process.env.ADMIN_SECRET,
     commit_link_grace_hours: process.env.COMMIT_LINK_GRACE_HOURS,
     database_url: process.env.DATABASE_URL,
-    git_sha: process.env.GIT_SHA ?? process.env.COMMIT_SHA,
+    // `||`, not `??`: the production env file ships `GIT_SHA=` blank, and an empty string
+    // is not nullish, so the image's own COMMIT_HASH (baked by the Dockerfile) never showed.
+    git_sha: process.env.GIT_SHA || process.env.COMMIT_SHA || process.env.COMMIT_HASH || undefined,
     github_app_id: process.env.GITHUB_APP_ID,
     github_app_private_key_b64: process.env.GITHUB_APP_PRIVATE_KEY,
     github_app_webhook_secret: process.env.GITHUB_APP_WEBHOOK_SECRET,

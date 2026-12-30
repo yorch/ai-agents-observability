@@ -1,5 +1,6 @@
 import { Card, CardEmpty, Cell, Row, Table } from '@/components/ui';
 import { fmtDate, fmtHoursShort, fmtUsd } from '@/lib/fmt';
+import { prHref } from '@/lib/pr-href';
 import { PR_COST_NOTE } from '@/lib/small-groups';
 import type { TeamPrRollupRow } from '@/lib/team-queries';
 
@@ -29,7 +30,7 @@ export function TeamPrRollupTable({ rows }: { rows: TeamPrRollupRow[] }) {
           <Row key={`${row.repoOwner}/${row.repoName}/${row.prNumber}`}>
             <Cell>
               <a
-                href={`https://github.com/${row.repoOwner}/${row.repoName}/pull/${row.prNumber}`}
+                href={prHref(row)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-accent hover:underline font-mono text-xs"

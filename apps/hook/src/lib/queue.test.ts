@@ -106,6 +106,34 @@ describe('queue', () => {
     delete process.env.AIOT_QUEUE_MAX_BYTES;
   });
 
+  it('stops pruning once the queue is back under the byte cap', () => {
+    process.env.AIOT_QUEUE_MAX_BYTES = String(256 * 1024);
+    const q = openQueue();
+    for (let i = 0; i < 40; i++) {
+      q.enqueue({
+        event_id: `01939f6c-1234-7000-8000-${i.toString().padStart(12, '0')}`,
+        payload_json: JSON.stringify({ data: 'x'.repeat(20_000), i }),
+        ts: `2026-05-21T12:00:${i.toString().padStart(2, '0')}.000Z`,
+      });
+    }
+    // Delivered: the rows go, their pages stay in the file.
+    const db = new Database(`${tmpHome}/queue.db`);
+    db.run('DELETE FROM events_queue');
+    for (let i = 0; i < 5; i++) {
+      q.enqueue({
+        event_id: `01939f6c-1234-7000-8000-9${i.toString().padStart(11, '0')}`,
+        payload_json: '{}',
+        ts: `2026-05-21T13:00:0${i}.000Z`,
+      });
+    }
+    q.close();
+    const count = db.query<{ c: number }, []>('SELECT count(*) AS c FROM events_queue').get();
+    db.close();
+
+    expect(count?.c).toBe(5);
+    delete process.env.AIOT_QUEUE_MAX_BYTES;
+  });
+
   it('a batch at the cap never prunes its own rows: only older foreign rows go (old timestamps included)', () => {
     process.env.AIOT_QUEUE_MAX_EVENTS = '10';
     try {
