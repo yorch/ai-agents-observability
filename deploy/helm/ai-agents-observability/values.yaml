@@ -2,6 +2,13 @@
 # Copy this file, override what you need, and install with:
 #   helm install ai-agents-observability deploy/helm/ai-agents-observability/ -f my-values.yaml
 
+# ── Default credentials ──────────────────────────────────────────────────────
+# A NEW install fails to render while the bundled TimescaleDB or object store
+# still has the credentials shipped in this file, which are public. Set your own
+# under timescaledb.auth.password and objectStore.auth.secretAccessKey. Set this
+# to true only for a throwaway cluster (kind, CI). Upgrades are not checked.
+allowInsecureDefaultCredentials: false
+
 # ── Global image settings ────────────────────────────────────────────────────
 # All services share these. Override per-service below if needed.
 image:
@@ -28,7 +35,7 @@ timescaledb:
   # POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB for the bundled instance.
   auth:
     username: postgres
-    password: postgres  # CHANGE THIS
+    password: postgres  # A new install refuses this value: set your own.
     database: ai_agents_observability
   persistence:
     enabled: true
@@ -67,7 +74,8 @@ objectStore:
     pullPolicy: IfNotPresent
   auth:
     accessKeyId: devaccesskey  # any value is accepted
-    # MUST be >= 16 characters. CHANGE THIS. Never edit it after first boot
+    # MUST be >= 16 characters. A new install refuses the value below: set your
+    # own. Never edit it after first boot
     # without first running `garage key delete <old key id>` in the pod:
     # Garage crash-loops on a changed secret for an existing key id.
     secretAccessKey: devsecretkey-change-me

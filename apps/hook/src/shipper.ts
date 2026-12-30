@@ -755,13 +755,18 @@ async function processMarker(
       }
       log('error', 'shipper.too_large', { bytes: body.byteLength, session_id });
     } else if (res.status >= 400 && res.status < 500) {
-      // 4xx (none of the ones above): bad data, server won't accept — drop.
+      // 4xx (none of the ones above). This used to delete the marker at once, on the
+      // premise that a 4xx means bad data. The flusher learned that premise is wrong
+      // for events: a 400 after a server upgrade is contract skew, and a 403 is as
+      // often a proxy or WAF as it is ingest. One such answer per marker emptied the
+      // whole ship queue in a single sweep. Count it against the attempt cap instead,
+      // so a transcript the server really will never take is still abandoned.
+      log('warn', 'shipper.rejected', { session_id, status: res.status });
       try {
-        deleteMarker(session_id);
+        recordRetryableFailure(currentMarker, `rejected_${res.status}`);
       } catch {
         // best-effort; marker will be retried and rejected again next sweep
       }
-      log('warn', 'shipper.rejected', { session_id, status: res.status });
     } else {
       // 5xx: retry next sweep. Capped only when this transcript can be at fault; an
       // outage behind a proxy is held like an unreachable server.

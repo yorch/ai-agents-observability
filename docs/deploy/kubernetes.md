@@ -34,6 +34,8 @@ bun run gen:keys   # writes to .env; copy the values into your values.yaml
 cp deploy/helm/ai-agents-observability/values.yaml my-values.yaml
 # Edit my-values.yaml: set secrets.jwtPrivateKey, secrets.jwtPublicKey,
 # secrets.githubOAuthClientId, secrets.githubOAuthClientSecret, etc.
+# Also set timescaledb.auth.password and objectStore.auth.secretAccessKey: a new
+# install refuses the values shipped in the chart (they are public).
 
 # Install
 helm install ai-agents-observability deploy/helm/ai-agents-observability/ \

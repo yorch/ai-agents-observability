@@ -403,6 +403,7 @@ describe('org_search_transcripts (admin only, audited per session)', () => {
     excerpt: INJECTION,
     githubLogin: 'ada',
     messageIdx: 3,
+    ownerUserId: IDS.adminUser,
     role: 'user',
     sessionId: id,
     ts: null,

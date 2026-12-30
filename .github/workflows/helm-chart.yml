@@ -55,7 +55,15 @@ jobs:
         run: helm lint "${CHART_DIR}"
 
       - name: Render chart (defaults)
-        run: helm template ai-agents-observability "${CHART_DIR}" > /dev/null
+        run: helm template ai-agents-observability "${CHART_DIR}" --set allowInsecureDefaultCredentials=true > /dev/null
+
+      - name: A new install with the shipped store credentials must fail
+        run: |
+          if helm template ai-agents-observability "${CHART_DIR}" > /dev/null 2> "${RUNNER_TEMP}/creds.err"; then
+            echo "expected the render to fail on the default bundled-store credentials" >&2
+            exit 1
+          fi
+          grep -q 'still the chart default' "${RUNNER_TEMP}/creds.err"
 
       # The environment each service gets, with external backends and existing
       # secrets too, is checked by scripts/deploy-env.test.ts in ci.yml.
@@ -78,6 +86,7 @@ jobs:
       - name: Render chart (bundled object store explicit)
         run: |
           helm template ai-agents-observability "${CHART_DIR}" \
+            --set timescaledb.auth.password=not-the-default \
             --set objectStore.auth.secretAccessKey=0123456789abcdef0123 \
             > "${RUNNER_TEMP}/default.yaml"
           grep -q 'app.kubernetes.io/component: object-store' "${RUNNER_TEMP}/default.yaml"

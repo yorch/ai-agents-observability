@@ -222,7 +222,9 @@ Current files — **six**:
   `tool_target_hash`, `tool_action`, the two P14-004 attribution columns
   `attributed_cost_usd` / `downstream_cost_usd`, and P14-006's `tool_use_id`)
   with its indexes — among them the partial `events_session_tool_use_id_idx` the
-  turn-linkage job reads — its compression and retention policies; the three
+  turn-linkage job reads — its compression policy (there is **no** retention policy:
+  `events` is kept forever, and only transcripts age out, through ingest's
+  `sweep-retention`); the three
   continuous aggregates, each defined **once** and already filtered to
   `run_kind = 'INTERACTIVE'`; the `transcript_index` FTS table with its
   generated `tsvector`; two things Prisma cannot express on a Prisma-managed table

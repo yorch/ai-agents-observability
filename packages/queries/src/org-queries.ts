@@ -2197,6 +2197,8 @@ export type TranscriptSearchResult = {
   excerpt: string;
   githubLogin: string | null;
   messageIdx: number;
+  /** The session's owner. Every caller audits a `VIEW_TRANSCRIPT` against it before showing the excerpt. */
+  ownerUserId: string;
   role: string;
   sessionId: string;
   ts: Date | null;
@@ -2227,6 +2229,7 @@ export async function searchTranscripts(
     excerpt: m.excerpt,
     githubLogin: m.githubLogin,
     messageIdx: m.messageIdx,
+    ownerUserId: m.userId,
     role: m.role,
     sessionId: m.sessionId,
     ts: m.ts,

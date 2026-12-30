@@ -535,7 +535,7 @@ complete list; if you add a difference, add a row.
 | Idle / no-token tick | a full-batch `drain(100)` read each tick | one `hasDue(false)` read; a tick with no token logs `flusher.no_token`, writes state and sleeps **without** touching the lease |
 | Enrichment | in memory, discarded | written back to the row before the POST (one extra UPDATE per fresh batch); the row is marked final only when every lookup answered |
 | Row retry time (`next_attempt_at`) | did not exist | **not honoured** by the flusher (`drain(n, false)`); only drainers read it |
-| Marker retry time | did not exist | written on 404/405/409/429/401/502-504/network/not-ingest holds and by `recordRetryableFailure` on a payload-suspect 500 / collate / read failures; **not honoured** by the shipper |
+| Marker retry time | did not exist | written on 404/405/409/429/401/502-504/network/not-ingest holds and by `recordRetryableFailure` on a payload-suspect 500, a 4xx with no rule of its own (which used to delete the marker at once) / collate / read failures; **not honoured** by the shipper |
 | Shipper sweep | tries every marker; stops only at a 401 | unchanged |
 | Marker bookkeeping | `body_hash` compared to detect a rewrite (wrong for multi-chunk) | `updated_at`, stamped by every hook write; progress and failure writes skip a marker the hook has rewritten |
 | Batch of only undecodable rows | counted as a send (reset the failure counters) | dropped; resets nothing, loop continues |

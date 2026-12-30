@@ -19,6 +19,7 @@ import {
   Select,
   Table,
 } from '@/components/ui';
+import { auditTranscriptSearch } from '@/lib/audit-transcript-search';
 import { fmtDateTime, fmtUsdSession } from '@/lib/fmt';
 import { searchSessions, searchTranscripts } from '@/lib/org-queries';
 import { parsePageParam } from '@/lib/pagination';
@@ -35,7 +36,7 @@ export default async function OrgSearchPage({
 }: {
   searchParams: Promise<Record<string, string | string[]>>;
 }) {
-  const { orgRole } = await requireOrgViewer();
+  const { orgRole, user } = await requireOrgViewer();
   const canView = canViewIndividuals(orgRole);
 
   const params = singleParams(await searchParams);
@@ -82,7 +83,11 @@ export default async function OrgSearchPage({
     : { page: 1, pageSize: 50, results: [], total: 0 };
 
   // Transcript FTS search (if query provided)
-  const transcriptResults = query ? await searchTranscripts(query, canView) : [];
+  const transcriptMatches = query ? await searchTranscripts(query, canView) : [];
+  // An excerpt is transcript content: audit the view of each session before rendering
+  // any of them, and render none if the audit trail could not be written.
+  const transcriptsAudited = await auditTranscriptSearch(user.id, transcriptMatches);
+  const transcriptResults = transcriptsAudited ? transcriptMatches : [];
 
   // Applied-filter chips: each links to the URL without that one facet, with
   // ids resolved to the display names the dropdowns show.
@@ -289,7 +294,12 @@ export default async function OrgSearchPage({
                   <span className="ml-2 font-body text-xs font-normal text-text-3">top 20</span>
                 )}
               </h2>
-              {transcriptResults.length === 0 ? (
+              {!transcriptsAudited ? (
+                <EmptyState title="Transcript matches are unavailable">
+                  The audit log could not be written, so no transcript text is shown. Try again in a
+                  moment.
+                </EmptyState>
+              ) : transcriptResults.length === 0 ? (
                 <EmptyState>
                   No transcript matches. Only developers who share transcripts with the org are
                   searched.

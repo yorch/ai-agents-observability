@@ -52,9 +52,9 @@ docker compose -f docker-compose.infra.yml exec postgres \
    WHERE NOT l.granted;
    ```
 
-3. **Hypertable chunk maintenance?** — TimescaleDB background jobs (compression, retention) can spike I/O. Check `timescaledb_information.job_stats`.
+3. **Hypertable chunk maintenance?** — TimescaleDB background jobs (compression, continuous-aggregate refresh) can spike I/O. Check `timescaledb_information.job_stats`.
 
-4. **Disk full?** — Check volume usage. Retention policy should keep the `events` hypertable bounded.
+4. **Disk full?** — Check volume usage. Nothing bounds the `events` hypertable: chunks older than 7 days are compressed, but there is no retention policy, so it grows for as long as the install runs. `sweep-retention` deletes transcripts (S3 objects and their indexed text), not events.
 
 5. **OOM?** — `docker stats` — if Postgres is hitting its memory limit, it may crash + restart.
 
@@ -63,7 +63,7 @@ docker compose -f docker-compose.infra.yml exec postgres \
 - Kill a blocking query: `SELECT pg_terminate_backend(<pid>);`
 - Restart Postgres (last resort — will briefly interrupt all services): `docker compose -f docker-compose.infra.yml restart postgres`
 - Ingest events are idempotent (`ON CONFLICT DO NOTHING`) — hook CLIs will re-deliver on retry.
-- If the volume is full, increase storage or run the retention sweep manually.
+- If the volume is full, increase storage. Running `sweep-retention` by hand frees transcript index rows and object-store space, not `events`. Do not add a TimescaleDB retention policy on `events` without a plan for the continuous aggregates: `refresh-caggs` re-materializes all of history from the raw rows, and TimescaleDB removes aggregate rows when a refresh covers raw data that has been dropped.
 
 ## Escalate
 

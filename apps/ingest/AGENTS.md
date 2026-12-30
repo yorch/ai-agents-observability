@@ -57,7 +57,7 @@ it; the same id from anyone else is stored under a derived per-user id (UUID v8)
 rejected and never merged. Resolve with `resolveSessionIds()` (or `scopedSessionId()`,
 as the transcript route does) before writing anything keyed by a client's session id. The
 transcript route answers **404, not 403**, for someone else's session: the hook keeps a
-transcript on 404 and deletes it on any other 4xx.
+transcript on 404 and gives up on it after ten of any other 4xx (it used to delete it on the first).
 
 `lib/storable-event.ts` holds what Postgres refuses but the wire schema allows (NUL bytes,
 int4 overflow, absurd timestamps). One batch is one INSERT, so anything that slips past it

@@ -7,7 +7,7 @@ import {
   toolOutcomeKnownSql,
 } from '@ai-agents-observability/db';
 import { FRICTION_BAND_HIGH, FRICTION_BAND_LOW } from '@ai-agents-observability/schemas';
-import { getPrisma } from './db';
+import { getAllRunsPrisma, getPrisma } from './db';
 
 export type ModelBreakdownRow = {
   // Number of LLM-bearing events recorded for this model — not logical turns.
@@ -247,7 +247,10 @@ export function toSessionRow(s: SessionWithRepo): SessionRow {
  * hold its link it opens and shows its own numbers.
  */
 export async function getSession(userId: string, sessionId: string): Promise<SessionDetail | null> {
-  const prisma = getPrisma();
+  // The exemption has to be asked for: `findFirst` on the guarded client has
+  // `run_kind = 'INTERACTIVE'` injected, which made a CI or eval session's own page a 404
+  // for its owner while the search and facets that link to it listed it.
+  const prisma = getAllRunsPrisma('one session, named by id, read by its owner');
 
   const s = await prisma.session.findFirst({
     include: {
@@ -273,7 +276,7 @@ export async function getSessionDetailsByIds(
   if (sessionIds.length === 0) {
     return new Map();
   }
-  const prisma = getPrisma();
+  const prisma = getAllRunsPrisma('sessions named by id, read by their owner');
   const rows = await prisma.session.findMany({
     include: {
       repo: { select: { githubName: true, githubOwner: true } },

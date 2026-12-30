@@ -121,6 +121,26 @@ describe('scheduler manual-trigger path', () => {
     vi.useRealTimers();
   });
 
+  it('clears a request that a later run has already answered, instead of leaving it set', async () => {
+    // The request stayed set forever in this state, and the branch that saw it never
+    // reached the scheduled path, so the job stopped running on its schedule too.
+    const { db, deps, info, jobConfigUpdate } = makeDeps([pending('sweep-retention', true)]);
+    db.jobRun.findMany.mockResolvedValue([
+      { jobName: 'sweep-retention', startedAt: new Date('2020-01-01T00:05:00Z') },
+    ] as never);
+
+    startScheduler(deps);
+    await tick();
+
+    expect(dispatched(info)).toBe(false);
+    expect(jobConfigUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { runRequestedAt: null },
+        where: { jobName: 'sweep-retention' },
+      }),
+    );
+  });
+
   it('refuses a manual run for a DISABLED configurable job', async () => {
     const { deps, jobConfigUpdate, jobRunCreate, warn } = makeDeps([
       pending('judge-sessions', false),
