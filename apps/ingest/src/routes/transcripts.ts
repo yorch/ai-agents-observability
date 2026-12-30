@@ -138,7 +138,7 @@ export function transcriptsRouter(deps: TranscriptsDeps, logger: Logger): Hono<A
       // An id another user holds is stored for this user under a derived one (see
       // session-scope.ts), so look there first. A session that is somebody else's answers
       // 404 like a missing one: the hook keeps the transcript on 404 until its events
-      // have arrived, but throws it away on any other 4xx.
+      // have arrived, but abandons it after ten of any other 4xx.
       const session =
         (await deps.db.session.findUnique({
           where: { sessionId: scopedSessionId(user.id, sentId) },

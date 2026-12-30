@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -195,6 +195,33 @@ describe('a 500 while /health answers', () => {
         await shipPass({ mode: 'resident' });
       }
       expect(readMarker(id).attempts).toBe(attempts);
+    });
+  }
+});
+
+describe('a 4xx with no rule of its own', () => {
+  for (const status of [400, 403]) {
+    it(`${status} keeps the marker and counts an attempt, then abandons it at the cap`, async () => {
+      const id = newSessionId();
+      mark(id);
+      server = Bun.serve({
+        fetch(req) {
+          return new URL(req.url).pathname === '/health'
+            ? new Response('ok')
+            : new Response('{}', { status });
+        },
+        port: 0,
+      });
+      setEnv('INGEST_BASE_URL', `http://127.0.0.1:${server.port}`);
+
+      // One answer from a proxy or a newer server used to delete the marker outright.
+      await shipPass({ mode: 'resident' });
+      expect(readMarker(id).attempts).toBe(1);
+
+      for (let sweep = 0; sweep < 9; sweep++) {
+        await shipPass({ mode: 'resident' });
+      }
+      expect(existsSync(markerPath(id))).toBe(false);
     });
   }
 });
