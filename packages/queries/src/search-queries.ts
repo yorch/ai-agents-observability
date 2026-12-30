@@ -44,6 +44,8 @@ export type TranscriptMatch = {
   sessionId: string;
   startedAt: Date;
   ts: Date | null;
+  /** The session's owner: whose words the excerpt is. A caller showing it to someone else audits against this. */
+  userId: string;
 };
 
 /**
@@ -98,6 +100,7 @@ export async function searchTranscriptMatches(
       session_id: string;
       started_at: Date;
       ts: Date | null;
+      user_id: string;
     }[]
   >(Prisma.sql`
     SELECT
@@ -107,6 +110,7 @@ export async function searchTranscriptMatches(
       ti.ts,
       ts_rank(ti.content_tsv, plainto_tsquery('english', ${query})) AS rank,
       s.started_at,
+      s.user_id::text              AS user_id,
       u.github_login,
       r.github_owner,
       r.github_name,
@@ -140,6 +144,7 @@ export async function searchTranscriptMatches(
     sessionId: r.session_id,
     startedAt: r.started_at,
     ts: r.ts,
+    userId: r.user_id,
   }));
 }
 
