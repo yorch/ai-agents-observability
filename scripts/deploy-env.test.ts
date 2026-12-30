@@ -273,11 +273,38 @@ describe.skipIf(skipHelm)('helm chart', () => {
 
   async function render(name: string, values: unknown): Promise<Manifest[]> {
     const file = join(dir, `${name}.json`);
-    await Bun.write(file, JSON.stringify(values));
+    // These renders keep the bundled stores' shipped credentials, which a real install refuses.
+    await Bun.write(
+      file,
+      JSON.stringify({ allowInsecureDefaultCredentials: true, ...(values as object) }),
+    );
     run(['helm', 'lint', CHART, '-f', file]);
     const out = run(['helm', 'template', 'obs', CHART, '-f', file]);
     return (Bun.YAML.parse(out) as (Manifest | null)[]).filter((m) => m !== null) as Manifest[];
   }
+
+  it("refuses a new install that keeps a bundled store's shipped credentials", () => {
+    const template = (...sets: string[]) =>
+      Bun.spawnSync(['helm', 'template', 'obs', CHART, ...sets.flatMap((s) => ['--set', s])], {
+        cwd: root,
+      });
+    const password = 'timescaledb.auth.password=not-the-default';
+    const secret = 'objectStore.auth.secretAccessKey=0123456789abcdef0123';
+
+    const defaults = template();
+    expect(defaults.exitCode).not.toBe(0);
+    expect(defaults.stderr.toString()).toContain('timescaledb.auth.password');
+
+    const storeOnly = template(password);
+    expect(storeOnly.exitCode).not.toBe(0);
+    expect(storeOnly.stderr.toString()).toContain('objectStore.auth.secretAccessKey');
+
+    expect(template(password, secret).exitCode).toBe(0);
+    // An existing release must still be able to upgrade.
+    expect(
+      Bun.spawnSync(['helm', 'template', 'obs', CHART, '--is-upgrade'], { cwd: root }).exitCode,
+    ).toBe(0);
+  });
 
   /** Env per service, with every secretKeyRef resolved as the kubelet would. */
   function environments(manifests: Manifest[], operatorSecrets: Record<string, Env> = {}) {

@@ -208,6 +208,21 @@ leave an install running with defaults the operator never chose.
 {{- fail "The github-app service is enabled but cannot start without secrets.githubAppId, secrets.githubAppPrivateKey and secrets.githubAppWebhookSecret. Set all three, or set githubApp.enabled=false if you do not use the GitHub App." -}}
 {{- end -}}
 {{- end -}}
+{{- /* The shipped credentials of the bundled stores are public: they are in this
+       chart's values.yaml. The compose path refuses these same values (@reject in
+       .env.production.example); the chart accepted them, so an install whose values
+       file set only the application secrets ran Postgres as postgres/postgres and the
+       transcript store on a published key, reachable by any pod in the cluster.
+       New installs only: an existing release cannot be made to fail its next upgrade,
+       and neither store takes a changed credential in place (see values.yaml). */ -}}
+{{- if and .Release.IsInstall (not .Values.allowInsecureDefaultCredentials) -}}
+{{- if and .Values.timescaledb.enabled (eq (toString .Values.timescaledb.auth.password) "postgres") -}}
+{{- fail "timescaledb.auth.password is still the chart default (\"postgres\"). Set your own before installing: it cannot be changed in place afterwards. For a throwaway cluster, set allowInsecureDefaultCredentials=true." -}}
+{{- end -}}
+{{- if and .Values.objectStore.enabled (not .Values.externalS3.endpoint) (eq (toString .Values.objectStore.auth.secretAccessKey) "devsecretkey-change-me") -}}
+{{- fail "objectStore.auth.secretAccessKey is still the chart default. Set your own (16+ characters) before installing: Garage crash-loops on a secret changed after first boot. For a throwaway cluster, set allowInsecureDefaultCredentials=true." -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.objectStore.enabled (not .Values.externalS3.endpoint) -}}
 {{- if lt (len .Values.objectStore.auth.secretAccessKey) 16 -}}
 {{- fail "objectStore.auth.secretAccessKey must be at least 16 characters (Garage refuses to start otherwise)." -}}
