@@ -193,7 +193,9 @@ export function loadConfig(): Config {
     app_base_url: process.env.APP_BASE_URL,
     billing_reconciliation_enabled: process.env.BILLING_RECONCILIATION_ENABLED,
     database_url: process.env.DATABASE_URL,
-    git_sha: process.env.GIT_SHA ?? process.env.COMMIT_SHA,
+    // `||`, not `??`: the production env file ships `GIT_SHA=` blank, and an empty string
+    // is not nullish, so the image's own COMMIT_HASH (baked by the Dockerfile) never showed.
+    git_sha: process.env.GIT_SHA || process.env.COMMIT_SHA || process.env.COMMIT_HASH || undefined,
     github_allowed_org: process.env.GITHUB_ALLOWED_ORG,
     github_billing_host: process.env.GITHUB_BILLING_HOST,
     github_billing_product: process.env.GITHUB_BILLING_PRODUCT,

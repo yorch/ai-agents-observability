@@ -186,6 +186,24 @@ describe('aiot login (subprocess)', () => {
     expect(r.seen.map((s) => s.path)).toEqual(['/api/auth/device/start', '/api/auth/token']);
   });
 
+  it('keeps the existing login when the server answers 200 without a token', async () => {
+    writeFileSync(join(tmpHome, 'identity.json'), '{"token":"cct_old","user_id_claim":"ann"}');
+    const r = await login(['--password'], 'ann@example.com\ns3cret\n', () => Response.json({}));
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('without a token');
+    expect(readFileSync(join(tmpHome, 'identity.json'), 'utf8')).toContain('cct_old');
+  });
+
+  it('does not follow a redirect with the password', async () => {
+    const r = await login(['--password'], 'ann@example.com\ns3cret\n', (path) =>
+      path.endsWith('/token')
+        ? new Response(null, { headers: { location: '/elsewhere' }, status: 307 })
+        : token(),
+    );
+    expect(r.code).toBe(1);
+    expect(r.seen.map((s) => s.path)).toEqual(['/api/auth/token']);
+  });
+
   it('says why the server refused', async () => {
     const r = await login(['--password'], 'ann@example.com\ns3cret\n', () =>
       Response.json(

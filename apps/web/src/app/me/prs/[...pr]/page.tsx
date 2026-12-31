@@ -7,6 +7,7 @@ import { Card, EmptyState, SectionHeader, Stat } from '@/components/ui';
 import { currentUser, redirectToLogin } from '@/lib/auth';
 import { fmtDate, fmtUsd } from '@/lib/fmt';
 import { paramPart, titleFrom } from '@/lib/page-title';
+import { prHref } from '@/lib/pr-href';
 import { getPRDetail } from '@/lib/pr-queries';
 import { getPrisma } from '@/lib/prisma';
 import { intParam } from '@/lib/route-params';
@@ -77,7 +78,7 @@ export default async function PRDetailPage({ params }: { params: Promise<PagePar
         })
       : [];
 
-  const githubHref = `https://github.com/${pr.repoOwner}/${pr.repoName}/pull/${pr.prNumber}`;
+  const githubHref = prHref(pr);
   const hasRollup = pr.contributingSessionIds.length > 0 || pr.totalCostUsd > 0;
 
   return (

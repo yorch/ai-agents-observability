@@ -100,3 +100,23 @@ describe('isUnavailable', () => {
     expect(isUnavailable(err)).toBe(false);
   });
 });
+
+describe('an object store that answers with its own outage', () => {
+  const sdkError = (name: string, fault: 'client' | 'server', httpStatusCode: number) =>
+    Object.assign(new Error(name), { $fault: fault, $metadata: { httpStatusCode }, name });
+
+  it.each([
+    ['503 without quorum', sdkError('ServiceUnavailable', 'server', 503)],
+    ['500', sdkError('InternalError', 'server', 500)],
+    ['a throttle', sdkError('SlowDown', 'client', 429)],
+  ])('is unavailable for %s', (_name, err) => {
+    expect(isUnavailable(err)).toBe(true);
+  });
+
+  it.each([
+    ['a missing key', sdkError('NotFound', 'client', 404)],
+    ['a refused credential', sdkError('AccessDenied', 'client', 403)],
+  ])('is not unavailable for %s', (_name, err) => {
+    expect(isUnavailable(err)).toBe(false);
+  });
+});

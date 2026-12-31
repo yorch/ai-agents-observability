@@ -103,6 +103,16 @@ function machineName(): string {
   return hostname();
 }
 
+/**
+ * A login request. Redirects are refused, as the flusher and shipper refuse them: a 307/308
+ * from anything in between would re-POST the email and password to another origin. And it
+ * is bounded, so a server that accepts the connection and never answers ends the command.
+ */
+const LOGIN_TIMEOUT_MS = 30_000;
+function loginFetch(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS) });
+}
+
 // ── Password-based login ──────────────────────────────────────────────────────
 
 async function runPasswordLogin(api: string): Promise<number> {
@@ -121,7 +131,7 @@ async function runPasswordLogin(api: string): Promise<number> {
 
   let result: TokenResult;
   try {
-    const res = await fetch(`${api}/api/auth/token`, {
+    const res = await loginFetch(`${api}/api/auth/token`, {
       body: JSON.stringify({ email, machine: machineName(), password }),
       headers: { 'Content-Type': 'application/json' },
       method: 'POST',
@@ -141,8 +151,7 @@ async function runPasswordLogin(api: string): Promise<number> {
     return 1;
   }
 
-  finishLogin(result.token, result.display_name);
-  return 0;
+  return finishLogin(result.token, result.display_name);
 }
 
 /**
@@ -167,7 +176,7 @@ async function serverMessage(res: Response): Promise<string | null> {
 async function runDeviceLogin(api: string): Promise<number> {
   let startResult: StartResult;
   try {
-    const res = await fetch(`${api}/api/auth/device/start`, { method: 'POST' });
+    const res = await loginFetch(`${api}/api/auth/device/start`, { method: 'POST' });
     if (res.status === 503) {
       process.stdout.write('\nThis server does not use GitHub sign-in.\n');
       process.stdout.write('Log in with your email and password instead.\n\n');
@@ -225,7 +234,7 @@ async function runDeviceLogin(api: string): Promise<number> {
 
     let pollResult: PollResult;
     try {
-      const res = await fetch(`${api}/api/auth/device/poll`, {
+      const res = await loginFetch(`${api}/api/auth/device/poll`, {
         body: JSON.stringify({ device_code: startResult.device_code, machine: machineName() }),
         headers: { 'Content-Type': 'application/json' },
         method: 'POST',
@@ -259,8 +268,7 @@ async function runDeviceLogin(api: string): Promise<number> {
     }
 
     const { hook_token, github_login } = pollResult;
-    finishLogin(hook_token, github_login);
-    return 0;
+    return finishLogin(hook_token, github_login);
   }
 
   process.stderr.write('Device code expired. Run `aiot login` to try again.\n');
@@ -269,12 +277,32 @@ async function runDeviceLogin(api: string): Promise<number> {
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
-function finishLogin(token: string, who: string): void {
+/**
+ * Saves the token and says so. Returns the exit code.
+ *
+ * The response is whatever answered at `web-url`, so it is checked before it replaces a
+ * working identity: a 200 with a JSON body and no token (a wrong URL, a proxy's `{}`) used
+ * to overwrite identity.json with `{}`, print "Logged in as undefined", and stop delivery.
+ */
+function finishLogin(token: unknown, who: unknown): number {
+  if (typeof token !== 'string' || token.length === 0) {
+    process.stderr.write(
+      'Login failed: the server answered without a token. Check `aiot config get web-url`; ' +
+        'your existing login, if any, is unchanged.\n',
+    );
+    return 1;
+  }
+  const name = typeof who === 'string' && who.length > 0 ? who : 'unknown';
+  return saveAndAnnounce(token, name);
+}
+
+function saveAndAnnounce(token: string, who: string): number {
   saveIdentity(token, who);
   process.stdout.write(`\nLogged in as ${who}\n`);
   process.stdout.write(
     `Your dashboard lists this machine's token as "${machineName()}" (Settings, Tokens).\n`,
   );
+  return 0;
 }
 
 function saveIdentity(token: string, userIdClaim: string): void {

@@ -10,6 +10,7 @@ import { handlePullRequest } from '../handlers/pull-request';
 import { handlePullRequestReview } from '../handlers/pull-request-review';
 import { handlePush, type PushPayload } from '../handlers/push';
 import { STALE_AFTER_MS } from '../jobs/sweep-stale-deliveries';
+import { trackInFlight } from '../lib/in-flight';
 import { recordFailed, recordProcessed, recordReceived } from '../lib/metrics';
 import { resolveRepo } from '../lib/resolve-repo';
 import {
@@ -158,112 +159,119 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
       c.status(202);
       const res = c.json({ accepted: true, delivery: id });
 
-      void (async () => {
-        try {
-          // Parse, don't cast. `X-GitHub-Event` picks the handler and is NOT
-          // covered by the signature (the HMAC is over the body alone), so the
-          // body/handler pairing is attacker-controlled. A cast asserts a shape
-          // nothing checks; the first evidence of a mismatch used to be a
-          // TypeError thrown inside this detached block. `parsed()` returns null
-          // and logs instead, so a mis-routed body is a no-op rather than a
-          // crash. Schemas are minimal and loose on purpose — see
-          // lib/webhook-payloads.ts.
-          function parsed<T>(schema: {
-            safeParse: (v: unknown) => { data?: T; success: boolean };
-          }) {
-            const result = schema.safeParse(payload);
-            if (!result.success) {
-              logger.warn({ delivery: deliveryId, event }, 'webhook.payload.schema_mismatch');
-              return null;
+      // Tracked, so shutdown can wait for it (lib/in-flight.ts).
+      void trackInFlight(
+        (async () => {
+          try {
+            // Parse, don't cast. `X-GitHub-Event` picks the handler and is NOT
+            // covered by the signature (the HMAC is over the body alone), so the
+            // body/handler pairing is attacker-controlled. A cast asserts a shape
+            // nothing checks; the first evidence of a mismatch used to be a
+            // TypeError thrown inside this detached block. `parsed()` returns null
+            // and logs instead, so a mis-routed body is a no-op rather than a
+            // crash. Schemas are minimal and loose on purpose — see
+            // lib/webhook-payloads.ts.
+            function parsed<T>(schema: {
+              safeParse: (v: unknown) => { data?: T; success: boolean };
+            }) {
+              const result = schema.safeParse(payload);
+              if (!result.success) {
+                logger.warn({ delivery: deliveryId, event }, 'webhook.payload.schema_mismatch');
+                return null;
+              }
+              return result.data as T;
             }
-            return result.data as T;
-          }
 
-          if (event === 'pull_request') {
-            const p = parsed(PullRequestPayloadSchema);
-            if (p) {
-              await handlePullRequest(
-                p as unknown as EmitterWebhookEvent<'pull_request'>['payload'],
-                db,
-                config,
-                logger,
-              );
+            if (event === 'pull_request') {
+              const p = parsed(PullRequestPayloadSchema);
+              if (p) {
+                await handlePullRequest(
+                  p as unknown as EmitterWebhookEvent<'pull_request'>['payload'],
+                  db,
+                  config,
+                  logger,
+                );
+              }
             }
-          }
 
-          // P5-005: GitHub Checks correlation — per-run outcome rows + the
-          // failure counter on rollups.
-          if (event === 'check_run') {
-            const p = parsed(CheckRunPayloadSchema);
-            if (p) {
-              await handleCheckRun(p as CheckRunPayload, db, logger);
+            // P5-005: GitHub Checks correlation — per-run outcome rows + the
+            // failure counter on rollups.
+            if (event === 'check_run') {
+              const p = parsed(CheckRunPayloadSchema);
+              if (p) {
+                await handleCheckRun(p as CheckRunPayload, db, logger);
+              }
             }
-          }
 
-          // Submitted/dismissed reviews → pr_reviews + maintained review_count.
-          if (event === 'pull_request_review') {
-            const p = parsed(PullRequestReviewPayloadSchema);
-            if (p) {
-              await handlePullRequestReview(
-                p as unknown as EmitterWebhookEvent<'pull_request_review'>['payload'],
-                db,
-                config,
-                logger,
-              );
+            // Submitted/dismissed reviews → pr_reviews + maintained review_count.
+            if (event === 'pull_request_review') {
+              const p = parsed(PullRequestReviewPayloadSchema);
+              if (p) {
+                await handlePullRequestReview(
+                  p as unknown as EmitterWebhookEvent<'pull_request_review'>['payload'],
+                  db,
+                  config,
+                  logger,
+                );
+              }
             }
-          }
 
-          // Default-branch pushes → commit→session correlation (DESIGN_DOC §7.2).
-          if (event === 'push') {
-            const p = parsed(PushPayloadSchema);
-            if (p) {
-              await handlePush(p as PushPayload, db, config, logger);
+            // Default-branch pushes → commit→session correlation (DESIGN_DOC §7.2).
+            if (event === 'push') {
+              const p = parsed(PushPayloadSchema);
+              if (p) {
+                await handlePush(p as PushPayload, db, config, logger);
+              }
             }
-          }
 
-          // Rename or transfer: update the name now, not at the next PR event.
-          if (event === 'repository') {
-            const p = parsed(RepositoryPayloadSchema);
-            if (p && (p.action === 'renamed' || p.action === 'transferred')) {
-              await resolveRepo(db, p.repository, { create: false });
+            // Rename or transfer: update the name now, not at the next PR event.
+            if (event === 'repository') {
+              const p = parsed(RepositoryPayloadSchema);
+              if (p && (p.action === 'renamed' || p.action === 'transferred')) {
+                await resolveRepo(db, p.repository, { create: false });
+              }
             }
+            recordProcessed(`${event}.${action}`, Date.now() - start);
+            await db.webhookDelivery
+              .update({
+                data: { processedAt: new Date(), status: 'processed' },
+                where: { deliveryId },
+              })
+              // A swallowed failure here leaves a SUCCEEDED delivery recorded as
+              // `received`, which is the same thing an abandoned one looks like.
+              // That makes `status` unable to tell loss from a bookkeeping miss —
+              // and the stale-delivery sweep reads exactly that field. Still
+              // non-fatal (the work is done; only the record is wrong), but it has
+              // to be visible or the sweep reports phantoms and gets ignored.
+              .catch((err: unknown) => {
+                logger.error(
+                  { delivery: deliveryId, err, event },
+                  'webhook.delivery.mark_processed_failed',
+                );
+              });
+          } catch (err) {
+            recordFailed(`${event}.${action}`);
+            logger.error({ delivery: deliveryId, err, event }, 'webhook.handler.error');
+            await db.webhookDelivery
+              .update({
+                data: {
+                  errorText: (err as Error).message,
+                  processedAt: new Date(),
+                  status: 'error',
+                },
+                where: { deliveryId },
+              })
+              .catch((err2: unknown) => {
+                // Same reasoning as above: without this the row keeps saying
+                // `received` and the failure is invisible twice over.
+                logger.error(
+                  { delivery: deliveryId, err: err2, event },
+                  'webhook.delivery.mark_error_failed',
+                );
+              });
           }
-          recordProcessed(`${event}.${action}`, Date.now() - start);
-          await db.webhookDelivery
-            .update({
-              data: { processedAt: new Date(), status: 'processed' },
-              where: { deliveryId },
-            })
-            // A swallowed failure here leaves a SUCCEEDED delivery recorded as
-            // `received`, which is the same thing an abandoned one looks like.
-            // That makes `status` unable to tell loss from a bookkeeping miss —
-            // and the stale-delivery sweep reads exactly that field. Still
-            // non-fatal (the work is done; only the record is wrong), but it has
-            // to be visible or the sweep reports phantoms and gets ignored.
-            .catch((err: unknown) => {
-              logger.error(
-                { delivery: deliveryId, err, event },
-                'webhook.delivery.mark_processed_failed',
-              );
-            });
-        } catch (err) {
-          recordFailed(`${event}.${action}`);
-          logger.error({ delivery: deliveryId, err, event }, 'webhook.handler.error');
-          await db.webhookDelivery
-            .update({
-              data: { errorText: (err as Error).message, processedAt: new Date(), status: 'error' },
-              where: { deliveryId },
-            })
-            .catch((err2: unknown) => {
-              // Same reasoning as above: without this the row keeps saying
-              // `received` and the failure is invisible twice over.
-              logger.error(
-                { delivery: deliveryId, err: err2, event },
-                'webhook.delivery.mark_error_failed',
-              );
-            });
-        }
-      })();
+        })(),
+      );
 
       return res;
     },

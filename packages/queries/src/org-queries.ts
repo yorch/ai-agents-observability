@@ -2159,7 +2159,9 @@ export async function searchSessions(
         repo: { select: { githubName: true, githubOwner: true } },
         user: { select: { displayName: true, githubLogin: true } },
       },
-      orderBy: { startedAt: 'desc' },
+      // The id breaks ties: sessions sharing a started_at (an import, the seed) otherwise
+      // repeat or go missing across page boundaries.
+      orderBy: [{ startedAt: 'desc' }, { sessionId: 'desc' }],
       skip,
       take,
       where: w,

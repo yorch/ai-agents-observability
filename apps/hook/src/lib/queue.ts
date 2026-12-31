@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { chmodSync, mkdirSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import type { Deadline } from './deadline';
@@ -182,17 +182,16 @@ export function openQueue(path = queuePath(), opts: { deadline?: Deadline } = {}
     'DELETE FROM events_queue WHERE event_id IN (SELECT event_id FROM events_queue WHERE event_id NOT IN (SELECT value FROM json_each(?1)) ORDER BY ts ASC, event_id ASC LIMIT ?2)',
   );
 
-  // In WAL mode the .db file lags behind the .db-wal file until a checkpoint, so
-  // measure both (the -wal may not exist yet: the .db size is a lower bound).
+  // The bytes the queue HOLDS: pages in use, not the size of the file. SQLite keeps a
+  // deleted row's pages in the file (free list) and nothing here vacuums, so the file
+  // size never comes down: measured that way, one burst over the cap left the cap
+  // tripped for good, and every later enqueue pruned rows from a nearly empty queue.
+  // page_count is the snapshot's size, so pages still in the WAL are counted.
+  const liveBytesStmt = db.prepare<{ b: number }, []>(
+    'SELECT (pc.page_count - fl.freelist_count) * ps.page_size AS b FROM pragma_page_count() pc, pragma_freelist_count() fl, pragma_page_size() ps',
+  );
   function onDiskBytes(): number {
-    let size = 0;
-    try {
-      size = statSync(path).size;
-      size += statSync(`${path}-wal`).size;
-    } catch {
-      // see above
-    }
-    return size;
+    return liveBytesStmt.get()?.b ?? 0;
   }
 
   // Insert + cap enforcement in one transaction so COUNT and DELETE are atomic: without
@@ -226,28 +225,15 @@ export function openQueue(path = queuePath(), opts: { deadline?: Deadline } = {}
       }
 
       const maxBytes = queueMaxBytes();
-      // In WAL mode, the .db file lags behind the .db-wal file until a
-      // checkpoint. Measure both to get an accurate picture of on-disk usage.
-      // Without the -wal file, the byte cap would silently undercount and
-      // fail to prune when it should.
-      let fileSize = 0;
-      try {
-        fileSize = statSync(path).size;
-        fileSize += statSync(`${path}-wal`).size;
-      } catch {
-        // -wal may not exist yet (fresh DB, or after checkpoint). The .db
-        // size alone is still a useful lower bound.
-      }
+      const fileSize = onDiskBytes();
       if (fileSize > maxBytes) {
         // Prune a proportional batch: the fraction of rows corresponding to
         // the overflow fraction. One prune + one re-stat is enough — if it
         // is still over, the next enqueue prunes more. This converges without
         // a tight loop on the hot path.
         //
-        // Note: SQLite does not shrink the .db file after DELETE (free pages
-        // stay in the file), so the byte cap may remain triggered until a
-        // checkpoint runs. The event-count cap is the primary bound; the
-        // byte cap is a backstop for large payloads.
+        // The event-count cap is the primary bound; the byte cap is a backstop
+        // for large payloads.
         const overflowFraction = (fileSize - maxBytes) / fileSize;
         const currentDepth = countStmt.get()?.c ?? 0;
         const toPrune = Math.max(1, Math.ceil(currentDepth * overflowFraction));

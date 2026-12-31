@@ -85,19 +85,34 @@ async function main(): Promise<void> {
 
   logger.info({ port: config.port, version: config.git_sha }, 'mcp service started');
 
-  process.on('SIGTERM', () => {
-    logger.info('SIGTERM received, starting graceful shutdown');
+  // Container runtimes send SIGKILL about 10 s after the first signal, so finish before that.
+  const SHUTDOWN_GRACE_MS = 8_000;
 
-    server.stop(false);
-    void mcpSessions.closeAll();
-
-    const timeout = setTimeout(() => {
+  let shuttingDown = false;
+  async function shutdown(signal: string): Promise<void> {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ signal }, 'starting graceful shutdown');
+    setTimeout(() => {
       logger.warn('graceful shutdown timeout exceeded, forcing exit');
       process.exit(1);
-    }, 10_000);
+    }, SHUTDOWN_GRACE_MS + 1_000).unref();
 
-    timeout.unref();
-  });
+    // The handler used to start these and return: with a warm pool keeping the loop
+    // alive, the process then sat until the forced exit(1). An open SSE stream or an
+    // idle keep-alive connection can hold server.stop() open, so both get the limit.
+    await Promise.race([
+      Promise.allSettled([server.stop(false), mcpSessions.closeAll()]),
+      Bun.sleep(SHUTDOWN_GRACE_MS),
+    ]);
+    await db.$disconnect();
+    process.exit(0);
+  }
+
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
 main().catch((err) => {

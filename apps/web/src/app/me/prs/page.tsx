@@ -13,6 +13,7 @@ import {
 } from '@/components/ui';
 import { fmtDate, fmtUsd, fmtUsdSession } from '@/lib/fmt';
 import { parsePageParam } from '@/lib/pagination';
+import { prHref } from '@/lib/pr-href';
 import { PR_COST_NOTE } from '@/lib/small-groups';
 import { ExternalLinkIcon, WarningIcon } from '../../../components/icons';
 import { JiraLink } from '../../../components/JiraLink';
@@ -89,7 +90,7 @@ function PRsTable({
       >
         {items.map((pr) => {
           const detailHref = `/me/prs/${encodeURIComponent(pr.repoOwner)}/${encodeURIComponent(pr.repoName)}/${pr.prNumber}`;
-          const githubHref = `https://github.com/${pr.repoOwner}/${pr.repoName}/pull/${pr.prNumber}`;
+          const githubHref = prHref(pr);
           return (
             <Row key={`${pr.repoOwner}/${pr.repoName}#${pr.prNumber}`}>
               <Cell className="max-w-[300px]">
