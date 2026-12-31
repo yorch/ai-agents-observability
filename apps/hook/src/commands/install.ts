@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { ADAPTERS, type HookAdapter, selectAdapter } from '../adapters';
 import { isCompiledBinary, resolvedBinaryPath } from '../lib/binary-path';
 import { type InstallMode, readMode, stopLeaseHolder, writeMode } from '../lib/lease';
-import { queuePath } from '../lib/paths';
+import { queuePath, telemetryHome } from '../lib/paths';
 import { type CheckboxItem, checkboxPrompt, isInteractive } from '../lib/prompt';
 import { openQueueReader, type QueueReader } from '../lib/queue-reader';
 import { isCorrupt, openQueueReaderRecovering, salvagedMode } from '../lib/queue-recovery';
@@ -107,6 +107,15 @@ function xmlEscape(s: string): string {
     .replace(/'/g, '&apos;');
 }
 
+/**
+ * Where launchd sends a service's stdout and stderr: beside hook.log, in the owner-only
+ * telemetry home. It used to be `/tmp/<label>.log`, a fixed name in a directory every
+ * local user can write to, so another user could put a symlink there first.
+ */
+function serviceLogPath(label: string): string {
+  return `${telemetryHome()}/${label}.log`;
+}
+
 function launchdPlist(label: string, bin: string, subcommand: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -124,9 +133,9 @@ function launchdPlist(label: string, bin: string, subcommand: string): string {
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/${xmlEscape(label)}.log</string>
+  <string>${xmlEscape(serviceLogPath(label))}</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/${xmlEscape(label)}.log</string>
+  <string>${xmlEscape(serviceLogPath(label))}</string>
 </dict>
 </plist>
 `;

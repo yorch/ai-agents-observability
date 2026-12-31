@@ -81,3 +81,19 @@ export function normalizeUrl(value: string): string {
   }
   return value.replace(/\/+$/, '');
 }
+
+/**
+ * True when `value` sends data in clear text to a host that is not this machine.
+ * Plain http to localhost is the development default; to anything else it puts the
+ * token and every transcript on the network unencrypted.
+ */
+export function isPlainHttpToRemote(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const local = host === 'localhost' || host === '::1' || /^127\./.test(host);
+    return url.protocol === 'http:' && !local;
+  } catch {
+    return false;
+  }
+}

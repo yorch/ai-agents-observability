@@ -143,6 +143,12 @@ export function RoutingSimulator({ agents, anyHidden = false, range }: Simulator
               disabled={loading || sourceModelsForAgent.length === 0}
               onChange={(e) => {
                 setSourceModel(e.target.value);
+                // The target list leaves out the source. A target equal to the new source
+                // stayed selected in state while the menu showed "Select target model…",
+                // and the simulation then ran a model against itself.
+                if (e.target.value === targetModel) {
+                  setTargetModel('');
+                }
                 setResult(null);
               }}
               value={sourceModel}

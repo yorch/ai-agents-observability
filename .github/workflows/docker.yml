@@ -218,16 +218,22 @@ jobs:
       - name: Sign images (keyless via OIDC)
         env:
           IMAGE_LIST: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          # Sign each pushed tag. Keyless signing uses the GitHub OIDC token;
-          # no long-lived signing key is needed. Signatures land in the GHCR
-          # signature store. For external registries, the registry must support
-          # the OCI signature referrers API.
-          while IFS= read -r image; do
-            [[ -z "${image}" ]] && continue
-            echo "Signing ${image}..."
-            cosign sign --yes "${image}"
-          done <<< "${IMAGE_LIST}"
+          # Sign the digest this job pushed, once per repository. Keyless signing uses
+          # the GitHub OIDC token; no long-lived signing key is needed. Signing by TAG
+          # resolved the tag again at signing time, so a tag moved in between (a
+          # concurrent push of `latest`) got this job's signature on another image.
+          # A signature on the digest covers every tag that points at it.
+          if [[ -z "${DIGEST}" ]]; then
+            echo "::error::no image digest from the push step; nothing can be signed"
+            exit 1
+          fi
+          while IFS= read -r repo; do
+            [[ -z "${repo}" ]] && continue
+            echo "Signing ${repo}@${DIGEST}..."
+            cosign sign --yes "${repo}@${DIGEST}"
+          done < <(sed -E 's/:[^:/]+$//' <<< "${IMAGE_LIST}" | sort -u)
 
       - name: Generate build provenance attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
