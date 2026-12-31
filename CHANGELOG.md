@@ -6,6 +6,15 @@ The format is based on [Conventional Commits](https://conventionalcommits.org/)
 and generated automatically by `scripts/prepare-release.sh` as part of the
 release workflow (`.github/workflows/release.yml`).
 
+## v4.0.1 (2026-12-31)
+
+### Bug Fixes
+
+- address the fourth batch of code-review findings (#317)
+- address the third batch of code-review findings (#316)
+- address the second batch of code-review findings (#315)
+- address top-priority findings from the code review (#313)
+
 ## v4.0.0 (2026-12-23)
 
 ### Breaking Changes
