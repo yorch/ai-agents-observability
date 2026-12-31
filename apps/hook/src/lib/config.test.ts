@@ -10,6 +10,7 @@ import {
   DEFAULT_WEB_BASE_URL,
   getIngestBaseUrl,
   getWebBaseUrl,
+  isPlainHttpToRemote,
   readCliConfig,
   updateCliConfig,
 } from './config';
@@ -80,5 +81,19 @@ describe('persisted CLI config', () => {
     expect(JSON.parse(readFileSync(path, 'utf8')).ingest_url).toBe('https://ingest.example.com');
     expect(runConfig(['config', 'unset', 'ingest-url'])).toBe(0);
     expect(JSON.parse(readFileSync(path, 'utf8')).ingest_url).toBeUndefined();
+  });
+});
+
+describe('isPlainHttpToRemote', () => {
+  it.each([
+    ['http://ingest.example.com', true],
+    ['http://10.0.0.5:4000', true],
+    ['https://ingest.example.com', false],
+    ['http://localhost:4000', false],
+    ['http://127.0.0.1:4000', false],
+    ['http://[::1]:4000', false],
+    ['not a url', false],
+  ])('%s -> %s', (url, expected) => {
+    expect(isPlainHttpToRemote(url)).toBe(expected);
   });
 });

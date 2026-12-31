@@ -3,6 +3,7 @@ import {
   cliConfigPath,
   getIngestBaseUrl,
   getWebBaseUrl,
+  isPlainHttpToRemote,
   readCliConfig,
   updateCliConfig,
 } from '../lib/config';
@@ -81,6 +82,12 @@ export function runConfig(args: string[]): number {
     }
     const updated = updateCliConfig({ [key]: value });
     process.stdout.write(`Saved ${keyArg}=${updated[key]} to ${cliConfigPath()}\n`);
+    if (isPlainHttpToRemote(updated[key] ?? '')) {
+      process.stderr.write(
+        `Warning: ${keyArg} uses http:// to a host other than this machine. Your token and ` +
+          'transcripts will cross the network unencrypted. Use https:// unless you trust the network.\n',
+      );
+    }
     return 0;
   } catch (err) {
     process.stderr.write(`Error: ${(err as Error).message}\n`);
