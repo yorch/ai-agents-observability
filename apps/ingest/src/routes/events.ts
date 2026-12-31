@@ -134,7 +134,11 @@ export function eventsRouter(
       }
       const repoIdByKey = new Map<string, string>();
       for (const key of repoKeys) {
-        const [owner, name] = key.split('/', 2) as [string, string];
+        // A GitHub owner has no slash, so everything after the first one is the name.
+        // split('/', 2) DROPPED the rest, and a nested path lost its tail.
+        const slash = key.indexOf('/');
+        const owner = key.slice(0, slash);
+        const name = key.slice(slash + 1);
         // GitHub names ignore case and git keeps the case of the clone URL, so look
         // for an existing row that way before creating one.
         const row =

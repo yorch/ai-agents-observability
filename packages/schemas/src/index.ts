@@ -183,6 +183,7 @@ export type { ModelPrice, PriceTable, RequestPricing } from './price-table';
 export { isRequestPriced, PriceTableSchema, priceForModel, requestCostUsd } from './price-table';
 export type { RepoConfig } from './repo-config';
 export { parseRepoConfig, RepoConfigSchema } from './repo-config';
+export { acceptRequestId } from './request-id';
 export { DEFAULT_ORG_MAX_RETENTION_DAYS, DEFAULT_TRANSCRIPT_RETENTION_DAYS } from './retention';
 export type {
   RubricOutcome,
