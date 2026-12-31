@@ -171,12 +171,14 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
             // and logs instead, so a mis-routed body is a no-op rather than a
             // crash. Schemas are minimal and loose on purpose — see
             // lib/webhook-payloads.ts.
+            let mismatched = false;
             function parsed<T>(schema: {
               safeParse: (v: unknown) => { data?: T; success: boolean };
             }) {
               const result = schema.safeParse(payload);
               if (!result.success) {
                 logger.warn({ delivery: deliveryId, event }, 'webhook.payload.schema_mismatch');
+                mismatched = true;
                 return null;
               }
               return result.data as T;
@@ -230,6 +232,11 @@ export function webhooksRouter(db: AppDb, config: Config, logger: Logger): Hono<
               if (p && (p.action === 'renamed' || p.action === 'transferred')) {
                 await resolveRepo(db, p.repository, { create: false });
               }
+            }
+            // Nothing ran for this delivery, so it is not "processed": recorded that way it
+            // was indistinguishable from one that was handled.
+            if (mismatched) {
+              throw new Error(`payload did not match the ${event} schema`);
             }
             recordProcessed(`${event}.${action}`, Date.now() - start);
             await db.webhookDelivery

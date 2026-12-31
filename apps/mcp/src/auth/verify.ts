@@ -84,7 +84,9 @@ export async function authenticate(headers: Headers, deps: AuthDeps): Promise<Au
       return { ok: false, reason: 'invalid' };
     }
     const scopes: ReadonlySet<Scope> = new Set(verified.scopes);
-    await touchLastUsed(deps.db, verified.jti, now);
+    // Informational, so its failure must not fail a token that has just verified.
+    // The throttle entry is recorded only after a write succeeds: the next request retries.
+    await touchLastUsed(deps.db, verified.jti, now).catch(() => {});
     return {
       ok: true,
       principal: {

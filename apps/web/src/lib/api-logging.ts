@@ -1,3 +1,4 @@
+import { acceptRequestId } from '@ai-agents-observability/schemas';
 import { unstable_rethrow } from 'next/navigation';
 import { NextResponse } from 'next/server';
 
@@ -21,7 +22,8 @@ export function withRouteLogging<Args extends unknown[]>(
     // back to a fresh id for browser-originated requests and 0-arg handlers.
     const inboundRequestId =
       args[0] instanceof Request ? args[0].headers.get('x-request-id') : null;
-    const reqId = inboundRequestId ?? crypto.randomUUID();
+    // Adopted only when it is a short token of safe characters (acceptRequestId).
+    const reqId = acceptRequestId(inboundRequestId);
     const start = Date.now();
 
     return runWithRequestContext(reqId, async () => {

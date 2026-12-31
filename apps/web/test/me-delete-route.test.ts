@@ -52,4 +52,14 @@ describe('POST /api/me/delete', () => {
     mocks.requestAccountDeletion.mockResolvedValue({ code: 'forbidden', message: 'x', ok: false });
     expect((await post()).status).toBe(401);
   });
+
+  it.each([
+    ['rate_limited', 429],
+    ['audit_unavailable', 503],
+  ])('answers %s with %i, not 401', async (code, status) => {
+    mocks.requestAccountDeletion.mockResolvedValue({ code, message: 'Later.', ok: false });
+    const res = await post();
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual({ error: 'Later.' });
+  });
 });

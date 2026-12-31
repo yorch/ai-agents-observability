@@ -109,7 +109,9 @@ while IFS= read -r subject; do
   [[ -z "${subject}" ]] && continue
 
   # Check for breaking change indicator: "!:" or "BREAKING CHANGE" in the body
-  if [[ "${subject}" =~ !: ]] || echo "${subject}" | grep -qi 'BREAKING[[:space:]]*CHANGE'; then
+  # The `!` must be the one before the type's colon. Matched anywhere, a subject such as
+  # "fix: parse the !: marker" released a major version.
+  if [[ "${subject}" =~ ^[a-z]+(\([^\)]*\))?!: ]] || echo "${subject}" | grep -qi 'BREAKING[[:space:]]*CHANGE'; then
     HAS_BREAKING=1
   fi
 

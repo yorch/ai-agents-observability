@@ -26,7 +26,16 @@ export const POST = withRouteLogging('me.delete', async (req: NextRequest) => {
   if (!outcome.ok && (outcome.code === 'last_admin' || outcome.code === 'conflict')) {
     return NextResponse.json({ error: outcome.message }, { status: 409 });
   }
+  if (!outcome.ok && (outcome.code === 'rate_limited' || outcome.code === 'audit_unavailable')) {
+    // These used to be a 401 too, which told a signed-in user to sign in again when the
+    // real answer was "try again later".
+    return NextResponse.json(
+      { error: outcome.message },
+      { status: outcome.code === 'rate_limited' ? 429 : 503 },
+    );
+  }
   if (!outcome.ok) {
+    // `forbidden` here is an actor who is no longer active: their session is over.
     return new NextResponse('Unauthorized', { status: 401 });
   }
 

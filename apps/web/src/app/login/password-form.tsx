@@ -33,8 +33,16 @@ export function PasswordForm({ next }: Props) {
         window.location.assign(redirect ?? '/me');
         return;
       } else {
-        const { error: msg } = (await res.json()) as { error: string };
-        setError(msg ?? 'Sign in failed');
+        // A proxy's 502 page is not JSON; parsing it threw, and the catch below called
+        // that a network error.
+        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        setError(
+          typeof body?.error === 'string'
+            ? body.error
+            : res.status >= 500
+              ? 'The server could not sign you in right now. Try again in a moment.'
+              : 'Sign in failed',
+        );
       }
     } catch {
       setError('Network error — please try again');

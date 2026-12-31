@@ -80,6 +80,20 @@ function paramsObject(params: unknown): Record<string, unknown> {
   return params && typeof params === 'object' ? (params as Record<string, unknown>) : {};
 }
 
+/**
+ * A numeric rule parameter, or the default when it is absent or not a number.
+ * `Number('abc')` is NaN and every comparison with NaN is false, so `count <= threshold`
+ * never returned early: a mistyped threshold made its alert fire on every run.
+ */
+export function numberParam(params: unknown, key: string, fallback: number): number {
+  const raw = paramsObject(params)[key];
+  if (raw === null || raw === undefined || raw === '') {
+    return fallback;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 async function evalSpendSpike(db: AlertsDb): Promise<Evaluation> {
   const spike = await getSpendSpike(db);
   if (!spike) {
@@ -104,7 +118,7 @@ async function evalHighErrorRate(db: AlertsDb): Promise<Evaluation> {
 const UNKNOWN_MODEL_NAMES_IN_ALERT = 5;
 
 async function evalUnknownModelSurge(db: AlertsDb, params: unknown): Promise<Evaluation> {
-  const threshold = Number(paramsObject(params).threshold ?? UNKNOWN_MODEL_SURGE_DEFAULT);
+  const threshold = numberParam(params, 'threshold', UNKNOWN_MODEL_SURGE_DEFAULT);
   const windowStart = new Date(Date.now() - UNKNOWN_MODEL_WINDOW_HOURS * 3_600_000);
   // Visibility-scoped like the other evaluators: events from users who opted out
   // of org metadata sharing don't contribute to this org-aggregate signal.
@@ -217,7 +231,7 @@ async function evalBudgetThreshold(db: AlertsDb, params: unknown): Promise<Evalu
 // a policy-derived join whose parameter count must not grow with the size of the
 // price tables.
 export async function evalRoutingWaste(db: AlertsDb, params: unknown): Promise<Evaluation> {
-  const threshold = Number(paramsObject(params).thresholdUsd ?? ROUTING_WASTE_DEFAULT_USD);
+  const threshold = numberParam(params, 'thresholdUsd', ROUTING_WASTE_DEFAULT_USD);
   if (!(threshold > 0)) {
     return null;
   }
@@ -308,7 +322,7 @@ export async function evalRoutingWaste(db: AlertsDb, params: unknown): Promise<E
 // Exported (unlike its sibling evaluators) so the governance suite can drive it
 // directly with canned rows — see test/disallowed-model.test.ts.
 export async function evalDisallowedModel(db: AlertsDb, params: unknown): Promise<Evaluation> {
-  const threshold = Number(paramsObject(params).thresholdUsd ?? DISALLOWED_MODEL_DEFAULT_USD);
+  const threshold = numberParam(params, 'thresholdUsd', DISALLOWED_MODEL_DEFAULT_USD);
   if (!(threshold > 0)) {
     return null;
   }
@@ -351,8 +365,8 @@ export async function evalDisallowedModel(db: AlertsDb, params: unknown): Promis
 // human gate (bypass / dont_ask). A rising share is oversight erosion. Aggregate
 // and visibility-scoped like the other evaluators — no individual is named.
 async function evalAutonomySurge(db: AlertsDb, params: unknown): Promise<Evaluation> {
-  const warn = Number(paramsObject(params).threshold ?? AUTONOMY_SURGE_WARN);
-  const critical = Number(paramsObject(params).criticalThreshold ?? AUTONOMY_SURGE_CRITICAL);
+  const warn = numberParam(params, 'threshold', AUTONOMY_SURGE_WARN);
+  const critical = numberParam(params, 'criticalThreshold', AUTONOMY_SURGE_CRITICAL);
   const windowStart = new Date(Date.now() - AUTONOMY_SURGE_WINDOW_DAYS * 86_400_000);
   const rows = await db.$queryRaw<{ low_oversight: number; total: number }[]>(Prisma.sql`
     SELECT COUNT(*) AS total,
@@ -394,7 +408,7 @@ async function evalAutonomySurge(db: AlertsDb, params: unknown): Promise<Evaluat
 // so naming them keeps the aggregate-only guarantee alerts are held to — the
 // same reasoning as the model names in evalUnknownModelSurge.
 export async function evalSecretExposure(db: AlertsDb, params: unknown): Promise<Evaluation> {
-  const threshold = Number(paramsObject(params).threshold ?? SECRET_EXPOSURE_DEFAULT_THRESHOLD);
+  const threshold = numberParam(params, 'threshold', SECRET_EXPOSURE_DEFAULT_THRESHOLD);
   const windowStart = new Date(Date.now() - SECRET_EXPOSURE_WINDOW_DAYS * 86_400_000);
   const [totalRows, classRows] = await Promise.all([
     db.$queryRaw<{ c: number }[]>(Prisma.sql`
